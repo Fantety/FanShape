@@ -2,7 +2,7 @@ use super::*;
 use induforge_kernel::{Point3, Segment};
 use std::f64::consts::TAU;
 
-pub(crate) enum Region {
+enum Region {
     Circle(Point3, f64),
     Loop(Point3, Vec<Segment>),
 }
@@ -30,7 +30,7 @@ fn arc_mid(p: Point3, q: Point3, o: Point3, cw: bool) -> Point3 {
     [o[0] + r * mid.cos(), o[1] + r * mid.sin(), 0.]
 }
 impl Sketch {
-    pub fn region(&self) -> Result<Region> {
+    fn loops(&self) -> Result<Vec<(Vec<&str>, Region)>> {
         let x = &self.solution.x;
         let point = |i: usize| [x[i], x[i + 1], 0.];
         let near = |i, j| {
@@ -39,7 +39,7 @@ impl Sketch {
         };
         let open = |msg: &str| Error::new("E_SKETCH_OPEN", msg);
         let mut edges = vec![];
-        let mut circle = None;
+        let mut loops = vec![];
         for e in &self.model.entities {
             let (a, b, mid) = match e.curve {
                 Curve::Line(a, b) => (a, b, None),
@@ -65,12 +65,8 @@ impl Sketch {
                         return Err(Error::new("E_SKETCH_DEGENERATE", "nonpositive radius")
                             .at(e.line, &e.id));
                     }
-                    if !e.construction
-                        && circle
-                            .replace(Region::Circle(point(center), x[r]))
-                            .is_some()
-                    {
-                        return Err(open("multiple contours").at(e.line, &e.id));
+                    if !e.construction {
+                        loops.push((vec![e.id.as_str()], Region::Circle(point(center), x[r])));
                     }
                     continue;
                 }
@@ -85,14 +81,7 @@ impl Sketch {
             }
         }
         self.check_contacts()?;
-        if let Some(c) = circle {
-            return if edges.is_empty() {
-                Ok(c)
-            } else {
-                Err(open("multiple contours"))
-            };
-        }
-        if edges.is_empty() {
+        if edges.is_empty() && loops.is_empty() {
             return Err(open("no boundary curves"));
         }
         // Each incident endpoint must have exactly one partner. Do this before
@@ -117,35 +106,123 @@ impl Sketch {
                 }
             }
         }
-        let start = edges[0].0;
-        let mut current = start;
-        let mut segments = vec![];
         while !edges.is_empty() {
-            let Some(i) = edges
-                .iter()
-                .position(|&(a, b, _, _)| near(a, current) || near(b, current))
-            else {
-                return Err(open("disconnected boundary"));
-            };
-            let (a, b, mid, e) = edges.remove(i);
-            current = if near(a, current) { b } else { a };
-            let last = near(current, start);
-            if last && !edges.is_empty() {
-                return Err(open("multiple or duplicate contours").at(e.line, &e.id));
+            let mut ids = vec![];
+            let start = edges[0].0;
+            let mut current = start;
+            let mut segments = vec![];
+            while !edges.is_empty() {
+                let Some(i) = edges
+                    .iter()
+                    .position(|&(a, b, _, _)| near(a, current) || near(b, current))
+                else {
+                    return Err(open("disconnected boundary"));
+                };
+                let (a, b, mid, e) = edges.remove(i);
+                current = if near(a, current) { b } else { a };
+                let last = near(current, start);
+                ids.push(e.id.as_str());
+                let end = point(if last { start } else { current });
+                segments.push(match mid {
+                    Some(m) => Segment::Arc(m, end),
+                    None => Segment::Line(end),
+                });
+                if last {
+                    break;
+                }
             }
-            let end = point(if last { start } else { current });
-            segments.push(match mid {
-                Some(m) => Segment::Arc(m, end),
-                None => Segment::Line(end),
-            });
+            if !near(current, start) {
+                return Err(open("open contour"));
+            }
+            if segments.len() == 2 && segments.iter().all(|s| matches!(s, Segment::Line(_))) {
+                return Err(open("duplicate line segment"));
+            }
+            loops.push((ids, Region::Loop(point(start), segments)));
         }
-        if !near(current, start) {
-            return Err(open("open contour"));
+        if loops.len() > 64 {
+            return Err(Error::new("E_BUDGET", "at most 64 contours"));
         }
-        if segments.len() == 2 && segments.iter().all(|s| matches!(s, Segment::Line(_))) {
-            return Err(open("duplicate line segment"));
+        Ok(loops)
+    }
+    pub fn contours<K: Kernel>(
+        &self,
+        kernel: &K,
+        mut make: impl FnMut(&Op, &[&K::Shape]) -> Result<K::Shape>,
+        charge: impl FnOnce(usize) -> Result<()>,
+    ) -> Result<Contours<'_, K::Shape>> {
+        let loops = self.loops()?;
+        charge(loops.len() * loops.len())?;
+        let mut names = Vec::new();
+        let mut shapes = Vec::new();
+        for (ids, region) in loops {
+            names.push(ids);
+            shapes.push(region.build(&mut make)?);
         }
-        Ok(Region::Loop(point(start), segments))
+        let nesting = if shapes.len() == 1 {
+            vec![induforge_kernel::Nesting::default()]
+        } else {
+            kernel
+                .nesting(&shapes.iter().collect::<Vec<_>>())
+                .map_err(|msg| Error::new("E_SKETCH_REGION", msg))?
+        };
+        Ok(Contours {
+            names,
+            shapes,
+            nesting,
+        })
+    }
+}
+
+pub(crate) struct Contours<'a, S> {
+    names: Vec<Vec<&'a str>>,
+    shapes: Vec<S>,
+    nesting: Vec<induforge_kernel::Nesting>,
+}
+impl<S: Clone> Contours<'_, S> {
+    fn materials(&self) -> impl Iterator<Item = usize> {
+        (0..self.names.len()).filter(|&i| self.nesting[i].depth.is_multiple_of(2))
+    }
+    fn holes(&self, i: usize) -> impl Iterator<Item = usize> {
+        (0..self.names.len()).filter(move |&j| self.nesting[j].parent == Some(i))
+    }
+    pub(super) fn report(&self) -> Json {
+        Json::Array(
+            self.materials()
+                .map(|i| {
+                    json!({
+                        "outer":self.names[i],"depth":self.nesting[i].depth,
+                        "holes":self.holes(i).map(|j|&self.names[j]).collect::<Vec<_>>()
+                    })
+                })
+                .collect(),
+        )
+    }
+    pub fn select(&self, id: Option<&str>, make: impl FnOnce(Op, &[&S]) -> Result<S>) -> Result<S> {
+        let mut candidates = self
+            .materials()
+            .filter(|&i| id.is_none_or(|name| self.names[i].contains(&name)));
+        let i = candidates.next().ok_or_else(|| {
+            Error::new(
+                "E_SKETCH_REGION",
+                format!(
+                    "{} is not an outer material boundary",
+                    id.unwrap_or_default()
+                ),
+            )
+        })?;
+        if candidates.next().is_some() {
+            return Err(Error::new(
+                "E_SKETCH_REGION",
+                "multiple material regions; select region(sketch, outerCurveId)",
+            ));
+        }
+        let mut inputs = vec![&self.shapes[i]];
+        inputs.extend(self.holes(i).map(|j| &self.shapes[j]));
+        if inputs.len() == 1 {
+            Ok(self.shapes[i].clone())
+        } else {
+            make(Op::Perforate, &inputs)
+        }
     }
 }
 
@@ -188,6 +265,11 @@ impl Sketch {
     // The infinite supporting curves may be tangent beyond a trimmed end.
     fn check_contacts(&self) -> Result<()> {
         let x = &self.solution.x;
+        for &(line, p, curve) in &self.model.incidences {
+            if !curve.contains_contact(x, [x[p], x[p + 1]]) {
+                return Err(error("point outside trimmed segment or arc").at(line, "on_curve"));
+            }
+        }
         for &(line, a, b) in &self.model.tangencies {
             let contact = match (a, b) {
                 (Curve::Line(i, j), round) | (round, Curve::Line(i, j)) => {

@@ -12,7 +12,7 @@ pub const OPS: &[(&str, &str, &str)] = &[
     (
         "sketches",
         "sketch",
-        "points geometry constraints origin u v",
+        "points geometry constraints origin u v frame",
     ),
     ("sketches", "pt", "id x y"),
     ("sketches", "segment", "id a b construction"),
@@ -28,6 +28,19 @@ pub const OPS: &[(&str, &str, &str)] = &[
     ("sketches", "direction", "a b angle"),
     ("sketches", "radius", "id value"),
     ("sketches", "tangent", "a b side internal"),
+    ("sketches", "parallel", "a b"),
+    ("sketches", "perpendicular", "a b"),
+    ("sketches", "collinear", "a b"),
+    ("sketches", "angle", "a b value"),
+    ("sketches", "equal_length", "a b"),
+    ("sketches", "equal_radius", "a b"),
+    ("sketches", "concentric", "a b"),
+    ("sketches", "diameter", "id value"),
+    ("sketches", "midpoint", "a id"),
+    ("sketches", "on_curve", "a id"),
+    ("sketches", "signed_distance", "a id value"),
+    ("sketches", "symmetric", "a b axis"),
+    ("sketches", "region", "sketch id"),
     ("sketches", "reference", "a b"),
     ("profiles", "circle", "r d"),
     ("profiles", "rect", "w l"),
@@ -35,6 +48,11 @@ pub const OPS: &[(&str, &str, &str)] = &[
     ("profiles", "profile", "points"),
     ("profiles", "arc", "mid end"),
     ("profiles", "line", "end"),
+    ("profiles", "datum", "origin u v"),
+    ("profiles", "section", "profile frame origin u v"),
+    ("profiles", "path", "points"),
+    ("profiles", "sweep", "profile path xdir at z0"),
+    ("profiles", "loft", "sections ruled at z0"),
     ("profiles", "extrude", "profile h axis z0 at"),
     ("profiles", "revolve", "profile angle axis at"),
     (
@@ -63,6 +81,9 @@ pub const OPS: &[(&str, &str, &str)] = &[
 fn required(name: &str) -> usize {
     match name {
         "sarc" => 4,
+        "angle" | "signed_distance" | "symmetric" => 3,
+        "parallel" | "perpendicular" | "collinear" | "equal_length" | "equal_radius"
+        | "concentric" | "diameter" | "midpoint" | "on_curve" | "region" | "sweep" => 2,
         "pt" | "segment" | "scircle" | "fix" | "dx" | "dy" | "distance" | "direction" => 3,
         "sketch" | "horizontal" | "vertical" | "coincident" | "radius" | "tangent"
         | "reference" => 2,
@@ -115,15 +136,22 @@ pub fn check(
     for (key, v) in args {
         let valid = match key.trim_end_matches(['<', '>', '=']) {
             "profile" => {
-                matches!(v,Value::Call(c) if matches!(c.name.as_str(),"profile"|"polygon"|"rect"|"circle"|"sketch"))
+                matches!(v,Value::Call(c) if matches!(c.name.as_str(),"profile"|"polygon"|"rect"|"circle"|"sketch"|"region"))
             }
             "tool" => v.is_solid(),
+            "axis" if name == "symmetric" => matches!(v, Value::Symbol(_)),
+            "frame" => matches!(v,Value::Call(c) if c.name=="datum"),
+            "path" => matches!(v,Value::Call(c) if c.name=="path"),
+            "sketch" => matches!(v,Value::Call(c) if c.name=="sketch"),
+            "sections" => {
+                matches!(v,Value::List(items) if items.iter().all(|item|matches!(item,Value::Call(c) if matches!(c.name.as_str(),"section"|"sketch"|"region"))))
+            }
             "id" | "a" | "b" | "center" => matches!(v, Value::Symbol(_)),
-            "construction" | "clockwise" | "internal" => {
+            "ruled" | "construction" | "clockwise" | "internal" => {
                 matches!(v, Value::Symbol(s) if matches!(s.as_str(),"true"|"false"))
             }
-            "geometry" | "constraints" | "origin" | "u" | "v" | "points" | "mid" | "end"
-            | "step" => matches!(v, Value::List(_)),
+            "xdir" | "geometry" | "constraints" | "origin" | "u" | "v" | "points" | "mid"
+            | "end" | "step" => matches!(v, Value::List(_)),
             "edges" => {
                 matches!(v, Value::Symbol(_)) || matches!(v,Value::Call(c) if c.name=="edges")
             }
@@ -150,10 +178,10 @@ pub fn spec(topic: &str) -> Option<String> {
             "mm, degrees, Z up. ? = optional field. Centered primitives; at=(x,y,z) or z0=bottom. cyl(r,h) or cyl(d=...,h=...). param t=6; part p=box(80,60,t) | fillet(vertical,3) | hole(d=8). Topics: profiles, sketches, features, patterns, selectors, parameters, validation, export."
         }
         "sketches" => {
-            "Local XY. let s=sketch([pt(o,0,0)],[scircle(c,o,4)],[fix(o,0,0),radius(c,5)]); part p=extrude(s,10). Initial values are seeds. IDs are local. Use one closed loop, no auto-close. dx/dy are signed b-a. direction is degrees. tangent side=left|right for directed line, internal=true for circles. Flags true/false. Optional origin,u,v define an extrusion frame. Inspect query {kind:sketch,name:s} for diagnostics."
+            "Local XY. let s=sketch([pt(o,0,0)],[scircle(c,o,4)],[fix(o,0,0),radius(c,5)]); part p=extrude(s,10). Initial values are seeds. IDs are local. Closed loops only, no auto-close. Even nesting depths are material. Use region(s,outerCurveId) for multiple regions. dx/dy are signed b-a. direction is degrees. tangent side=left|right for directed line, internal=true for circles. Flags true/false. parallel/perpendicular/collinear/equal_length take segments; angle is directed from a to b. concentric/equal_radius take circles or arcs. on_curve and midpoint take point,curve. symmetric uses a segment axis. Optional origin,u,v or frame=datum(...) defines placement. Inspect query {kind:sketch,name:s} for diagnostics."
         }
         "profiles" => {
-            "XY closed loops. circle requires r or d. profile([(0,0),line((5,0)),arc((6,2),(5,4)),(0,4)]). extrude(profile,h,axis=z) from 0. pocket and revolve require local z=0. revolve uses (radius,height), angle=360, axis=z."
+            "XY closed loops. circle requires r or d. profile([(0,0),line((5,0)),arc((6,2),(5,4)),(0,4)]). extrude(profile,h,axis=z) from 0. pocket and revolve require local z=0. revolve uses (radius,height), angle=360, axis=z. sweep(profile,path([start,line(end),arc(mid,end)])) uses an open tangent path. loft([section(circle(4)),section(circle(2),datum((0,0,8)))],ruled=true) uses single-loop sections."
         }
         "features" => {
             "Pipe onto solid. face=top|bottom|front|back|left|right. Keep entry strictly inside material, clear of edges and openings. depth=through or positive mm with intact floor. Pocket profiles use local z=0. Use cut for openings. hole: cbore and cbdepth for counterbore; csink and angle=90 for countersink with a straight bore below the cone. slot(length,width). pocket(rect(w,l),depth). tag=name for edge history."
@@ -162,13 +190,13 @@ pub fn spec(topic: &str) -> Option<String> {
             "at=point or list or pattern, 1..1024 distinct positions. Every tool must have an effect. linear starts at origin; grid spans dx,dy centered; radial angle=0 start. rotate(axis,degrees); mirror plane normal; align(axis,min|center|max,value)."
         }
         "selectors" => {
-            "vertical horizontal top_outer top_inner bottom_outer bottom_inner top bottom all. edges(axis=z,length>20); type=line|circle, adjacent=plane|cylinder, from=tag matches any retained origin, unique=true requires one match. Numeric filters support < <= > >= =."
+            "vertical horizontal top_outer top_inner bottom_outer bottom_inner top bottom all. edges(axis=z,length>20); type=line|circle, adjacent=plane|cylinder, from=tag matches any retained origin, unique=true requires one match. Numeric filters support < <= > >= =. Read-only inspect query {kind:faces,type?,radius?,normal?,axis?,x?,y?,z?,area?,wires?,unique?}. Face IDs are revision-local."
         }
         "parameters" => {
             "param name = number; let name = expression; part name = solid. # comments. + - * / ^ pi sqrt sin cos tan abs min max. set changes param only. Forward references OK, no cycles."
         }
         "validation" => {
-            "One closed, finite, positive-volume solid per part. Commit checks topology, self-intersection, measurements and feature constraints. Inspect validation for numerical estimates and warnings. lint repeats checks. Failed edits do not commit."
+            "One closed, finite, positive-volume solid per part. Commit checks topology, self-intersection, measurements and feature constraints. Inspect validation for numerical estimates and warnings. Query {kind:interference,a,b} for fixed-pose distance and common volume. lint repeats checks. Failed edits do not commit."
         }
         "export" => {
             ".iforge full source, .step/.stp and .brep exact, .stl mesh, .png quad/front/back/left/right/top/iso. Select part or all. Re-export stale outputs after edits."

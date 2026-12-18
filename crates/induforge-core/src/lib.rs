@@ -1,3 +1,5 @@
+mod external;
+mod query;
 mod sketch;
 mod validation;
 use validation::ValidatedSolid;
@@ -171,39 +173,31 @@ impl<K: Kernel> Engine<K> {
         if lint {
             return Err(invalid("use lint and query in separate requests"));
         }
-        let shape = self.selected(part)?;
-        match q["kind"].as_str().or_else(|| q.as_str()) {
-            Some("edges") => Ok(
-                json!({"edges": k.edges(&shape).map_err(invalid)?,"history":k.history(&shape).map_err(invalid)?, "tags": part.and_then(|n| self.parts.get(n)).map(|p| &p.tags)}),
-            ),
-            Some("distance") => {
-                let a = self.part(q["a"].as_str().unwrap_or_default())?;
-                let b = self.part(q["b"].as_str().unwrap_or_default())?;
-                Ok(
-                    json!({"distance": k.distance(a.solid.shape(), b.solid.shape()).map_err(invalid)?}),
-                )
+        let kind = q["kind"].as_str().or_else(|| q.as_str());
+        if matches!(kind, Some("distance" | "interference")) {
+            if let Some(n) = part {
+                self.part(n)?;
             }
-            Some("section") => {
-                let axis_name = match q.get("axis") {
-                    Some(v) => v
-                        .as_str()
-                        .ok_or_else(|| invalid("axis must be x, y or z"))?,
-                    None => "z",
-                };
-                let axis = induforge_inspect::axis(axis_name).map_err(invalid)?;
-                let offset = match q.get("offset") {
-                    Some(v) => v
-                        .as_f64()
-                        .ok_or_else(|| invalid("offset must be numeric"))?,
-                    None => 0.,
-                };
-                let (edges, length) = k
-                    .section(&shape, axis.map(|x| x * offset), axis)
-                    .map_err(invalid)?;
-                Ok(json!({"edges": edges, "length": length}))
+            let a = self.part(q["a"].as_str().unwrap_or_default())?;
+            let b = self.part(q["b"].as_str().unwrap_or_default())?;
+            if kind == Some("interference") {
+                if part.is_some() || q["a"] == q["b"] {
+                    return Err(invalid(
+                        "interference requires two distinct part names a,b and no part filter",
+                    ));
+                }
+                return query::interference(k, &a.solid, &b.solid, q);
             }
-            _ => Err(invalid("query.kind must be edges, distance or section")),
+            return Ok(
+                json!({"distance": k.distance(a.solid.shape(), b.solid.shape()).map_err(invalid)?}),
+            );
         }
+        let shape = self.selected(part)?;
+        let mut out = query::shape(k, &shape, q)?;
+        if out.get("history").is_some() {
+            out["tags"] = json!(part.and_then(|n| self.parts.get(n)).map(|p| &p.tags));
+        }
+        Ok(out)
     }
 
     pub fn export(&self, path: &Path, part: Option<&str>, view: &str, size: usize) -> Result<Json> {

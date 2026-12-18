@@ -16,15 +16,44 @@
 
 `eval` 的 `code` 和 `file` 互斥，每次表示完整设计。`set` 可以与二者之一合用，也能单独修改当前设计。`part` 只限定几何导出和预览，`.iforge` 始终保存全部源文件。当前加载的源文件路径不接受覆盖。`export` 每个目标单独用同目录临时文件替换。版本变化后，原有导出会在 `stale` 里提示，直至对应路径重新生成或会话重置。
 
-`inspect` 单独使用 `topic` 可在设计加载前查询文档，主题有 `core`、`features`、`profiles`、`sketches`、`selectors`、`patterns`、`parameters`、`validation`、`export`。省略查询可获得参数、尺寸、包围盒、体积、面积、质心和拓扑数量。`lint=true` 加入自交检查。除下述草图查询外，`query` 还支持以下三种形式。
+`inspect` 单独使用 `topic` 可在设计加载前查询文档，主题有 `core`、`features`、`profiles`、`sketches`、`selectors`、`patterns`、`parameters`、`validation`、`export`。省略查询可获得参数、尺寸、包围盒、体积、面积、质心和拓扑数量。`lint=true` 加入自交检查。除下述草图查询外，`query` 还支持以下形式。
 
 ```jsonl
 {"part":"p","query":{"kind":"edges"}}
+{"part":"p","query":{"kind":"faces","type":"plane","normal":[0,0,1],"unique":true}}
+{"query":{"kind":"interference","a":"base","b":"cover"}}
 {"query":{"kind":"distance","a":"base","b":"cover"}}
 {"part":"p","query":{"kind":"section","axis":"x","offset":3}}
 ```
 
 截面返回边数和总长度。最小距离使用两个命名零件。对选边问题请指定单一零件查看 `tags` 和当前边候选。`tx` 支持 `checkpoint`、`rollback`、`undo` 和 `reset`。成功回滚和撤销各自增加修订号，重置清除设计、检查点、撤销历史和导出跟踪。退出进程会丢失会话，请及时导出设计源。
+
+## 面查询和静态干涉
+
+`faces` 返回 `count` 和 `faces`。每个面包含当前选择范围内的 `id`、曲面类型 `kind`、面积 `area`、面质心 `centroid`、方向 `axis`、半径 `radius` 和边界环数 `wires`。编号只在本次模型和选择范围内有效；改参后按几何属性重新查询。过滤字段可组合使用：
+
+- `type` 可选 `plane`、`cylinder`、`cone`、`sphere`、`torus`、`other`。`radius` 匹配圆柱或球的半径、圆环面的大半径；不适用时输出为 0。
+- `normal` 仅匹配平面外法线，区分正负；`axis` 无向匹配平面法线或圆柱、圆锥、圆环面的轴线方向。两者互斥，传 `x`、`y`、`z` 或三维非零向量。没有相应方向时结果的 `axis` 为零向量。
+- `x/y/z` 过滤面质心，不是圆心或轴线位置。长度使用 10⁻⁶ mm 绝对容差下限。`area` 按 10⁻⁶ 相对容差及 10⁻¹⁰ mm² 绝对容差比较，`wires` 精确匹配环数。`unique=true` 要求恰好一个匹配，零个或多个均报 `E_SELECTION`。
+
+`interference` 使用当前两个不同命名零件的固定位姿，不传 `part`。返回最小距离 `distance`、公共实体体积 `common_volume`、积分误差估计 `volume_error` 和 `state`。包围盒能证明分离时跳过布尔求交，否则检查精确公共体，包括完全包含。`separated` 表示间隙超过容差，`contact` 表示内核报告零距离且未检出公共实体，`penetrating` 表示检出可测公共体积，`uncertain` 表示微小非零间距或数值判定不明确。接触结论受内核容差限制，不能排除低于分辨率的微小交叠。这不是配合求解或连续碰撞检测。
+
+## 外部 CAD 只读检查
+
+```powershell
+induforge inspect supplier.step --json
+induforge inspect supplier.step --member 1 --sha256 $digest --query '{"kind":"faces","type":"cylinder"}' --json
+```
+
+```jsonl
+{"name":"inspect","arguments":{"file":"supplier.step"}}
+{"name":"inspect","arguments":{"file":"supplier.step","member":1,"query":{"kind":"faces","type":"plane","normal":"z"}}}
+```
+
+- `inspect` 顶层 `file` 接受 `.step`、`.stp`、`.brep`，仅处理独立文件，最大 64 MiB、1 至 256 个实体。该参数与草图的 `query.file` 不同。`eval file` 仍只接受 `.iforge`。无需活动设计，不提交、不改变检查点或撤销栈。
+- Worker 将输入拷贝到临时目录，读取与计算 SHA-256 相同的字节。`asset` 包含 `format`、`bytes`、`sha256`、`solids` 和结果单位 `units`（毫米；BREP 坐标按毫米解释）。`members` 列出实体编号、`summary` 及单实体深度 `validation`。不保留 STEP 装配树，不自动修复几何，不推断原始特征历史。
+- 可用 `member` 按当前文件的实体顺序从 1 开始指定一个实体。附带 `faces`、`edges` 或 `section` 查询时，多实体必须指定 `member`；不与 `part`、`topic` 或 `lint` 合用。
+- 离线复查时保留原文件，传入第一次返回的 `asset.sha256`（CLI 用 `--sha256`，MCP 用顶层 `sha256`）。不符时报 `E_ASSET_CHANGED`，文件缺失或无法读取时报 `E_ASSET`。检查不会永久存储原件，也不会把文件加入设计依赖。不要将导出目标设为需保留的原件路径。
 
 ## 只读草图查询
 
@@ -41,11 +70,11 @@ CLI 使用位置参数提供文件。PowerShell 7.3 及以上可直接传递 JSO
 induforge inspect examples/sketch-bracket.iforge --query '{"kind":"sketch","name":"outline"}' --json
 ```
 
-- `ready` 表示已求得确定的有效单闭环。`closed` 表示候选轮廓通过几何检查。`chains` 列出各链的曲线名和闭合情况，`profile_error` 指出轮廓问题。
+- `ready` 表示可直接使用该草图或选区。`closed` 表示轮廓闭合且通过边界分类；多个材料区域时可为 `true` 而 `ready=false`。检查 `regions` 中的 `outer`、`depth`、`holes`，用 `let r=region(s,id)` 指定外边界，再用 `name=r` 检查该选区。`chains` 列出各链的曲线名和闭合情况，`profile_error` 指出轮廓问题。
 - `status` 取值为 `fully_constrained`、`underconstrained`、`conflict`、`singular` 或 `not_converged`。`dof` 由当前雅可比矩阵的数值秩 `rank` 估计。奇异检测通过扰动比较秩，无法证明解的全局唯一性。未收敛时仅报告本次尝试的结果。
 - `points` 包含局部 `xy`、草图坐标系下的 `world` 和两个坐标是否可移动的 `free`。`movable` 汇总仍可变的点和圆半径。`curves` 包含曲线类型和半径，`references` 列出只读距离。
 - `equations` 的行号从 1 开始，标量方程索引从 0 开始。`dependent` 列出当前局部线性相关的方程，`redundant` 仅在收敛且未判奇异时标记局部冗余，`conflict` 列出发现的第一组矛盾所涉及的方程，可能包含辅助方程。`max_residual_mm` 和 `max_residual_rad` 分别报告两种单位的最大绝对残差。
-- 成功分析未完成的草图也会返回检查结果。请读取 `ready` 和 `diagnostic`。语法错误、未知图元、无法计算导数的初值和超限输入会直接产生 `error`。正式建模失败时检查 `E_SKETCH_DOF`、`E_SKETCH_CONFLICT`、`E_SKETCH_SINGULAR`、`E_SKETCH_CONVERGENCE`、`E_SKETCH_OPEN`、`E_SKETCH_DEGENERATE` 和 `E_SKETCH`，必要时携带失败的完整源文本重做只读查询。
+- 成功分析未完成的草图也会返回检查结果。请读取 `ready` 和 `diagnostic`。语法错误、未知图元、无法计算导数的初值和超限输入会直接产生 `error`。正式建模失败时检查 `E_SKETCH_DOF`、`E_SKETCH_CONFLICT`、`E_SKETCH_SINGULAR`、`E_SKETCH_CONVERGENCE`、`E_SKETCH_OPEN`、`E_SKETCH_REGION`、`E_SKETCH_DEGENERATE` 和 `E_SKETCH`，必要时携带失败的完整源文本重做只读查询。
 
 ## CLI
 

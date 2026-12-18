@@ -11,6 +11,8 @@ pub(super) enum Term {
     Direction(usize, usize),
     // Signed distance from the directed line ab to p.
     Offset(usize, usize, usize),
+    // Signed distance along the line ab of the projection of p, measured from a.
+    Projection(usize, usize, usize),
 }
 pub(super) fn length(a: usize, b: usize) -> Term {
     Term::Length(a.min(b), a.max(b))
@@ -23,7 +25,7 @@ impl Term {
         match self {
             Self::Coordinate(i) => vec![i],
             Self::Length(a, b) | Self::Direction(a, b) => vec![a, a + 1, b, b + 1],
-            Self::Offset(a, b, p) => vec![a, a + 1, b, b + 1, p, p + 1],
+            Self::Offset(a, b, p) | Self::Projection(a, b, p) => vec![a, a + 1, b, b + 1, p, p + 1],
         }
     }
     // Add the exact first derivative, accumulating shared endpoint terms.
@@ -33,7 +35,10 @@ impl Term {
                 j[i] += weight;
                 return Some(x[i]);
             }
-            Self::Length(a, b) | Self::Direction(a, b) | Self::Offset(a, b, _) => (a, b),
+            Self::Length(a, b)
+            | Self::Direction(a, b)
+            | Self::Offset(a, b, _)
+            | Self::Projection(a, b, _) => (a, b),
         };
         let (dx, dy) = delta(x, a, b);
         let d = dx.hypot(dy);
@@ -44,6 +49,15 @@ impl Term {
         let (f, gx, gy) = match self {
             Self::Length(..) => (d, u, v),
             Self::Direction(..) => (dy.atan2(dx), -v / d, u / d),
+            Self::Projection(_, _, p) => {
+                let (px, py) = delta(x, a, p);
+                let t = (u * py - v * px) / d;
+                j[p] += weight * u;
+                j[p + 1] += weight * v;
+                j[a] -= weight * u;
+                j[a + 1] -= weight * v;
+                (u * px + v * py, -v * t, u * t)
+            }
             Self::Offset(_, _, p) => {
                 let (px, py) = delta(x, a, p);
                 let t = (px * u + py * v) / d;
@@ -68,6 +82,7 @@ pub(super) struct Equation {
     pub label: String,
     pub terms: Vec<(Term, f64)>,
     pub target: f64,
+    pub undirected: bool,
 }
 impl Equation {
     pub fn angular(&self) -> bool {
@@ -89,10 +104,16 @@ impl Equation {
             })?;
         }
         if self.angular() {
-            f = f.sin().atan2(f.cos())
+            // Undirected segment relations hold modulo pi, even with reversed endpoints.
+            f = wrap(f, self.undirected)
         }
         Ok(Row { j, f })
     }
+}
+fn wrap(angle: f64, undirected: bool) -> f64 {
+    let factor = if undirected { 2. } else { 1. };
+    let a = factor * angle;
+    a.sin().atan2(a.cos()) / factor
 }
 struct Row {
     j: Vec<f64>,
@@ -165,14 +186,16 @@ fn conflicts(eqs: &[Equation]) -> Vec<usize> {
             }
         }
         let old = basis.vectors.len();
-        // A direction constraint is periodic. Compare duplicate targets on
-        // the circle rather than treating the wrap at 360° as a conflict.
-        if eq.angular()
-            && let Some(k) = eqs[..i].iter().position(|other| other.terms == eq.terms)
-        {
-            let d = eq.target - eqs[k].target;
-            if d.sin().atan2(d.cos()).abs() > RESIDUAL {
-                return vec![k, i];
+        // Periodic rows are not ordinary affine equalities: a cycle of
+        // directed angles can sum to a full turn. Compare equivalent rows only.
+        if eq.angular() {
+            for (k, other) in eqs[..i].iter().enumerate() {
+                if other.terms == eq.terms
+                    && wrap(eq.target - other.target, eq.undirected || other.undirected).abs()
+                        > RESIDUAL
+                {
+                    return vec![k, i];
+                }
             }
             continue;
         }
@@ -425,6 +448,8 @@ mod tests {
             Term::Direction(0, 2),
             Term::Offset(2, 0, 4),
             Term::Offset(0, 2, 0),
+            Term::Projection(0, 2, 4),
+            Term::Projection(2, 0, 2),
         ] {
             let mut j = [0.; 6];
             t.evaluate(&x, &mut j, 1.).unwrap();

@@ -28,7 +28,10 @@ impl Error {
             "E_SKETCH_SINGULAR" | "E_SKETCH_CONVERGENCE" => {
                 "check initial positions, tangency branches and dimensions"
             }
-            "E_SELECTION" => "inspect edges and refine the selector",
+            "E_SKETCH_REGION" => {
+                "inspect sketch regions, separate touching contours or select an outer curve"
+            }
+            "E_SELECTION" => "inspect edges or faces and refine the selector",
             "E_BOOLEAN_FAILED" => "check tool position, overlap and coincident faces",
             "E_FILLET_FAILED" | "E_CHAMFER_FAILED" => {
                 "reduce the size or narrow the edge selection"
@@ -39,6 +42,8 @@ impl Error {
             "E_FEATURE_FAILED" => {
                 "check workplane, depth, edge clearance and floor, or use cut for openings"
             }
+            "E_ASSET" => "check STEP/BREP input, file size and solid validity",
+            "E_ASSET_CHANGED" => "recover the original file or explicitly review the new digest",
             "E_EXPORT" => "check output path, extension and permissions",
             "E_DEPENDENCY" => "check names and remove cycles",
             _ => "check dimensions and inspect the operation spec",
@@ -81,7 +86,7 @@ pub struct Call {
 }
 impl Value {
     fn is_solid(&self) -> bool {
-        matches!(self,Self::Call(c) if registry::pipe(&c.name) || matches!(c.name.as_str(),"box"|"cyl"|"cone"|"sphere"|"torus"|"pipe"|"extrude"|"revolve"))
+        matches!(self,Self::Call(c) if registry::pipe(&c.name) || matches!(c.name.as_str(),"box"|"cyl"|"cone"|"sphere"|"torus"|"pipe"|"extrude"|"revolve"|"sweep"|"loft"))
     }
     pub fn num(&self) -> Result<f64> {
         if let Self::Num(n) = self {
@@ -305,7 +310,7 @@ impl Graph<'_> {
                     Kind::Name(sym),
                     "tag" | "from" | "axis" | "face" | "side" | "type" | "rim" | "normal"
                     | "adjacent" | "unique" | "id" | "a" | "b" | "center" | "construction"
-                    | "clockwise" | "internal",
+                    | "clockwise" | "internal" | "ruled",
                 ) => Value::Symbol(sym.clone()),
                 _ => self.eval(expr)?,
             };
@@ -333,8 +338,8 @@ pub fn sketch_draft(source: &str, name: &str) -> Result<Value> {
         depth: 0,
     };
     let value = graph.resolve(name)?;
-    if value.call()?.name != "sketch" {
-        return Err(invalid("expected a sketch"));
+    if !matches!(value.call()?.name.as_str(), "sketch" | "region") {
+        return Err(invalid("expected a sketch or selected region"));
     }
     Ok(value)
 }
@@ -428,6 +433,13 @@ mod sketch_tests {
             "segment(l,1,2)",
             "sketch([],1)",
             "direction(a,b)",
+            "region(circle(2),rim)",
+            "angle(a,b)",
+            "loft([circle(2)])",
+            "loft([],ruled=maybe)",
+            "section(circle(2),frame=(0,0,0))",
+            "sweep(rect(2,2),profile([(1,2),(2,2),(2,1)]))",
+            "symmetric(a,b,2)",
             "fix(a,0,0,x=1)",
         ] {
             assert!(

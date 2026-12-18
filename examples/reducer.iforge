@@ -1,0 +1,8 @@
+# Ruled transition between two named planes.
+param height = 20
+param inlet = 10
+param outlet = 5
+let base = datum((0,0,0))
+let end_plane = datum((0,0,height))
+let sections = [section(circle(inlet),base), section(circle(outlet),end_plane)]
+part reducer = loft(sections,ruled=true)

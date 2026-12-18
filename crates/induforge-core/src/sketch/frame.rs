@@ -23,7 +23,14 @@ fn unit(v: Point3) -> Result<Point3> {
 }
 impl Frame {
     pub fn read(c: &Call) -> Result<Option<Self>> {
-        if !["origin", "u", "v"].iter().any(|k| c.args.contains_key(*k)) {
+        let inline = ["origin", "u", "v"].iter().any(|k| c.args.contains_key(*k));
+        if let Some(frame) = c.args.get("frame") {
+            if inline {
+                return Err(invalid("frame conflicts with origin/u/v"));
+            }
+            return Self::read(frame.call()?);
+        }
+        if !inline {
             return Ok(None);
         }
         let origin = vector(c, "origin", [0.; 3])?;

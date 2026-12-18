@@ -1,0 +1,11 @@
+# Annular section on a tangent line / quarter circle / line spine.
+param ro = 3
+param wall = 1
+param bend = 10
+let annulus = sketch(
+    [pt(o,0,0)],
+    [scircle(inner,o,2), scircle(outer,o,3)],
+    [fix(o,0,0), radius(outer,ro), radius(inner,ro-wall)])
+let spine = path([(0,0,0), line((10,0,0)),
+    arc((10+0.6*bend,0.2*bend,0),(10+bend,bend,0)), (10+bend,bend+10,0)])
+part elbow = sweep(annulus,spine,xdir=(0,0,1))

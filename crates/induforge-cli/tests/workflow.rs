@@ -462,3 +462,105 @@ fn sketch_inspection_and_recovery_are_revision_local() {
     m.call("tx", json!({"action":"rollback","tag":"start"}));
     assert_eq!(m.call("inspect", json!({}))["parts"], initial["parts"]);
 }
+
+#[test]
+fn read_only_cad_snapshots_and_face_queries_survive_worker_replay() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let mut m = Mcp::new(root);
+    let built = m.call(
+        "eval",
+        json!({"code":SOURCE,"part":"a","out":["单件.stp","one.brep"]}),
+    );
+    assert_eq!(built["revision"], 1, "{built}");
+    let multi = m.call("export", json!({"paths":["pair.brep"]}));
+    assert!(multi.get("error").is_none(), "{multi}");
+    let filter = json!({"kind":"faces","type":"cylinder","radius":2.5,"axis":"z","unique":true});
+    let from_design = m.call("inspect", json!({"part":"a","query":filter}));
+    assert_eq!(from_design["count"], 1, "{from_design}");
+    let area = from_design["faces"][0]["area"].as_f64().unwrap();
+    assert!((area - 35. * std::f64::consts::PI).abs() < 1e-6);
+    let mut pinned = json!({});
+    for file in ["单件.stp", "one.brep"] {
+        let original = fs::read(root.join(file)).unwrap();
+        let data = m.call("inspect", json!({"file":file,"query":filter}));
+        assert_eq!(data["revision"], 1, "{data}");
+        assert_eq!(data["asset"]["solids"], 1, "{data}");
+        assert_eq!(
+            data["members"][0]["validation"]["self_intersection_checked"],
+            true
+        );
+        assert_eq!(data["asset"]["bytes"], original.len());
+        assert_eq!(data["count"], 1, "{data}");
+        let sha = data["asset"]["sha256"].as_str().unwrap();
+        assert_eq!(sha.len(), 64);
+        let cli = Command::new(EXE)
+            .current_dir(root)
+            .args([
+                "inspect",
+                file,
+                "--sha256",
+                sha,
+                "--member",
+                "1",
+                "--query",
+                &filter.to_string(),
+                "--json",
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            cli.status.success(),
+            "{}",
+            String::from_utf8_lossy(&cli.stdout)
+        );
+        let result: Json = serde_json::from_slice(&cli.stdout).unwrap();
+        assert_eq!(result["revision"], 0);
+        assert_eq!(result["asset"], data["asset"]);
+        assert_eq!(result["faces"], data["faces"]);
+        assert_eq!(fs::read(root.join(file)).unwrap(), original);
+        pinned = json!({"file":file,"sha256":sha,"query":filter});
+    }
+    let pair = m.call("inspect", json!({"file":"pair.brep"}));
+    assert_eq!(pair["members"].as_array().unwrap().len(), 2, "{pair}");
+    let second = m.call(
+        "inspect",
+        json!({"file":"pair.brep","member":2,"query":{"kind":"section"}}),
+    );
+    assert_eq!(second["members"][0]["member"], 2, "{second}");
+    assert!((second["length"].as_f64().unwrap() - 8. * std::f64::consts::PI).abs() < 1e-6);
+    for bad in [
+        json!({"file":"pair.brep","query":filter}),
+        json!({"file":"pair.brep","member":0}),
+        json!({"file":"missing.brep"}),
+        json!({"file":"one.brep","part":"a"}),
+        json!({"file":"one.brep","query":{"kind":"sketch","name":"s"}}),
+        json!({"file":"one.stl"}),
+        json!({"member":1}),
+    ] {
+        let err = m.call("inspect", bad);
+        assert_eq!(err["state_changed"], false, "{err}");
+    }
+    let before_restart = m.call("inspect", pinned.clone());
+    assert_eq!(before_restart["count"], 1);
+    stop_test_worker(&m);
+    assert!(m.call("inspect", pinned.clone())["error"].is_object());
+    assert_eq!(
+        m.call("inspect", pinned.clone())["faces"],
+        before_restart["faces"]
+    );
+    fs::write(root.join("one.brep"), b"replaced").unwrap();
+    let err = m.call("inspect", pinned);
+    assert_eq!(err["error"]["code"], "E_ASSET_CHANGED", "{err}");
+    assert_eq!(err["revision"], 1);
+    assert_eq!(
+        m.call("inspect", json!({"lint":true}))["parts"],
+        built["parts"]
+    );
+    assert!(
+        m.call("tx", json!({"action":"undo"}))
+            .get("error")
+            .is_none()
+    );
+    assert!(m.call("inspect", json!({}))["error"].is_object());
+}

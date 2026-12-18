@@ -48,8 +48,15 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Inspect a design or read a STEP/BREP file without committing it.
     Inspect {
         source: PathBuf,
+        /// Select a solid (1-based) in an external CAD file.
+        #[arg(long)]
+        member: Option<u32>,
+        /// Require a specific SHA-256 digest for the input CAD file.
+        #[arg(long)]
+        sha256: Option<String>,
         #[arg(long)]
         part: Option<String>,
         #[arg(long)]
@@ -165,6 +172,8 @@ fn run(cmd: Command) -> Result<Option<(Value, bool)>, String> {
         }
         Command::Inspect {
             source,
+            member,
+            sha256,
             part,
             query,
             json,
@@ -173,6 +182,15 @@ fn run(cmd: Command) -> Result<Option<(Value, bool)>, String> {
                 .map(|s| serde_json::from_str::<Value>(&s))
                 .transpose()
                 .map_err(|e| e.to_string())?;
+            if !source
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("iforge"))
+            {
+                return Ok(Some((session.call("inspect",json!({"file":source,"part":part,"member":member,"sha256":sha256,"query":query})),json)));
+            }
+            if member.is_some() || sha256.is_some() {
+                return Err("--member and --sha256 require external CAD input".into());
+            }
             if let Some(q) = query.as_mut().filter(|q| q["kind"] == "sketch") {
                 if q.get("file").is_some() || q.get("code").is_some() {
                     return Err("use the positional source file for sketch inspection".into());

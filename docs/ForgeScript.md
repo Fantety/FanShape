@@ -31,7 +31,7 @@ part plate = box(100, 60, 10)
   | hole(d=6.5, depth=through, at=grid(2, 2, 76, 36))
 ```
 
-`add`、`cut`、`intersect`、`move`、`rotate`、`mirror`、`align`、`hole`、`slot`、`pocket`、`fillet`、`chamfer` 是管道特征。基础实体和 `extrude`、`revolve` 可以作为管道输入或独立表达式。
+`add`、`cut`、`intersect`、`move`、`rotate`、`mirror`、`align`、`hole`、`slot`、`pocket`、`fillet`、`chamfer` 是管道特征。基础实体和 `extrude`、`revolve`、`sweep`、`loft` 可以作为管道输入或独立表达式。
 
 ## 基础实体和轮廓
 
@@ -61,7 +61,7 @@ part boss = extrude(disk,10)
 
 ### 图元和尺寸
 
-`sketch(points,geometry,constraints=[],origin=...,u=...,v=...)` 的前三项是列表。点名和曲线名在本草图中共用一个独立命名空间，按字面标识符引用。初值、尺寸和坐标可使用参数表达式。方向采用度。
+`sketch(points,geometry,constraints=[],origin=...,u=...,v=...,frame=...)` 的前三项是列表。点名和曲线名在本草图中共用一个独立命名空间，按字面标识符引用。初值、尺寸和坐标可使用参数表达式。方向采用度。
 
 | 写法 | 语义 |
 | --- | --- |
@@ -73,7 +73,14 @@ part boss = extrude(disk,10)
 | `horizontal(a,b)`、`vertical(a,b)` | 两点的 y、x 分别相等 |
 | `dx(a,b,value)`、`dy(a,b,value)` | 从 a 到 b 的带符号坐标差 |
 | `distance(a,b,value)`、`direction(a,b,angle)` | 正距离和从局部 +X 轴逆时针量起的有向角 |
-| `radius(id,value)` | 驱动圆或圆弧的正半径 |
+| `radius(id,value)`、`diameter(id,value)` | 驱动圆或圆弧的正半径或正直径 |
+| `parallel(a,b)`、`perpendicular(a,b)` | 两线段平行或垂直，反向也成立，角残差以 180° 为周期 |
+| `angle(a,b,value)` | 第一条有向线段转至第二条的逆时针角，周期 360° |
+| `collinear(a,b)`、`equal_length(a,b)` | 两条线段的支撑直线重合、两条线段等长 |
+| `concentric(a,b)`、`equal_radius(a,b)` | 两个圆或圆弧同心、等半径，可混用圆和圆弧 |
+| `midpoint(a,id)`、`on_curve(a,id)` | 点 a 位于线段中点，或位于线段、圆、圆弧上。落在延长线或补弧上会被拒绝 |
+| `signed_distance(a,id,value)` | 点 a 到有向线段支撑直线的垂距，左正右负 |
+| `symmetric(a,b,axis)` | 两点关于局部线段 axis 的支撑直线对称，可用构造线做轴 |
 | `tangent(a,b,side=left)` | 线段与圆或圆弧相切，圆心在线段前进方向的左侧或右侧 `right` |
 | `tangent(a,b,internal=false)` | 两个圆或圆弧默认外切。内切时第一个圆包围第二个圆 |
 | `reference(a,b)` | 只读距离，在检查报告中返回，不参与求解 |
@@ -82,12 +89,39 @@ part boss = extrude(disk,10)
 
 ### 轮廓和坐标系
 
-- `extrude`、`revolve` 和 `pocket` 可消费完全约束的单个有效闭环。约束重复但相容时可继续。草图内所有未知量都参与自由度检查，包括辅助点和构造几何。
-- 线段和圆弧按端点连接，允许重排与反向遍历。端点距离阈值为 10⁻⁷ mm。开放链、分叉、重复边、退化几何和多个闭环不能直接成体。`profile` 和 `polygon` 保留原来的自动封口规则。
-- 缺省时使用操作原有的局部坐标约定。草图显式指定 `origin=(x,y,z)`、`u=(x,y,z)` 或 `v=(x,y,z)` 后，仅可用于未指定 `axis` 的 `extrude`。缺省原点为 `(0,0,0)`，缺省轴为 `(1,0,0)` 和 `(0,1,0)`。两轴须非零且相互垂直，归一化后沿 `u × v` 拉伸。
+- `extrude`、`revolve`、`pocket` 和 `sweep` 每次使用一个完全约束的材料区域，可带孔；`loft` 要求每个截面不带孔。约束重复但相容时可继续。草图内所有未知量都参与自由度检查，包括辅助点和构造几何。
+- 线段和圆弧按端点连接，允许重排与反向遍历。端点距离阈值为 10⁻⁷ mm。开放链、分叉、重复边、退化几何不能直接成体。`profile` 和 `polygon` 保留原来的自动封口规则。
+- 最多 64 个闭环。两个环的边界间距必须大于 10⁻⁶ mm；相交、重合或相切均失败。按包含层数决定材料，和输入顺序及绕向无关。最外层深度为 0，偶数层是材料，直接内层是孔，孔内的岛是另一材料区域。
+- 只有一个材料区域时默认使用它。多个区域时用 `region(s,id)` 选择外边界上任一曲线名，不用序号，也不能选孔边。每个零件仍只能保留一个实体。下面的两个零件来自同一张草图。
+
+```text
+let s = sketch([pt(o,0,0)],
+  [scircle(rim,o,8),scircle(bore,o,5),scircle(core,o,2)],
+  [fix(o,0,0),radius(rim,8),radius(bore,5),radius(core,2)])
+let ring = region(s,rim)
+part collar = extrude(ring,4)
+part pin = extrude(region(s,core),6)
+```
+
+- 缺省时使用操作原有的局部坐标约定。草图显式指定 `origin=(x,y,z)`、`u=(x,y,z)` 或 `v=(x,y,z)` 后，可用于未指定 `axis` 的 `extrude`，也可直接作为 `loft` 中的截面。用 `let f=datum(origin,u,v)` 保存命名基准；`frame=f` 不能与内联的 `origin/u/v` 混用。缺省原点为 `(0,0,0)`，缺省轴为 `(1,0,0)` 和 `(0,1,0)`。两轴须非零且相互垂直，归一化后沿 `u × v` 拉伸。
 - 每张草图最多 64 个点、128 条曲线、256 个约束项，含圆半径在内最多 128 个标量未知量、256 个标量方程。局部迭代按方程分组，每组最多 80 次。坐标初值、求解变量和标量目标的绝对值上限为 10⁹。长度和角度残差分别按 10⁻⁸ mm 和 10⁻⁸ rad 判断收敛。
 
 使用[只读草图查询](Agent.md#只读草图查询)检查未完成的草图。该查询允许没有 `part` 的草稿。`eval` 仍要求至少一个有效零件。
+
+## 扫掠和放样
+
+```text
+let rail = path([(0,0,0),line((10,0,0)),arc((16,2,0),(20,10,0)),(20,20,0)])
+part bent = sweep(rect(4,2),rail,xdir=(0,0,1))
+let upper = datum((0,0,20))
+part transition = loft([section(circle(10)),section(circle(5),upper)],ruled=true)
+```
+
+- `path(points)` 以起点开始，跟 1 至 128 段直线或三点圆弧；裸点等价于 `line(end)`。支持空间路径。路径保持开放，不自动封口；不接受零长度、重复顶点或尖角。相邻段必须切向同向连续（G1）。
+- `sweep(profile,path,xdir=...,at=...,z0=...)` 将局部 XY 截面原点放在路径起点，局部 +Z 对齐起始切向。初始 +X 取 `xdir` 在法平面的投影，不能传零向量或与切向平行的向量。缺省参考为世界 +X；当单位切向的 X 分量绝对值 ≥ 0.99 时用 +Y。非对称截面建议显式指定。截面形状固定，不能指定额外草图坐标系。见[带孔弯管](../examples/elbow.iforge)。
+- `section(profile,frame=...,origin=...,u=...,v=...)` 将局部 XY 轮廓放在指定基准。缺省为世界 XY。也可直接把已有坐标系的草图或选区传入放样列表，不再套 `section`。
+- `loft(sections,ruled=false,at=...,z0=...)` 按列表顺序通过 2 至 32 个单环截面。默认尝试光顺过渡，`ruled=true` 在相邻截面间做直纹过渡。相邻截面不得相交或重合。当前自动匹配轮廓方向和起点，不支持手动对应点、导轨、扭转控制或带孔放样。见[锥台](../examples/reducer.iforge)。
+- 二者均生成精确实体并通过既有提交校验。`at` 和 `z0` 只能指定一种。`induforge spec --topic profiles` 可查看签名。
 
 ## 机械特征
 

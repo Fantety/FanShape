@@ -41,21 +41,18 @@ impl<K: Kernel> Builder<'_, K> {
                     0,
                 )?
             }
+            "sweep" => self.sweep(c)?,
+            "loft" => self.loft(c)?,
             "extrude" => {
                 let mut f = self.profile(c.arg("profile")?, false)?;
                 let h = c.positive("h")?;
                 let frame = f.1.take();
-                let mut out = self.extrude_region(f, h)?;
+                let out = self.extrude_region(f, h)?;
                 if let Some(frame) = frame {
                     if c.args.contains_key("axis") {
                         return Err(invalid("explicit sketch frame conflicts with axis"));
                     }
-                    for (axis, angle) in ["x", "y", "z"].into_iter().zip(frame.rotations()) {
-                        if angle != 0. {
-                            out = self.rotate(&out, axis, angle)?;
-                        }
-                    }
-                    self.translate(&out, frame.origin)?
+                    self.place(out, frame)?
                 } else {
                     self.orient(
                         &out,

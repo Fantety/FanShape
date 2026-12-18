@@ -80,6 +80,34 @@ pub struct ShapeSummary {
     pub edges: u32,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SurfaceKind {
+    Plane,
+    Cylinder,
+    Cone,
+    Sphere,
+    Torus,
+    Other,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Face {
+    pub id: u32,
+    pub kind: SurfaceKind,
+    pub area: f64,
+    pub centroid: Point3,
+    /// Outward normal for planes, axis for surfaces of revolution, zero otherwise.
+    pub axis: Vector3,
+    /// Cylinder or sphere radius, major radius for tori, zero if not applicable.
+    pub radius: f64,
+    pub wires: u32,
+}
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Nesting {
+    /// Zero-based contour index of the immediate container.
+    pub parent: Option<usize>,
+    pub depth: usize,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub enum GeometryKind {
     Line,
     Circle,
@@ -123,6 +151,15 @@ pub enum Op {
     Torus(f64, f64),
     Circle(f64),
     Profile(Point3, Vec<Segment>),
+    Perforate,
+    Sweep {
+        start: Point3,
+        segments: Vec<Segment>,
+        xdir: Option<Vector3>,
+    },
+    Loft {
+        ruled: bool,
+    },
     Extrude(Vector3),
     Revolve(Vector3, f64),
     Move(Vector3),
@@ -151,7 +188,11 @@ pub trait Kernel {
     }
     fn history(&self, s: &Self::Shape) -> Result<TopologyHistory>;
     fn verify_cut(&self, result: &Self::Shape, tool: &Self::Shape, planes: &[Plane]) -> Result<()>;
+    fn faces(&self, s: &Self::Shape) -> Result<Vec<Face>>;
+    fn nesting(&self, contours: &[&Self::Shape]) -> Result<Vec<Nesting>>;
     fn edges(&self, s: &Self::Shape) -> Result<Vec<Edge>>;
+    /// Common solid volume and its integration error in mm³, zero for contact.
+    fn overlap(&self, a: &Self::Shape, b: &Self::Shape) -> Result<(f64, f64)>;
     fn distance(&self, a: &Self::Shape, b: &Self::Shape) -> Result<f64>;
     fn section(&self, s: &Self::Shape, point: Point3, normal: Vector3) -> Result<(usize, f64)>;
     /// Full section area of a tool and area covered by the stock on this plane.

@@ -18,6 +18,12 @@ pub enum Request {
         source: String,
         name: String,
     },
+    External {
+        path: PathBuf,
+        sha256: Option<String>,
+        member: Option<u32>,
+        query: Option<Json>,
+    },
     Clear,
     Inspect {
         part: Option<String>,
@@ -42,6 +48,18 @@ impl<K: Kernel> Backend for Engine<K> {
             Request::Sketch { source, name } => {
                 crate::sketch::inspect(&self.kernel, &source, &name)
             }
+            Request::External {
+                path,
+                sha256,
+                member,
+                query,
+            } => crate::external::inspect(
+                &self.kernel,
+                &path,
+                sha256.as_deref(),
+                member,
+                query.as_ref(),
+            ),
             Request::Clear => {
                 self.parts.clear();
                 Ok(json!({}))
@@ -63,6 +81,8 @@ impl<K: Kernel> Backend for Engine<K> {
 struct Args {
     code: Option<String>,
     file: Option<PathBuf>,
+    sha256: Option<String>,
+    member: Option<u32>,
     set: Option<Params>,
     out: Vec<PathBuf>,
     paths: Vec<PathBuf>,
@@ -127,7 +147,7 @@ impl<B: Backend> Session<B> {
         let old = self.revision;
         let allowed: &[&str] = match name {
             "eval" => &["code", "file", "set", "out", "view", "size", "part"],
-            "inspect" => &["part", "query", "lint", "topic"],
+            "inspect" => &["part", "query", "lint", "topic", "file", "member", "sha256"],
             "tx" => &["action", "tag"],
             "export" => &["paths", "part", "view", "size"],
             _ => &[],
@@ -233,6 +253,31 @@ impl<B: Backend> Session<B> {
                 Ok(reply)
             }
             "inspect" => {
+                if let Some(path) = a.file {
+                    if a.part.is_some()
+                        || a.topic.is_some()
+                        || a.lint
+                        || a.query.as_ref().is_some_and(|q| {
+                            !matches!(
+                                q["kind"].as_str().or_else(|| q.as_str()),
+                                Some("section" | "edges" | "faces")
+                            )
+                        })
+                    {
+                        return Err(invalid(
+                            "external inspection accepts member, sha256 and faces/edges/section query only",
+                        ));
+                    }
+                    return self.backend.request(Request::External {
+                        path,
+                        sha256: a.sha256,
+                        member: a.member,
+                        query: a.query,
+                    });
+                }
+                if a.sha256.is_some() || a.member.is_some() {
+                    return Err(invalid("member and sha256 require an external file"));
+                }
                 if let Some(t) = a.topic {
                     if a.query.is_some() || a.lint || a.part.is_some() {
                         return Err(invalid("use topic alone"));

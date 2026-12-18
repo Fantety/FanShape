@@ -222,7 +222,9 @@ impl OcctKernel {
             "summary" => data.len() == 17,
             "history" => data.len().is_multiple_of(2),
             "distance" => data.len() == 1,
-            "section" | "footprint" => data.len() == 2,
+            "section" | "footprint" | "overlap" => data.len() == 2,
+            "nesting" => data.len() == input.len() * 2,
+            "faces" => data.len().is_multiple_of(11),
             "edges" => data.len().is_multiple_of(16),
             "mesh" => !data.is_empty() && data.len().is_multiple_of(9),
             _ => false,
@@ -244,8 +246,20 @@ impl Kernel for OcctKernel {
             Op::Sphere(r) => ("sphere", vec![*r]),
             Op::Torus(a, b) => ("torus", vec![*a, *b]),
             Op::Circle(r) => ("circle", vec![*r]),
-            Op::Profile(p, segs) => {
-                let mut v = p.to_vec();
+            Op::Perforate => ("perforate", vec![]),
+            Op::Loft { ruled } => ("loft", vec![*ruled as u8 as f64]),
+            Op::Profile(p, segs)
+            | Op::Sweep {
+                start: p,
+                segments: segs,
+                ..
+            } => {
+                let (name, mut v) = if let Op::Sweep { xdir, .. } = op {
+                    ("sweep", xdir.unwrap_or_default().to_vec())
+                } else {
+                    ("profile", vec![])
+                };
+                v.extend(p);
                 for seg in segs {
                     match seg {
                         Segment::Line(p) => {
@@ -259,7 +273,7 @@ impl Kernel for OcctKernel {
                         }
                     }
                 }
-                ("profile", v)
+                (name, v)
             }
             Op::Extrude(v) => ("extrude", v.to_vec()),
             Op::Move(v) => ("move", v.to_vec()),
@@ -349,6 +363,65 @@ impl Kernel for OcctKernel {
         }
         Ok(h)
     }
+    fn nesting(&self, contours: &[&Shape]) -> Result<Vec<Nesting>> {
+        let d = self.data("nesting", contours, &[])?;
+        let mut out = Vec::with_capacity(contours.len());
+        for &[parent, depth] in d.as_chunks::<2>().0 {
+            if parent.fract() != 0.
+                || depth.fract() != 0.
+                || !(-1. ..contours.len() as f64).contains(&parent)
+                || !(0. ..contours.len() as f64).contains(&depth)
+            {
+                return Err("invalid contour nesting index".into());
+            }
+            out.push(Nesting {
+                parent: (parent >= 0.).then_some(parent as usize),
+                depth: depth as usize,
+            });
+        }
+        if out
+            .iter()
+            .any(|n| n.depth != n.parent.map_or(0, |i| out[i].depth + 1))
+        {
+            return Err("invalid contour nesting depth".into());
+        }
+        Ok(out)
+    }
+    fn faces(&self, s: &Shape) -> Result<Vec<Face>> {
+        self.data("faces", &[s], &[])?
+            .as_chunks::<11>()
+            .0
+            .iter()
+            .enumerate()
+            .map(|(i, d)| {
+                if d[0] != (i + 1) as f64
+                    || d[2] <= 0.
+                    || d[9] < 0.
+                    || d[10].fract() != 0.
+                    || !(0. ..=u32::MAX as f64).contains(&d[10])
+                {
+                    return Err("invalid face data".into());
+                }
+                Ok(Face {
+                    id: d[0] as _,
+                    kind: match d[1] {
+                        0. => SurfaceKind::Other,
+                        1. => SurfaceKind::Plane,
+                        2. => SurfaceKind::Cylinder,
+                        3. => SurfaceKind::Cone,
+                        4. => SurfaceKind::Sphere,
+                        5. => SurfaceKind::Torus,
+                        _ => return Err("invalid surface type".into()),
+                    },
+                    area: d[2],
+                    centroid: point(&d[3..]),
+                    axis: point(&d[6..]),
+                    radius: d[9],
+                    wires: d[10] as _,
+                })
+            })
+            .collect()
+    }
     fn edges(&self, s: &Shape) -> Result<Vec<Edge>> {
         let history = self.history(s)?;
         Ok(self
@@ -380,6 +453,13 @@ impl Kernel for OcctKernel {
                     .unwrap_or_default(),
             })
             .collect())
+    }
+    fn overlap(&self, a: &Shape, b: &Shape) -> Result<(f64, f64)> {
+        let d = self.data("overlap", &[a, b], &[])?;
+        if d[0] < 0. || d[1] < 0. || d[1] > TOL.volume + TOL.relative * d[0] {
+            return Err("measurement: invalid common volume or integration error".into());
+        }
+        Ok((d[0], d[1]))
     }
     fn distance(&self, a: &Shape, b: &Shape) -> Result<f64> {
         Ok(self.data("distance", &[a, b], &[])?[0])

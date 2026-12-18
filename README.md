@@ -44,6 +44,16 @@ part plate = box(width, length, thickness)
 .\induforge.exe eval examples\sketch-bracket.iforge --set height=55 --out bracket.step
 ```
 
+## 扫掠、放样与检查
+
+使用[带孔弯管](examples/elbow.iforge)和[锥台](examples/reducer.iforge)试验开放路径、命名基准和截面过渡。`inspect` 可直接只读检查 STEP/BREP，也可对设计执行[面筛选和静态干涉检查](docs/Agent.md#面查询和静态干涉)。
+
+```powershell
+.\induforge.exe eval examples\elbow.iforge --set bend=16 --out elbow.step
+.\induforge.exe inspect elbow.step --json
+.\induforge.exe lint examples\reducer.iforge
+```
+
 ## 接入 Agent
 
 把 [MCP 配置示例](mcp-config.example.json) 中的路径改成解压后的绝对路径。进程以 `induforge.exe mcp` 启动，每个 stdio 连接持有独立的修订历史。相对文件名按进程工作目录解析，建议 Agent 使用绝对路径。四个工具共用 CLI 的建模语义。
@@ -51,7 +61,7 @@ part plate = box(width, length, thickness)
 | 工具 | 常用参数 | 结果 |
 |---|---|---|
 | `eval` | `code` 或 `file`，可附加 `set`、`out`、`view`、`size` | 校验设计，成功后提交。仅传 `set` 可修改当前参数 |
-| `inspect` | `part`、`lint`、`query` 或单独 `topic` | 精确测量、拓扑候选、深度检查或语法说明 |
+| `inspect` | `part`、`lint`、`query`、外部 `file` 或单独 `topic` | 精确测量、拓扑候选、深度检查或语法说明 |
 | `tx` | `action`、`tag` | 检查点、回滚、撤销、重置 |
 | `export` | `paths`、`part`、`view`、`size` | 保存文件。成功的 PNG 同时作为内联图片返回 |
 
@@ -63,4 +73,4 @@ part plate = box(width, length, thickness)
 
 ## 适用范围
 
-首版覆盖机械零件的精确实体、参数化迭代和工程交换。机械加工工作面限于六个轴向平面。约束草图拉伸可指定任意正交坐标系，当前支持单闭环截面。语义选边会在重建时重新求值，特征标签只追踪仍可识别的后继边。当前没有永久拓扑命名、装配约束、FCStd、GUI 或通用外部模型编辑。提交前检查几何有效性、拓扑、自交和测量一致性。`inspect` 的 `validation` 提供各零件的积分误差估计和内核警告。机械特征要求封闭入口，数值深度要求完整底面，开口加工使用 `cut`。制造可行性和机械强度需要另行评估。
+首版覆盖机械零件的精确实体、参数化迭代和工程交换。机械加工工作面限于六个轴向平面。约束草图拉伸可指定任意正交坐标系，支持多闭环、嵌套孔及显式选区。固定截面扫掠需要开放相切路径，放样要求每个截面为单环。语义选边会在重建时重新求值，特征标签只追踪仍可识别的后继边。当前没有永久拓扑命名、装配约束、FCStd、GUI 或通用外部模型编辑。提交前检查几何有效性、拓扑、自交和测量一致性。`inspect` 的 `validation` 提供各零件的积分误差估计和内核警告。机械特征要求封闭入口，数值深度要求完整底面，开口加工使用 `cut`。制造可行性和机械强度需要另行评估。

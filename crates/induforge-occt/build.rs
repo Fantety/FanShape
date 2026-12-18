@@ -1,6 +1,14 @@
 use std::{env, path::PathBuf, process::Command};
 fn run(program: &str, args: &[&str]) {
-    let ok = Command::new(program).args(args).status().unwrap().success();
+    let result = Command::new(program).args(args).status();
+    let ok = match result {
+        Err(e) if program == "pwsh" && e.kind() == std::io::ErrorKind::NotFound => {
+            Command::new("powershell.exe").args(args).status()
+        }
+        r => r,
+    }
+    .unwrap()
+    .success();
     assert!(ok, "{program} failed; see build output");
 }
 fn main() {

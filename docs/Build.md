@@ -2,7 +2,7 @@
 
 ## 构建
 
-源码构建目标是 Windows x64 MSVC。准备 Rust 2024 Edition 工具链、Visual Studio C++ x64 工具、CMake 3.24 或以上、PowerShell 7.2 或以上。`runtime.ps1` 用 `vswhere` 和 `dumpbin` 查找传递依赖。首次联网可在项目根目录运行下列命令。
+源码构建目标是 Windows x64 MSVC。准备 Rust 2024 Edition 工具链、Visual Studio C++ x64 工具、CMake 3.24 或以上、PowerShell 7.2 或以上。已准备好 SDK 时，Cargo 构建若找不到 `pwsh`，会退回 `powershell.exe` 运行 `runtime.ps1`，不改变打包脚本的版本要求。`runtime.ps1` 用 `vswhere` 和 `dumpbin` 查找传递依赖。首次联网可在项目根目录运行下列命令。
 
 ```powershell
 .\scripts\setup-occt.ps1

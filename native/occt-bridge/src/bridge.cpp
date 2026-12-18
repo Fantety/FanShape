@@ -13,6 +13,10 @@
 #include <BRepBuilderAPI_MakeWire.hxx>
 #include <BRepBuilderAPI_Transform.hxx>
 #include <BRepCheck_Analyzer.hxx>
+#include <BRepClass_FaceClassifier.hxx>
+#include <BRepOffsetAPI_MakePipe.hxx>
+#include <BRepOffsetAPI_ThruSections.hxx>
+#include <gp_Ax3.hxx>
 #include <BRepExtrema_DistShapeShape.hxx>
 #include <BRepFilletAPI_MakeChamfer.hxx>
 #include <BRepFilletAPI_MakeFillet.hxx>
@@ -378,6 +382,8 @@ static void requireBoolean(const BRepAlgoAPI_Algo &op,
   }
   throw std::runtime_error("boolean: " + messages.str());
 }
+#include "sections.hxx"
+
 static void invoke(Reply *res, const char *name, const Shape *const *input,
                    size_t n, const double *values, size_t count,
                    const char *path, unsigned tag, const Policy &policy,
@@ -462,6 +468,20 @@ static void invoke(Reply *res, const char *name, const Shape *const *input,
         wire.Add(BRepBuilderAPI_MakeEdge(last, start).Edge());
       s = BRepBuilderAPI_MakeFace(wire.Wire(), true).Shape();
       check(BRepCheck_Analyzer(s).IsValid(), "invalid profile");
+    } else if (op == "nesting" || op == "perforate" || op == "loft") {
+      std::vector<TopoDS_Face> faces;
+      for (size_t i = 0; i < n; ++i)
+        faces.push_back(sectionFace(shape(i).body));
+      if (op == "nesting")
+        data = nesting(faces, policy);
+      else if (op == "perforate")
+        s = perforate(faces, policy);
+      else
+        s = loftSolid(faces, v(0) != 0, policy);
+    } else if (op == "sweep") {
+      s = sweepSolid(sectionFace(shape(0).body), args, policy);
+    } else if (op == "faces") {
+      data = faceInfo(shape(0).body, policy);
     } else if (op == "extrude")
       s = BRepPrimAPI_MakePrism(shape(0).body, gp_Vec(v(0), v(1), v(2)))
               .Shape();
@@ -556,9 +576,8 @@ static void invoke(Reply *res, const char *name, const Shape *const *input,
         data.insert(data.end(), {0., double(id)});
     } else if (op == "mesh")
       data = mesh(shape(0).body, v(0));
-    else if (op == "footprint" || op == "verify_cut") {
-      // Intersect the exact entry footprint with the stock, including internal
-      // openings.
+    else if (op == "footprint" || op == "verify_cut" || op == "overlap") {
+      // Exact, non-destructive overlays for read-only solid and footprint checks.
       auto overlay = [&](BRepAlgoAPI_BooleanOperation &op,
                          const TopoDS_Shape &a, const TopoDS_Shape &b) {
         NCollection_List<TopoDS_Shape> l, r;
@@ -581,7 +600,15 @@ static void invoke(Reply *res, const char *name, const Shape *const *input,
         BRepGProp::SurfaceProperties(f, props, policy.integration, false);
         return props.Mass();
       };
-      if (op == "verify_cut") {
+      if (op == "overlap") {
+        const auto shared = common(shape(0).body, shape(1).body);
+        if (TopExp_Explorer(shared, TopAbs_SOLID).More()) {
+          const auto info = summary(shared, true, policy, true);
+          data = {info[1], info[14]}; // volume and integration error in mm^3
+        } else {
+          data = {0., 0.}; // contact alone has no common solid
+        }
+      } else if (op == "verify_cut") {
         auto &body = shape(0).body;
         auto &tool = shape(1).body;
         check(!TopExp_Explorer(common(body, tool), TopAbs_SOLID).More(),

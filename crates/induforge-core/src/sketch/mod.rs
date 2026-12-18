@@ -34,6 +34,12 @@ enum Curve {
     },
 }
 impl Curve {
+    fn line(self) -> Result<(usize, usize)> {
+        match self {
+            Self::Line(a, b) => Ok((a, b)),
+            _ => Err(error("expected a segment")),
+        }
+    }
     fn circle(self) -> Result<(usize, Term)> {
         match self {
             Self::Circle { center, r } => Ok((center, Coordinate(r))),
@@ -54,6 +60,7 @@ struct Model {
     entities: Vec<Entity>,
     seed: Vec<f64>,
     eqs: Vec<Equation>,
+    incidences: Vec<(usize, usize, Curve)>,
     tangencies: Vec<(usize, Curve, Curve)>,
     references: Vec<(usize, usize, usize)>,
 }
@@ -72,7 +79,7 @@ impl Model {
             .ok_or_else(|| error(format!("unknown curve {name}")))
     }
     fn equation(&mut self, c: &Call, terms: Vec<(Term, f64)>, target: f64) {
-        let ids = ["id", "a", "b", "center"]
+        let ids = ["a", "b", "id", "center", "axis"]
             .iter()
             .filter_map(|k| c.args.get(*k)?.symbol().ok())
             .collect::<Vec<_>>();
@@ -81,6 +88,7 @@ impl Model {
             label: format!("{}({})", c.name, ids.join(",")),
             terms,
             target,
+            undirected: matches!(c.name.as_str(), "parallel" | "perpendicular"),
         });
     }
     fn add_entity(&mut self, c: &Call) -> Result<()> {
@@ -155,12 +163,105 @@ impl Model {
         }
         Ok(())
     }
+    fn relate(&mut self, c: &Call) -> Result<()> {
+        let (a, b) = (symbol(c, "a")?, symbol(c, "b")?);
+        if a == b {
+            return Err(error("expected two distinct curves"));
+        }
+        let (a, b) = (self.curve(a)?, self.curve(b)?);
+        match c.name.as_str() {
+            "equal_radius" | "concentric" => {
+                let ((p, r), (q, s)) = (a.circle()?, b.circle()?);
+                if c.name == "concentric" {
+                    for k in 0..2 {
+                        self.equation(
+                            c,
+                            vec![(Coordinate(p + k), 1.), (Coordinate(q + k), -1.)],
+                            0.,
+                        );
+                    }
+                } else {
+                    self.equation(c, vec![(r, 1.), (s, -1.)], 0.);
+                }
+            }
+            _ => {
+                let ((i, j), (p, q)) = (a.line()?, b.line()?);
+                match c.name.as_str() {
+                    "equal_length" => {
+                        self.equation(c, vec![(length(i, j), 1.), (length(p, q), -1.)], 0.)
+                    }
+                    "collinear" => {
+                        for t in [p, q] {
+                            self.equation(c, vec![(Offset(i, j, t), 1.)], 0.);
+                        }
+                    }
+                    _ => {
+                        let target = match c.name.as_str() {
+                            "parallel" => 0.,
+                            "perpendicular" => std::f64::consts::FRAC_PI_2,
+                            "angle" => c.num("value")?.rem_euclid(360.).to_radians(),
+                            _ => return Err(error("unknown segment relation")),
+                        };
+                        // Canonical argument order also detects reversed duplicate dimensions.
+                        let (u, v) = (Direction(i, j), Direction(p, q));
+                        let (u, v, target) = if u <= v {
+                            (u, v, target)
+                        } else {
+                            (v, u, -target)
+                        };
+                        self.equation(c, vec![(u, -1.), (v, 1.)], target);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+    fn point_curve(&mut self, c: &Call) -> Result<()> {
+        let p = self.point(symbol(c, "a")?)?;
+        let curve = self.curve(symbol(c, "id")?)?;
+        match c.name.as_str() {
+            "midpoint" => {
+                let (a, b) = curve.line()?;
+                for k in 0..2 {
+                    self.equation(
+                        c,
+                        vec![
+                            (Coordinate(p + k), 1.),
+                            (Coordinate(a + k), -0.5),
+                            (Coordinate(b + k), -0.5),
+                        ],
+                        0.,
+                    );
+                }
+            }
+            "signed_distance" => {
+                let (a, b) = curve.line()?;
+                self.equation(c, vec![(Offset(a, b, p), 1.)], c.num("value")?);
+            }
+            _ => {
+                let terms = match curve {
+                    Curve::Line(a, b) => vec![(Offset(a, b, p), 1.)],
+                    _ => {
+                        let (o, r) = curve.circle()?;
+                        vec![(length(o, p), 1.), (r, -1.)]
+                    }
+                };
+                self.equation(c, terms, 0.);
+                self.incidences.push((c.line, p, curve));
+            }
+        }
+        Ok(())
+    }
     fn constrain(&mut self, c: &Call) -> Result<()> {
         match c.name.as_str() {
             "tangent" => return self.tangent(c),
-            "radius" => {
+            "parallel" | "perpendicular" | "angle" | "collinear" | "equal_length"
+            | "equal_radius" | "concentric" => return self.relate(c),
+            "midpoint" | "signed_distance" | "on_curve" => return self.point_curve(c),
+            "radius" | "diameter" => {
                 let (_, r) = self.curve(symbol(c, "id")?)?.circle()?;
-                self.equation(c, vec![(r, 1.)], c.positive("value")?);
+                let scale = if c.name == "diameter" { 2. } else { 1. };
+                self.equation(c, vec![(r, scale)], c.positive("value")?);
                 return Ok(());
             }
             _ => (),
@@ -177,6 +278,15 @@ impl Model {
         }
         let diff = |k: usize| vec![(Coordinate(b + k), 1.), (Coordinate(a + k), -1.)];
         match c.name.as_str() {
+            "symmetric" => {
+                let (i, j) = self.curve(symbol(c, "axis")?)?.line()?;
+                self.equation(c, vec![(Offset(i, j, a), 1.), (Offset(i, j, b), 1.)], 0.);
+                self.equation(
+                    c,
+                    vec![(Projection(i, j, a), 1.), (Projection(i, j, b), -1.)],
+                    0.,
+                );
+            }
             "horizontal" => self.equation(c, diff(1), 0.),
             "vertical" => self.equation(c, diff(0), 0.),
             "coincident" => {
@@ -390,18 +500,33 @@ impl Sketch {
     }
 }
 
+pub(crate) fn profile_args(c: &Call) -> Result<(&Call, Option<&str>)> {
+    if c.name == "region" {
+        Ok((c.arg("sketch")?.call()?, Some(symbol(c, "id")?)))
+    } else {
+        Ok((c, None))
+    }
+}
+
 pub(crate) fn inspect<K: Kernel>(kernel: &K, source: &str, name: &str) -> Result<Json> {
     let draft = induforge_lang::sketch_draft(source, name)?;
-    let c = draft.call()?;
+    let (c, id) = profile_args(draft.call()?)?;
     let sketch = Sketch::new(c).map_err(|e| e.at(c.line, name))?;
     let mut out = sketch.report();
-    let region = sketch.region().and_then(|region| {
-        region
-            .build(|op, inputs| kernel.make(op, inputs, 0).map_err(error))
-            .map(|_| ())
-    });
+    let contours = sketch.contours(
+        kernel,
+        |op, inputs| kernel.make(op, inputs, 0).map_err(error),
+        |_| Ok(()),
+    );
     out["name"] = json!(name);
-    out["closed"] = json!(region.is_ok());
+    out["closed"] = json!(contours.is_ok());
+    if let Some(id) = id {
+        out["selected"] = json!(id);
+    }
+    let region = contours.and_then(|contours| {
+        out["regions"] = contours.report();
+        contours.select(id, |op, inputs| kernel.make(&op, inputs, 0).map_err(error))
+    });
     let problem = sketch
         .require_solution()
         .err()

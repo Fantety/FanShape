@@ -11,7 +11,7 @@ unary       = ("+" | "-"), unary | power ;
 power       = atom, [ "^", unary ] ;
 atom        = number | name | call | "(", [ items ], ")" | "[", [ items ], "]" ;
 items       = expression, { ",", expression }, [ "," ] ;
-call        = (name | sketch_op | constraint_op), "(", [ argument, { ",", argument }, [ "," ] ], ")" ;
+call        = (name | sketch_op | constraint_op | section_op), "(", [ argument, { ",", argument }, [ "," ] ], ")" ;
 argument    = [ name, comparison ], expression ;
 comparison  = "=" | "<" | ">" | "<=" | ">=" ;
 number      = (digits, [ ".", [ digits ] ] | ".", digits),
@@ -26,19 +26,36 @@ comment     = "#", { ? any UTF-8 character except LF ? } ;
    grammar above, including named arguments and let references. The
    following operations are identifiers, not reserved words. Signatures
    below apply after positional argument binding. *)
-sketch_op   = "sketch" | "pt" | "segment" | "sarc" | "scircle" ;
+sketch_op   = "sketch" | "pt" | "segment" | "sarc" | "scircle" | "region" ;
+section_op  = "datum" | "section" | "path" | "sweep" | "loft" ;
 constraint_op = "fix" | "coincident" | "horizontal" | "vertical"
               | "dx" | "dy" | "distance" | "direction" | "radius"
+              | "parallel" | "perpendicular" | "collinear" | "angle"
+              | "equal_length" | "equal_radius" | "concentric" | "diameter"
+              | "midpoint" | "on_curve" | "signed_distance" | "symmetric"
               | "tangent" | "reference" ;
-(* sketch(points, geometry, [constraints], [origin], [u], [v])
+(* sketch(points, geometry, [constraints], [origin], [u], [v], [frame])
    pt(id,x,y), segment(id,a,b,[construction]), scircle(id,center,initial,[construction]),
    sarc(id,a,b,center,[clockwise],[construction]). Names id, a, b, center are
    sketch-local symbols. Boolean flags default to false. Orthogonal axes u,v
-   define a frame with origin for extrude without axis. No implicit closing.
+   define a frame with origin for loft or extrude without axis. No implicit closing.
    fix(a,x,y), coincident(a,b), horizontal(a,b), vertical(a,b), dx(a,b,value),
    dy(a,b,value), distance(a,b,value), direction(a,b,angle), radius(id,value),
    tangent(a,b,[side],[internal]), reference(a,b). side is left or right.
-   Only fully constrained single regions can be used as solid profiles. *)
+   parallel(a,b), perpendicular(a,b), collinear(a,b), angle(a,b,value),
+   equal_length(a,b) use segments. equal_radius(a,b), concentric(a,b),
+   diameter(id,value) use circles or arcs. midpoint(a,id), on_curve(a,id),
+   signed_distance(a,id,value) take a point and a curve (segment only except
+   on_curve). symmetric(a,b,axis) reflects points around a local segment.
+   Select one even-depth outer contour with region(sketch,id) if ambiguous;
+   all directly enclosed holes are included. All unknowns must be constrained. *)
+
+(* datum(origin,[u],[v]), section(profile,[frame],[origin],[u],[v]);
+   frame is a datum, mutually exclusive with inline origin/u/v.
+   path(points) has a start and 1..128 tangent line or three-point arc
+   segments. It must be open. sweep(profile,path,[xdir],[at],[z0]).
+   loft(sections,[ruled],[at],[z0]) accepts 2..32 single-loop section,
+   sketch or region expressions. ruled defaults to false. *)
 
 (* At least one part is required for a build. A single item in parentheses is grouped.
    Two or more items make a tuple. Keyword arguments follow positional ones.
