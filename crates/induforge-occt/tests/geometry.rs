@@ -102,3 +102,53 @@ fn section_and_clearance() -> Result<()> {
     close(l, 60.);
     Ok(())
 }
+
+#[test]
+fn kernel_rejects_duplicate_occurrences_and_wrong_shape_types() -> Result<()> {
+    let k = OcctKernel::new()?;
+    let a = k.make(&Op::Box([20., 20., 5.]), &[], 0)?;
+    let duplicate = k.make(&Op::Compound, &[&a, &a], 0)?;
+    for deep in [false, true] {
+        let err = k.analyze(&duplicate, deep).unwrap_err();
+        assert!(err.contains("repeated solid"), "{err}");
+    }
+    let profile = k.make(&Op::Circle(1.), &[], 0)?;
+    assert!(
+        k.make(&Op::Boolean(Boolean::Cut), &[&a, &profile], 0)
+            .is_err()
+    );
+    assert!(k.make(&Op::Extrude([0., 0., 10.]), &[&a], 0).is_err());
+    let mixed = k.make(&Op::Compound, &[&a, &profile], 0)?;
+    assert!(k.analyze(&mixed, true).is_err());
+    assert!(
+        k.make(&Op::Boolean(Boolean::Cut), &[&a, &duplicate], 0)
+            .is_err()
+    );
+    close(k.analyze(&a, true)?.volume, 2000.);
+    Ok(())
+}
+
+#[test]
+fn trimmed_solid_roundtrips_without_losing_support_or_mass() -> Result<()> {
+    let k = OcctKernel::new()?;
+    let ball = k.make(&Op::Sphere(10.), &[], 0)?;
+    let cutter = k.make(&Op::Cylinder(8., 30.), &[], 0)?;
+    let cutter = k.make(&Op::Rotate([1., 0., 0.], 90.), &[&cutter], 0)?;
+    let part = k.make(&Op::Boolean(Boolean::Cut), &[&ball, &cutter], 1)?;
+    let expected = 288. * PI;
+    for format in [Format::Step, Format::Brep] {
+        let path = std::env::temp_dir().join(format!(
+            "induforge-trimmed-{}-{format:?}",
+            std::process::id()
+        ));
+        k.write(&part, &path, format)?;
+        let restored = k.read(&path, format);
+        std::fs::remove_file(path).unwrap();
+        let measured = k.analyze(&restored?, true)?;
+        assert!((measured.size[1] - 12.).abs() < 0.001, "{measured:?}");
+        close(measured.volume, expected);
+        close(measured.area, 432. * PI);
+        assert!(measured.centroid.iter().all(|v| v.abs() < 0.001));
+    }
+    Ok(())
+}

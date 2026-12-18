@@ -25,3 +25,13 @@ comment     = "#", { ? any UTF-8 character except LF ? } ;
    Two or more items make a tuple. Keyword arguments follow positional ones.
    Inequalities apply only to numeric properties in edges(...).
    Parameter and operation types are checked by induforge-lang. *)
+
+(* Geometric constraints after expression evaluation:
+   - A part is a single closed solid with no duplicate occurrences.
+   - Position patterns expand to 1..1024 distinct points. Each tool must act.
+   - Pocket and revolution profiles lie in local XY. Machining entry must
+     be strictly interior, clear of existing openings and other entries.
+   - Numeric machining depth requires an intact floor. Recess depths are
+     strictly less than the nominal bore depth. A countersink requires a
+     straight bore below the cone. Use cut for open features.
+   - edges(from=tag) matches retained origins in the current part. *)

@@ -15,6 +15,9 @@ struct Reply {
     data: *mut f64,
     count: usize,
     error: [c_char; 1024],
+    kind: u32,
+    status: u32,
+    warning: [c_char; 1024],
 }
 impl Reply {
     fn new() -> Self {
@@ -23,19 +26,43 @@ impl Reply {
             data: null_mut(),
             count: 0,
             error: [0; 1024],
+            kind: 0,
+            status: 0,
+            warning: [0; 1024],
         }
     }
 }
-type Invoke = unsafe extern "C" fn(
-    *mut Reply,
-    *const c_char,
-    *const *mut c_void,
-    usize,
-    *const f64,
-    usize,
-    *const c_char,
-    u32,
-);
+#[repr(C)]
+struct RequestV2 {
+    version: u32,
+    size: u32,
+    op: u32,
+    tag: u32,
+    input: *const *mut c_void,
+    n: usize,
+    values: *const f64,
+    count: usize,
+    path: *const c_char,
+    tolerance: TolerancePolicy,
+}
+impl RequestV2 {
+    fn new(op: u32) -> Self {
+        Self {
+            version: 2,
+            size: std::mem::size_of::<Self>() as u32,
+            op,
+            tag: 0,
+            input: null(),
+            n: 0,
+            values: null(),
+            count: 0,
+            path: null(),
+            tolerance: TOL,
+        }
+    }
+}
+type Invoke = unsafe extern "C" fn(*mut Reply, *const RequestV2);
+include!(concat!(env!("OUT_DIR"), "/operations.rs"));
 fn load() -> Result<Invoke> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let dir = exe.parent().unwrap();
@@ -60,7 +87,7 @@ fn load() -> Result<Invoke> {
                 std::io::Error::last_os_error()
             ));
         }
-        let f = GetProcAddress(h, c"forge_v1".as_ptr().cast()).ok_or("bridge ABI mismatch")?;
+        let f = GetProcAddress(h, c"forge_v2".as_ptr().cast()).ok_or("bridge ABI mismatch")?;
         Ok(std::mem::transmute::<
             unsafe extern "system" fn() -> isize,
             Invoke,
@@ -70,21 +97,17 @@ fn load() -> Result<Invoke> {
 struct Raw {
     ptr: *mut c_void,
     session: Rc<Invoke>,
+    warnings: Vec<String>,
 }
 impl Drop for Raw {
     fn drop(&mut self) {
-        unsafe {
-            (self.session.as_ref())(
-                &mut Reply::new(),
-                c"drop_shape".as_ptr(),
-                &self.ptr,
-                1,
-                null(),
-                0,
-                null(),
-                0,
-            )
-        }
+        let req = RequestV2 {
+            input: &self.ptr,
+            n: 1,
+            ..RequestV2::new(0)
+        };
+        // SAFETY: Rc owns the last live reference to this DLL allocation.
+        unsafe { (self.session.as_ref())(&mut Reply::new(), &req) }
     }
 }
 #[derive(Clone)]
@@ -109,7 +132,10 @@ impl OcctKernel {
         if v.iter().any(|x| !x.is_finite()) {
             return Err("non-finite geometry".into());
         }
-        let op = CString::new(name).unwrap();
+        let op = OPERATIONS
+            .iter()
+            .position(|n| *n == name)
+            .ok_or("unknown operation")? as u32;
         let shapes: Vec<_> = input.iter().map(|s| s.0.ptr).collect();
         let file = CString::new(
             path.unwrap_or(Path::new(""))
@@ -122,47 +148,79 @@ impl OcctKernel {
         // All inputs live through the synchronous call. Copy returned buffers before releasing
         // them via their allocating DLL; shape references retain the allocator and session ID.
         unsafe {
-            (self.0)(
-                &mut r,
-                op.as_ptr(),
-                shapes.as_ptr(),
-                shapes.len(),
-                v.as_ptr(),
-                v.len(),
-                file.as_ptr(),
-                feature,
-            );
-            if r.error[0] != 0 {
-                return Err(CStr::from_ptr(r.error.as_ptr())
-                    .to_string_lossy()
-                    .into_owned());
+            let req = RequestV2 {
+                input: shapes.as_ptr(),
+                n: shapes.len(),
+                values: v.as_ptr(),
+                count: v.len(),
+                path: file.as_ptr(),
+                tag: feature,
+                ..RequestV2::new(op)
+            };
+            (self.0)(&mut r, &req);
+            if r.status != 0 {
+                let message = CStr::from_ptr(r.error.as_ptr()).to_string_lossy();
+                let category = match r.status {
+                    2 => "measurement",
+                    3 => "topology",
+                    4 => "boolean",
+                    5 => "feature",
+                    _ => "kernel",
+                };
+                let detail = message
+                    .strip_prefix(category)
+                    .and_then(|s| s.strip_prefix(": "))
+                    .unwrap_or(&message);
+                return Err(format!("{category}: {detail} ({name})"));
             }
             if !r.data.is_null() {
                 data = std::slice::from_raw_parts(r.data, r.count).to_vec();
                 (self.0)(
                     &mut Reply::new(),
-                    c"drop_data".as_ptr(),
-                    null(),
-                    0,
-                    r.data,
-                    r.count,
-                    null(),
-                    0,
+                    &RequestV2 {
+                        values: r.data,
+                        count: r.count,
+                        ..RequestV2::new(1)
+                    },
                 );
             }
         }
         let s = (!r.shape.is_null()).then(|| {
+            let mut warnings: Vec<_> = input
+                .iter()
+                .flat_map(|s| s.0.warnings.iter().cloned())
+                .collect();
+            if r.warning[0] != 0 {
+                // The bridge always terminates the fixed-size warning buffer.
+                let text = unsafe { CStr::from_ptr(r.warning.as_ptr()) }.to_string_lossy();
+                warnings.extend(text.lines().map(|msg| format!("{name}: {msg}")));
+            }
+            warnings.sort();
+            warnings.dedup();
             Shape(Rc::new(Raw {
                 ptr: r.shape,
                 session: self.0.clone(),
+                warnings,
             }))
         });
+        if r.kind
+            != (if s.is_some() {
+                1
+            } else if data.is_empty() {
+                0
+            } else {
+                2
+            })
+        {
+            return Err("invalid result kind".into());
+        }
         Ok((s, data))
     }
     fn data(&self, name: &str, input: &[&Shape], v: &[f64]) -> Result<Vec<f64>> {
         let data = self.call(name, input, v, None, 0)?.1;
         let valid = match name {
-            "summary" => data.len() == 14,
+            "summary" => data.len() == 17,
+            "history" => data.len().is_multiple_of(2),
             "distance" => data.len() == 1,
             "section" | "footprint" => data.len() == 2,
             "edges" => data.len().is_multiple_of(16),
@@ -179,6 +237,7 @@ impl Kernel for OcctKernel {
     type Shape = Shape;
     fn make(&self, op: &Op, input: &[&Shape], feature: u32) -> Result<Shape> {
         let (name, v) = match op {
+            Op::Member(i) => ("member", vec![*i as f64]),
             Op::Box(v) => ("box", v.to_vec()),
             Op::Cylinder(r, h) => ("cyl", vec![*r, *h]),
             Op::Cone(a, b, h) => ("cone", vec![*a, *b, *h]),
@@ -244,19 +303,54 @@ impl Kernel for OcctKernel {
             .ok_or_else(|| format!("{name} returned no shape"))
     }
     fn analyze(&self, s: &Shape, deep: bool) -> Result<ShapeSummary> {
+        self.measure(s, deep).map(|r| r.0)
+    }
+    fn measure(&self, s: &Shape, deep: bool) -> Result<(ShapeSummary, MeasurementReport)> {
         let d = self.data("summary", &[s], &[deep as u8 as f64])?;
-        Ok(ShapeSummary {
-            solids: d[0] as _,
-            volume: d[1],
-            area: d[2],
-            bbox: [point(&d[3..]), point(&d[6..])],
-            size: std::array::from_fn(|i| d[i + 6] - d[i + 3]),
-            centroid: point(&d[9..]),
-            faces: d[12] as _,
-            edges: d[13] as _,
-        })
+        Ok((
+            ShapeSummary {
+                solids: d[0] as _,
+                volume: d[1],
+                area: d[2],
+                bbox: [point(&d[3..]), point(&d[6..])],
+                size: std::array::from_fn(|i| d[i + 6] - d[i + 3]),
+                centroid: point(&d[9..]),
+                faces: d[12] as _,
+                edges: d[13] as _,
+            },
+            MeasurementReport {
+                volume_error: d[14],
+                area_error: d[15],
+                refinement_order: d[16] as u32,
+            },
+        ))
+    }
+    fn warnings(&self, s: &Shape) -> Vec<String> {
+        s.0.warnings.clone()
+    }
+    fn verify_cut(&self, result: &Shape, tool: &Shape, planes: &[Plane]) -> Result<()> {
+        let mut args = Vec::new();
+        for p in planes {
+            args.extend(p.point);
+            args.extend(p.normal);
+        }
+        self.call("verify_cut", &[result, tool], &args, None, 0)
+            .map(|_| ())
+    }
+    fn history(&self, s: &Shape) -> Result<TopologyHistory> {
+        let mut h = TopologyHistory::default();
+        for pair in self.data("history", &[s], &[])?.as_chunks::<2>().0 {
+            let (edge, tag) = (pair[0] as u32, pair[1] as u32);
+            if edge == 0 {
+                h.deleted.push(tag)
+            } else {
+                h.origins.entry(edge).or_default().push(tag)
+            }
+        }
+        Ok(h)
     }
     fn edges(&self, s: &Shape) -> Result<Vec<Edge>> {
+        let history = self.history(s)?;
         Ok(self
             .data("edges", &[s], &[])?
             .as_chunks::<16>()
@@ -279,6 +373,11 @@ impl Kernel for OcctKernel {
                 normal: point(&d[12..]),
                 planar_axes: std::array::from_fn(|i| (d[11] as u32) & (4 << i) != 0),
                 origin: d[15] as _,
+                origins: history
+                    .origins
+                    .get(&(d[0] as u32))
+                    .cloned()
+                    .unwrap_or_default(),
             })
             .collect())
     }

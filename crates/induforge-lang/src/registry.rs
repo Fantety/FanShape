@@ -121,22 +121,22 @@ pub fn spec(topic: &str) -> Option<String> {
             "mm, degrees, Z up. ? = optional field. Centered primitives; at=(x,y,z) or z0=bottom. cyl(r,h) or cyl(d=...,h=...). param t=6; part p=box(80,60,t) | fillet(vertical,3) | hole(d=8). Topics: profiles, features, patterns, selectors, parameters, validation, export."
         }
         "profiles" => {
-            "XY closed loops. circle requires r or d. profile([(0,0),line((5,0)),arc((6,2),(5,4)),(0,4)]). extrude(profile,h,axis=z) from 0. revolve uses (radius,height), angle=360, axis=z."
+            "XY closed loops. circle requires r or d. profile([(0,0),line((5,0)),arc((6,2),(5,4)),(0,4)]). extrude(profile,h,axis=z) from 0. pocket and revolve require local z=0. revolve uses (radius,height), angle=360, axis=z."
         }
         "features" => {
-            "Pipe onto solid. face=top|bottom|front|back|left|right. depth=through or positive mm. hole: cbore and cbdepth for counterbore; csink and angle=90 for countersink. slot(length,width). pocket(rect(w,l),depth). tag=name for edge history."
+            "Pipe onto solid. face=top|bottom|front|back|left|right. Keep entry strictly inside material, clear of edges and openings. depth=through or positive mm with intact floor. Pocket profiles use local z=0. Use cut for openings. hole: cbore and cbdepth for counterbore; csink and angle=90 for countersink with a straight bore below the cone. slot(length,width). pocket(rect(w,l),depth). tag=name for edge history."
         }
         "patterns" => {
-            "at=point or list or pattern. linear starts at origin; grid spans dx,dy centered; radial angle=0 start. rotate(axis,degrees); mirror plane normal; align(axis,min|center|max,value)."
+            "at=point or list or pattern, 1..1024 distinct positions. Every tool must have an effect. linear starts at origin; grid spans dx,dy centered; radial angle=0 start. rotate(axis,degrees); mirror plane normal; align(axis,min|center|max,value)."
         }
         "selectors" => {
-            "vertical horizontal top_outer top_inner bottom_outer bottom_inner top bottom all. edges(axis=z,length>20); type=line|circle, adjacent=plane|cylinder, from=tag, unique=true. Numeric filters support < <= > >= =."
+            "vertical horizontal top_outer top_inner bottom_outer bottom_inner top bottom all. edges(axis=z,length>20); type=line|circle, adjacent=plane|cylinder, from=tag matches any retained origin, unique=true requires one match. Numeric filters support < <= > >= =."
         }
         "parameters" => {
             "param name = number; let name = expression; part name = solid. # comments. + - * / ^ pi sqrt sin cos tan abs min max. set changes param only. Forward references OK, no cycles."
         }
         "validation" => {
-            "Each part must be one valid closed positive-volume solid. No silent mesh fallback. Failed edits do not commit. lint checks self-intersection."
+            "One closed, finite, positive-volume solid per part. Commit checks topology, self-intersection, measurements and feature constraints. Inspect validation for numerical estimates and warnings. lint repeats checks. Failed edits do not commit."
         }
         "export" => {
             ".iforge full source, .step/.stp and .brep exact, .stl mesh, .png quad/front/back/left/right/top/iso. Select part or all. Re-export stale outputs after edits."

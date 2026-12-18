@@ -72,6 +72,15 @@ fn feedback(name: &str, data: &Value) -> String {
             }
         }
     }
+    if let Some(reports) = data["validation"].as_object() {
+        for (part, report) in reports {
+            if let Some(warnings) = report["warnings"].as_array() {
+                for warning in warnings.iter().filter_map(Value::as_str) {
+                    text.push_str(&format!("\nwarning [{part}] {warning}"));
+                }
+            }
+        }
+    }
     for key in ["exports", "stale"] {
         if let Some(v) = data.get(key) {
             text.push_str(&format!("\n{key} {v}"));

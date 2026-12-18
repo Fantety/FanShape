@@ -53,7 +53,12 @@ part plate = box(100, 60, 10)
 - `pocket(profile,depth,at=...,face=...,tag=...)`。
 - `fillet(edges,r,tag=...)`、`chamfer(edges,w,tag=...)`。
 
-孔槽切入截面必须落在实体对应包围盒极值平面的材料范围内。此检查包括已有开口，无法保证盲孔不会穿进内部空腔。若设计意图是开口缺口，使用显式 `cut`；引擎不会把越界机械特征静默当成有效孔。
+`hole`、`slot`、`pocket` 表示封闭入口。整个切入截面须在工件对应极值平面上的材料内部，距外轮廓、已有开口和其他入口均须大于 10⁻⁶ mm。相切、共边、越界或与其他开口重叠会失败。`pocket` 和 `revolve` 的轮廓点及圆弧中点使用局部 XY 坐标，Z 偏差在 10⁻⁷ mm 内归零，超出则拒绝。`extrude` 仍可使用共面的三维轮廓。
+
+- `through` 按已复核的工件轴向跨度构造刀具，并检查刀具范围内没有残留实体。贯穿方向允许遇到空腔。
+- 数值深度要求切削后仍有完整底面。底面与沉孔台肩按实际缺失区域和面积双重检查，面积误差限内的可分辨小孔也会导致失败。盲切的底面和入口之间可能存在内部空腔，底面检查不保证整段材料连续。
+- 沉孔台肩和锪孔的过渡深度必须严格小于名义孔深，贯穿孔以工件轴向跨度为上限。刀具延伸量不参与设计尺寸判定。锪孔锥面结束处需过渡到直孔，锥底恰好与局部出口重合时会被拒绝。
+- 如需敞口槽、边缘缺口或切穿壳体的一侧壁，使用显式 `cut`，见 `examples/enclosure.iforge`。
 
 ## 定位和阵列
 
@@ -62,7 +67,7 @@ part flange = cyl(d=100,h=12)
   | hole(d=8, at=radial(6,r=38))
 ```
 
-支持 `move(x,y,z)`、`rotate(axis,angle)`、`mirror(axis)`、`align(axis,side,value)`；位置集合支持显式点集、`linear(n,step=(x,y))`、`grid(nx,ny,dx,dy)`、`radial(n,r,angle=0)`。阵列有 1024 个位置上限，每个零件的几何表达式有求值预算，以避免 Agent 生成失控模型。
+支持 `move(x,y,z)`、`rotate(axis,angle)`、`mirror(axis)`、`align(axis,side,value)`；位置集合支持显式点集、`linear(n,step=(x,y))`、`grid(nx,ny,dx,dy)`、`radial(n,r,angle=0)`。每个阵列须有 1 至 1024 个互异位置，零步长或零跨度导致重复放置会被拒绝。组合刀具和外层阵列展开后同样最多 1024 个实体。每个刀具实例都要产生有效结果，零件最终只能留下一个有效实体。超过几何计算预算会返回 `E_BUDGET`。
 
 ## 语义选择器
 
@@ -78,6 +83,8 @@ chamfer(edges(from=mounts,rim=top_inner), 0.5)
 
 命名选择器有 `vertical`、`horizontal`、`top`、`bottom`、`top_outer`、`top_inner`、`bottom_outer`、`bottom_inner`、`all`。过滤器支持方向、类型、长度、半径、坐标、法向、相邻面类别、轮廓和特征 tag。`normal=x` 匹配任意相邻平面的法向平行于 X 的边。`unique=true` 要求只匹配一个对象；零匹配或多匹配返回 `E_SELECTION` 和候选信息，不擅自选择。
 
+`edges(from=tag)` 匹配该标签仍能追踪到的后继边。一条边可以保留多个来源。用 `inspect` 指定 `part` 和 `query.kind=edges` 可查看每条边的 `origins`、标签映射和 `history.deleted`。删除列表仅表示没有后继边的标签。特征重建时重新计算引用，无法保证永久命名。需要单一候选时加 `unique=true`。
+
 ## 参数修改、事务和错误
 
 CLI：
@@ -92,7 +99,7 @@ MCP：
 {"name":"eval","arguments":{"set":{"width":160}}}
 ```
 
-引擎只替换参数表达式的源范围，保留注释和其他排版。候选重建、验证成功后才提交修订；错误响应含 `code`、`line`、`feature`、`reason`、`suggestion`、`revision` 和 `state_changed`。
+引擎只替换参数表达式的源范围，保留注释和其他排版。候选重建和拓扑、自交、数值及特征检查全部成功后才提交修订；错误响应含 `code`、`line`、`feature`、`reason`、`suggestion`、`revision` 和 `state_changed`。
 
 `tx` 支持 `checkpoint`、`rollback`、`undo`、`reset`。检查点保存设计源快照而不是跨会话的 OCCT 句柄。
 

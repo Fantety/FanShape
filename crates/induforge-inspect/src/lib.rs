@@ -1,7 +1,12 @@
 use induforge_kernel::*;
 pub fn validate(a: &ShapeSummary) -> Result<()> {
-    if a.solids != 1
-        || !(a.volume > 0. && a.area > 0. && a.volume.is_finite() && a.area.is_finite())
+    if a.solids != 1 {
+        return Err(format!(
+            "topology: expected one closed solid, got {}",
+            a.solids
+        ));
+    }
+    if !(a.volume > 0. && a.area > 0. && a.volume.is_finite() && a.area.is_finite())
         || a.bbox
             .iter()
             .flatten()
@@ -9,16 +14,13 @@ pub fn validate(a: &ShapeSummary) -> Result<()> {
             .any(|x| !x.is_finite())
         || a.size.iter().any(|v| !v.is_finite() || *v <= 0.)
     {
-        return Err(format!(
-            "expected one closed finite solid, got {}",
-            a.solids
-        ));
+        return Err("measurement: nonfinite or nonpositive solid properties".into());
     }
     Ok(())
 }
 pub fn changed(before: f64, after: f64, op: Boolean) -> Result<()> {
-    let delta = (after - before) / before.max(after);
-    let epsilon = 16. * f64::EPSILON;
+    let delta = after - before;
+    let epsilon = TOL.volume + TOL.integration * before.max(after);
     if match op {
         Boolean::Add => delta <= epsilon,
         Boolean::Cut | Boolean::Intersect => delta >= -epsilon,
@@ -47,11 +49,69 @@ pub fn axis(s: &str) -> Result<Vector3> {
 }
 pub fn named(e: &Edge, s: &str) -> Result<bool> {
     Ok(match s {
-        "vertical" => e.kind == GeometryKind::Line && e.axis[2].abs() > 1. - DESIGN_TOL,
-        "horizontal" => e.kind == GeometryKind::Line && e.axis[2].abs() < DESIGN_TOL,
+        "vertical" => e.kind == GeometryKind::Line && TOL.parallel(e.axis[2]),
+        "horizontal" => e.kind == GeometryKind::Line && e.axis[2].abs() < TOL.direction,
         "top" => e.rim > 0,
         "bottom" => e.rim < 0,
         "all" => true,
         _ => e.rim == rim(s)?,
     })
+}
+
+pub fn check_measurement(a: &ShapeSummary, m: &MeasurementReport) -> Result<()> {
+    if !(m.volume_error >= 0.
+        && m.volume_error <= TOL.volume + TOL.relative * a.volume
+        && m.area_error >= 0.
+        && m.area_error <= TOL.area + TOL.relative * a.area)
+    {
+        return Err("integration uncertainty exceeds tolerance".into());
+    }
+    for i in 0..3 {
+        let [lo, hi] = a.bbox.map(|b| b[i]);
+        let tol = TOL.position(lo.abs().max(hi.abs()));
+        if (hi - lo - a.size[i]).abs() > tol || a.centroid[i] < lo - tol || a.centroid[i] > hi + tol
+        {
+            return Err("inconsistent centroid or bounds".into());
+        }
+    }
+    if a.volume > a.size.iter().product::<f64>() * (1. + TOL.relative) + TOL.volume {
+        return Err("volume exceeds enclosing box".into());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn rejects_uncertain_or_inconsistent_measurements() {
+        let mut s = ShapeSummary {
+            solids: 1,
+            volume: 1.,
+            area: 6.,
+            bbox: [[0.; 3], [1.; 3]],
+            size: [1.; 3],
+            centroid: [0.5; 3],
+            faces: 6,
+            edges: 12,
+        };
+        let mut m = MeasurementReport {
+            volume_error: 0.,
+            area_error: 0.,
+            refinement_order: 0,
+        };
+        check_measurement(&s, &m).unwrap();
+        m.volume_error = 1e-4;
+        assert!(check_measurement(&s, &m).is_err());
+        m.volume_error = 0.;
+        m.area_error = f64::NAN;
+        assert!(check_measurement(&s, &m).is_err());
+        m.area_error = 0.;
+        s.centroid[0] = 1.1;
+        assert!(check_measurement(&s, &m).is_err());
+        s.centroid[0] = 0.5;
+        s.volume = 2.;
+        assert!(check_measurement(&s, &m).is_err());
+        assert!(changed(1., 1. + 1e-12, Boolean::Add).is_err());
+    }
 }

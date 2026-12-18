@@ -13,8 +13,61 @@ pub type EdgeId = u32;
 pub type FeatureId = u32;
 pub type Triangle = [Point3; 3];
 pub type TriangleMesh = Vec<Triangle>;
-pub const DESIGN_TOL: f64 = 1e-6;
-pub const MESH_TOL: f64 = 0.05;
+/// Dimensional absolute floors are expressed in mm, mm² and mm³.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct TolerancePolicy {
+    pub length: f64,
+    pub direction: f64,
+    pub relative: f64,
+    pub area: f64,
+    pub volume: f64,
+    pub integration: f64,
+    pub fuzzy: f64,
+}
+pub const TOL: TolerancePolicy = TolerancePolicy {
+    length: 1e-6,
+    direction: 1e-6,
+    relative: 1e-6,
+    area: 1e-10,
+    volume: 1e-10,
+    integration: 1e-10,
+    fuzzy: 1e-7,
+};
+impl TolerancePolicy {
+    pub const MESH: f64 = 0.05;
+    pub fn extension(self, span: f64) -> f64 {
+        (span * 1e-6).max(self.length * 10000.)
+    }
+    pub fn position(self, scale: f64) -> f64 {
+        self.length.max(scale.abs() * 32. * f64::EPSILON)
+    }
+    pub fn parallel(self, cosine: f64) -> bool {
+        cosine.abs() > 1. - 0.5 * self.direction.powi(2)
+    }
+}
+pub const DESIGN_TOL: f64 = TOL.length;
+pub const MESH_TOL: f64 = TolerancePolicy::MESH;
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct MeasurementReport {
+    pub volume_error: f64,
+    pub area_error: f64,
+    /// Zero means adaptive OCCT integration, otherwise the converged quadrature order.
+    pub refinement_order: u32,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct ValidationReport {
+    pub measurement: MeasurementReport,
+    pub self_intersection_checked: bool,
+    pub feature_count: usize,
+    pub warnings: Vec<String>,
+}
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct TopologyHistory {
+    pub origins: std::collections::BTreeMap<EdgeId, Vec<FeatureId>>,
+    pub deleted: Vec<FeatureId>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct ShapeSummary {
     pub solids: u32,
@@ -48,6 +101,7 @@ pub struct Edge {
     pub planar_axes: [bool; 3],
     pub normal: Vector3,
     pub origin: FeatureId,
+    pub origins: Vec<FeatureId>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Segment {
@@ -76,6 +130,7 @@ pub enum Op {
     Mirror(Vector3),
     Boolean(Boolean),
     Compound,
+    Member(u32),
     Fillet(f64, Vec<EdgeId>),
     Chamfer(f64, Vec<EdgeId>),
 }
@@ -90,6 +145,12 @@ pub trait Kernel {
     type Shape: Clone;
     fn make(&self, op: &Op, inputs: &[&Self::Shape], origin: FeatureId) -> Result<Self::Shape>;
     fn analyze(&self, s: &Self::Shape, deep: bool) -> Result<ShapeSummary>;
+    fn measure(&self, s: &Self::Shape, deep: bool) -> Result<(ShapeSummary, MeasurementReport)>;
+    fn warnings(&self, _s: &Self::Shape) -> Vec<String> {
+        Vec::new()
+    }
+    fn history(&self, s: &Self::Shape) -> Result<TopologyHistory>;
+    fn verify_cut(&self, result: &Self::Shape, tool: &Self::Shape, planes: &[Plane]) -> Result<()>;
     fn edges(&self, s: &Self::Shape) -> Result<Vec<Edge>>;
     fn distance(&self, a: &Self::Shape, b: &Self::Shape) -> Result<f64>;
     fn section(&self, s: &Self::Shape, point: Point3, normal: Vector3) -> Result<(usize, f64)>;

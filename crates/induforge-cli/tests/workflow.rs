@@ -346,3 +346,36 @@ fn deadline_replays_last_commit_and_accepts_next_edit() {
     assert_eq!(edited["revision"], 2);
     assert_eq!(edited["parts"]["a"]["size"][2], 12.);
 }
+
+#[test]
+fn geometry_reports_and_failed_candidates_are_revision_local() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut m = Mcp::new(tmp.path());
+    let first = m.call(
+        "eval",
+        json!({"code":"param x0=0;part p=box(20,20,5)|hole(d=4,at=(x0,0),tag=drill)"}),
+    );
+    assert_eq!(first["validation"]["p"]["self_intersection_checked"], true);
+    assert!(first["validation"]["p"]["measurement"]["volume_error"].is_number());
+    for args in [
+        json!({"set":{"x0":8.00001},"out":["candidate.step"]}),
+        json!({"code":"part p=box(20,20,5,at=linear(2,(0,0)))"}),
+        json!({"code":"part p=box(20,20,5)|hole(d=4,cbore=8,cbdepth=5.005)"}),
+        json!({"code":"part p=box(50,50,5)|cut(cyl(1,7,at=linear(33,(3,0))),at=grid(6,6,12,12))"}),
+    ] {
+        let bad = m.call("eval", args);
+        assert_eq!(bad["revision"], 1, "{bad}");
+        assert_eq!(bad["state_changed"], false);
+        assert_eq!(
+            m.call("inspect", json!({"lint":true}))["parts"],
+            first["parts"]
+        );
+    }
+    assert!(!tmp.path().join("candidate.step").exists());
+    let edit = m.call("eval", json!({"set":{"x0":1}}));
+    assert_eq!(edit["revision"], 2);
+    assert_eq!(edit["reused_features"]["p"], 1);
+    let edges = m.call("inspect", json!({"part":"p","query":{"kind":"edges"}}));
+    assert_eq!(edges["tags"]["drill"], 1);
+    assert!(edges["history"]["origins"].is_object());
+}

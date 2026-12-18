@@ -2,7 +2,9 @@ param w = 90
 param l = 60
 param t = 3
 param h = 35
+# A port opens into the cavity. Cut across the front wall only.
+let port = profile([(-9.5,-3),(9.5,-3),arc((12.5,0),(9.5,3)),(-9.5,3),arc((-12.5,0),(-9.5,-3))])
 part enclosure = box(w,l,h)
   | fillet(vertical, 6)
   | cut(box(w-2*t,l-2*t,h) | fillet(vertical, 3) | move(0,0,t))
-  | slot(25,6,face=front, depth=t+1)
+  | cut(extrude(port,t+2,axis=y,at=(0,-l/2-1,0)))

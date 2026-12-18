@@ -219,7 +219,7 @@ impl<B: Backend> Session<B> {
                         let prev = &old["parts"][n];
                         parts[n] = json!({"size":cur["size"],"volume":cur["volume"],"previous_volume":prev["volume"]});
                     }
-                    reply = json!({"valid":true,"changed":params,"parts":parts});
+                    reply = json!({"valid":true,"changed":params,"parts":parts,"validation":self.summary["validation"],"reused_features":self.summary["reused_features"]});
                 }
                 self.outputs(&mut reply, &a.out, &a);
                 Ok(reply)

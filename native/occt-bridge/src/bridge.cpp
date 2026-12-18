@@ -40,6 +40,7 @@
 #include <TopTools_ShapeMapHasher.hxx>
 #include <TopoDS.hxx>
 #include <TopoDS_Compound.hxx>
+#include <TopoDS_Iterator.hxx>
 #include <TopoDS_Shell.hxx>
 #include <TopoDS_Solid.hxx>
 #include <TopoDS_Wire.hxx>
@@ -48,6 +49,8 @@
 #include <gp_Circ.hxx>
 #include <gp_Pln.hxx>
 #include <memory>
+#include <set>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -55,20 +58,69 @@
 static_assert(OCC_VERSION_MAJOR == 8 && OCC_VERSION_MINOR == 0 &&
                   OCC_VERSION_MAINTENANCE == 2,
               "OCCT 8.0.2 required");
+static constexpr Policy defaults{1.e-6,  1.e-6,  1.e-6, 1.e-10,
+                                 1.e-10, 1.e-10, 1.e-7};
 using Tags = std::vector<std::pair<TopoDS_Shape, unsigned>>;
 struct Shape {
   TopoDS_Shape body;
   Tags tags;
+  std::set<unsigned> deleted;
+  std::string warning;
 };
 using Data = std::vector<double>;
 static void check(bool ok, const char *msg) {
   if (!ok)
     throw std::runtime_error(msg);
 }
-static Bnd_Box bounds(const TopoDS_Shape &s) {
+static Bnd_Box bounds(const TopoDS_Shape &s, const Policy &policy) {
   Bnd_Box b;
   BRepBndLib::AddOptimal(s, b, false, false);
-  return b;
+  bool trimmed = false;
+  for (TopExp_Explorer it(s, TopAbs_FACE); it.More(); it.Next()) {
+    auto type = BRepAdaptor_Surface(TopoDS::Face(it.Current())).GetType();
+    if (type != GeomAbs_Plane && type != GeomAbs_Cylinder &&
+        type != GeomAbs_Cone)
+      trimmed = true;
+  }
+  // Every generator of a bounded plane, cone or cylinder reaches a
+  // trimming edge. For doubly curved faces verify unsupported extrema
+  // against external finite planes covering the entire projected body.
+  Bnd_Box boundary;
+  for (TopExp_Explorer it(s, TopAbs_EDGE); it.More(); it.Next())
+    BRepBndLib::AddOptimal(it.Current(), boundary, false, false);
+  check(!boundary.IsVoid(), "measurement: no support edges");
+  if (!trimmed)
+    return boundary;
+  gp_Pnt lo = b.CornerMin(), hi = b.CornerMax();
+  double span = hi.Distance(lo);
+  gp_Pnt center((lo.XYZ() + hi.XYZ()) * 0.5);
+  for (int i = 1; i <= 3; ++i) {
+    gp_Vec axis;
+    axis.SetCoord(i, 1.);
+    for (int sign : {-1, 1}) {
+      double candidate = (sign < 0 ? lo : hi).Coord(i);
+      double witness =
+          (sign < 0 ? boundary.CornerMin() : boundary.CornerMax()).Coord(i);
+      if (std::abs(candidate - witness) <= policy.length)
+        continue;
+      auto offset = center.Translated(axis * (span * sign));
+      auto plane = BRepBuilderAPI_MakeFace(gp_Pln(offset, gp_Dir(axis)), -span,
+                                           span, -span, span)
+                       .Face();
+      BRepExtrema_DistShapeShape d(s, plane);
+      check(d.IsDone(), "measurement: support plane distance failed");
+      double support = offset.Coord(i) - sign * d.Value();
+      check(std::isfinite(support) &&
+                sign * (support - witness) >= -policy.length &&
+                sign * (candidate - support) >= -policy.length,
+            "measurement: inconsistent support extremum");
+      (sign < 0 ? lo : hi).SetCoord(i, support);
+    }
+  }
+  Bnd_Box exact;
+  exact.Add(lo);
+  exact.Add(hi);
+  return exact;
 }
 static NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher>
 indexOf(const TopoDS_Shape &s, TopAbs_ShapeEnum kind) {
@@ -76,11 +128,31 @@ indexOf(const TopoDS_Shape &s, TopAbs_ShapeEnum kind) {
   TopExp::MapShapes(s, kind, map);
   return map;
 }
-static Data summary(const TopoDS_Shape &s, bool deep) {
+#include "measure.hxx"
+static void validateTopology(const TopoDS_Shape &s, int unique) {
+  int count = 0;
+  for (TopExp_Explorer it(s, TopAbs_SOLID); it.More(); it.Next())
+    ++count;
+  check(count == unique, "topology: repeated solid reference");
+  for (auto type :
+       {TopAbs_SHELL, TopAbs_FACE, TopAbs_WIRE, TopAbs_EDGE, TopAbs_VERTEX})
+    check(!TopExp_Explorer(s, type, TopAbs_SOLID).More(),
+          "topology: stray topology outside solid");
+  auto edges = indexOf(s, TopAbs_EDGE);
+  std::vector<int> uses(edges.Extent() + 1);
+  for (TopExp_Explorer it(s, TopAbs_EDGE); it.More(); it.Next())
+    ++uses[edges.FindIndex(it.Current())];
+  for (int i = 1; i <= edges.Extent(); ++i)
+    check(uses[i] == 2 || BRep_Tool::Degenerated(TopoDS::Edge(edges(i))),
+          "topology: non-manifold edge");
+}
+static Data summary(const TopoDS_Shape &s, bool deep, const Policy &policy,
+                    bool detailed) {
   auto solids = indexOf(s, TopAbs_SOLID);
-  check(solids.Extent() > 0, "no solid");
+  check(solids.Extent() > 0, "topology: no solid");
+  validateTopology(s, solids.Extent());
   for (TopExp_Explorer it(s, TopAbs_SHELL); it.More(); it.Next())
-    check(BRep_Tool::IsClosed(it.Current()), "open shell");
+    check(BRep_Tool::IsClosed(it.Current()), "topology: open shell");
   check(BRepCheck_Analyzer(s).IsValid(), "B-Rep validation failed");
   if (deep) {
     BOPAlgo_ArgumentAnalyzer analyzer;
@@ -88,31 +160,69 @@ static Data summary(const TopoDS_Shape &s, bool deep) {
     analyzer.SelfInterMode() = true;
     analyzer.Perform();
     check(!analyzer.HasFaulty() && !analyzer.HasErrors(),
-          "deep check failed: self-intersection or faulty shape");
+          "topology: deep check failed: self-intersection or faulty shape");
   }
-  GProp_GProps v, a;
-  BRepGProp::VolumeProperties(s, v, true, false, false);
-  BRepGProp::SurfaceProperties(s, a, false, false);
-  check(v.Mass() > 0 && std::isfinite(v.Mass()), "non-positive volume");
-  auto c = v.CentreOfMass();
   double x, y, z, u, w, h;
-  bounds(s).Get(x, y, z, u, w, h);
-  return {double(solids.Extent()),
-          v.Mass(),
-          a.Mass(),
-          x,
-          y,
-          z,
-          u,
-          w,
-          h,
-          c.X(),
-          c.Y(),
-          c.Z(),
-          double(indexOf(s, TopAbs_FACE).Extent()),
-          double(indexOf(s, TopAbs_EDGE).Extent())};
+  bounds(s, policy).Get(x, y, z, u, w, h);
+  double boxVolume = (u - x) * (w - y) * (h - z);
+  gp_Pnt ref((x + u) * 0.5, (y + w) * 0.5, (z + h) * 0.5);
+  GProp_GProps v, a;
+  double ev =
+      BRepGProp::VolumeProperties(s, v, policy.integration, true, false);
+  double ea = BRepGProp::SurfaceProperties(s, a, policy.integration, false);
+  Mass mass{v.Mass(), a.Mass(), v.CentreOfMass()};
+  bool refine =
+      mass.volume < boxVolume * 0.05 || !std::isfinite(mass.volume) ||
+      !(ev >= 0 && ea >= 0 && ev <= policy.relative && ea <= policy.relative);
+  for (TopExp_Explorer it(s, TopAbs_FACE); it.More() && !refine; it.Next()) {
+    auto type = BRepAdaptor_Surface(TopoDS::Face(it.Current())).GetType();
+    refine = type != GeomAbs_Plane && type != GeomAbs_Cylinder &&
+             type != GeomAbs_Cone;
+  }
+  unsigned order = 0;
+  if (refine) {
+    auto last = integrate(s, ref, 12);
+    for (int n : {20, 32, 48}) {
+      mass = integrate(s, ref, n);
+      ev = std::abs(mass.volume - last.volume);
+      ea = std::abs(mass.area - last.area);
+      if (ev <= policy.volume + policy.relative * mass.volume * 0.1 &&
+          ea <= policy.area + policy.relative * mass.area * 0.1 &&
+          mass.center.Distance(last.center) <=
+              policy.length + policy.relative * ref.Distance(gp_Pnt(x, y, z))) {
+        order = n;
+        break;
+      }
+      last = mass;
+    }
+    check(order != 0, "measurement: area, volume or centroid did not converge");
+  } else {
+    ev *= mass.volume;
+    ea *= mass.area;
+  }
+  check(mass.volume > 0 && mass.area > 0 &&
+            mass.volume <= boxVolume * (1. + policy.relative) + policy.volume,
+        "measurement: invalid mass properties");
+  auto c = mass.center;
+  Data result{double(solids.Extent()),
+              mass.volume,
+              mass.area,
+              x,
+              y,
+              z,
+              u,
+              w,
+              h,
+              c.X(),
+              c.Y(),
+              c.Z(),
+              double(indexOf(s, TopAbs_FACE).Extent()),
+              double(indexOf(s, TopAbs_EDGE).Extent())};
+  if (detailed)
+    result.insert(result.end(), {ev, ea, double(order)});
+  return result;
 }
-static Data edges(const Shape &shape) {
+static Data edges(const Shape &shape, const Policy &policy) {
   Data d;
   auto &s = shape.body;
   auto list = indexOf(s, TopAbs_EDGE);
@@ -123,7 +233,7 @@ static Data edges(const Shape &shape) {
     for (int k = 1; k <= perimeter.Extent(); ++k)
       adjacent[list.FindIndex(perimeter(k))].push_back(j);
   }
-  auto box = bounds(s);
+  auto box = bounds(s, policy);
   for (int i = 1; i <= list.Extent(); ++i) {
     auto e = TopoDS::Edge(list(i));
     if (BRep_Tool::Degenerated(e))
@@ -164,16 +274,18 @@ static Data edges(const Shape &shape) {
       gp_Vec dir(surf.Plane().Axis().Direction());
       if (f.Orientation() == TopAbs_REVERSED)
         dir.Reverse();
-      // Two planar neighbours can have different normals. Retain both for selectors.
+      // Two planar neighbours can have different normals. Retain both for
+      // selectors.
       for (int k = 0; k < 3; ++k)
-        if (std::abs(dir.Coord(k + 1)) > 0.999999)
+        if (std::abs(dir.Coord(k + 1)) >
+            1. - 0.5 * policy.direction * policy.direction)
           adj |= 4 << k;
-      if (std::abs(dir.Z()) > 0.999999) {
+      if (std::abs(dir.Z()) > 1. - 0.5 * policy.direction * policy.direction) {
         bool outer = indexOf(BRepTools::OuterWire(f), TopAbs_EDGE).Contains(e);
         double z = surf.Plane().Location().Z();
-        if (std::abs(z - box.CornerMax().Z()) < 1e-5)
+        if (std::abs(z - box.CornerMax().Z()) < policy.length)
           rim = outer ? 1 : 2;
-        if (std::abs(z - box.CornerMin().Z()) < 1e-5)
+        if (std::abs(z - box.CornerMin().Z()) < policy.length)
           rim = outer ? -1 : -2;
         normal = dir;
       } else if (normal.SquareMagnitude() == 0)
@@ -190,24 +302,43 @@ static Data edges(const Shape &shape) {
 }
 // Only carry surviving descendants. Never persist a positional edge index.
 static Shape history(BRepBuilderAPI_MakeShape &op, const Shape &src,
-                     unsigned tag) {
+                     unsigned tag, const Shape *tool = nullptr) {
   Shape out{op.Shape()};
   auto fresh = indexOf(out.body, TopAbs_EDGE);
   auto prior = indexOf(src.body, TopAbs_EDGE);
-  for (auto &entry : src.tags) {
-    if (fresh.Contains(entry.first))
-      out.tags.push_back(entry);
-    if (!op.IsDeleted(entry.first))
-      for (auto &m : op.Modified(entry.first))
-        if (fresh.Contains(m))
-          out.tags.push_back({m, entry.second});
-  }
-  if (tag) {
+  std::set<std::pair<int, unsigned>> links;
+  auto propagate = [&](const Shape &input) {
+    out.deleted.insert(input.deleted.begin(), input.deleted.end());
+    for (const auto &[edge, id] : input.tags) {
+      out.deleted.insert(id);
+      auto link = [&](const TopoDS_Shape &e) {
+        if (int i = fresh.FindIndex(e))
+          links.insert({i, id});
+      };
+      link(edge);
+      for (const auto &e : op.Modified(edge))
+        link(e);
+      for (const auto &generated : op.Generated(edge)) {
+        link(generated);
+        // Fillets/chamfers report generated faces for the consumed edge.
+        // Trace only their new boundaries, never an unchanged neighbour.
+        if (generated.ShapeType() == TopAbs_FACE)
+          for (TopExp_Explorer it(generated, TopAbs_EDGE); it.More(); it.Next())
+            if (!prior.Contains(it.Current()))
+              link(it.Current());
+      }
+    }
+  };
+  propagate(src);
+  if (tool)
+    propagate(*tool);
+  if (tag)
     for (int i = 1; i <= fresh.Extent(); ++i)
-      if (!prior.Contains(fresh(i)) &&
-          std::none_of(out.tags.begin(), out.tags.end(),
-                       [&](auto &e) { return fresh(i).IsSame(e.first); }))
-        out.tags.push_back({fresh(i), tag});
+      if (!prior.Contains(fresh(i)))
+        links.insert({i, tag});
+  for (auto [i, id] : links) {
+    out.deleted.erase(id);
+    out.tags.emplace_back(fresh(i), id);
   }
   return out;
 }
@@ -234,10 +365,23 @@ static Data mesh(const TopoDS_Shape &src, double tol) {
   }
   return out;
 }
-extern "C" void forge_v1(Reply *res, const char *name,
-                         const Shape *const *input, size_t n,
-                         const double *values, size_t count, const char *path,
-                         unsigned tag) noexcept {
+static void requireBoolean(const BRepAlgoAPI_Algo &op,
+                           Shape *result = nullptr) {
+  if (op.IsDone() && !op.HasErrors() && !op.HasWarnings())
+    return;
+  std::ostringstream messages;
+  op.DumpErrors(messages);
+  op.DumpWarnings(messages);
+  if (result && op.IsDone() && !op.HasErrors()) {
+    result->warning = messages.str();
+    return;
+  }
+  throw std::runtime_error("boolean: " + messages.str());
+}
+static void invoke(Reply *res, const char *name, const Shape *const *input,
+                   size_t n, const double *values, size_t count,
+                   const char *path, unsigned tag, const Policy &policy,
+                   bool detailed) noexcept {
   try {
     if (!strcmp(name, "drop_shape")) {
       delete input[0];
@@ -248,15 +392,33 @@ extern "C" void forge_v1(Reply *res, const char *name,
       return;
     }
     std::string op(name);
-    Data args(values, values + count), data;
+    Data args, data;
+    if (count)
+      args.assign(values, values + count);
     Shape result;
     auto v = [&](size_t i) { return args.at(i); };
     auto shape = [&](size_t i) -> const Shape & {
-      check(i < n, "missing operand");
+      check(i < n && input && input[i], "missing operand");
       return *input[i];
     };
     auto point = [&](size_t i) { return gp_Pnt(v(i), v(i + 1), v(i + 2)); };
     auto axis = [&](size_t i) { return gp_Dir(v(i), v(i + 1), v(i + 2)); };
+    if (detailed && (op == "extrude" || op == "revolve")) {
+      auto &profile = shape(0).body;
+      check(profile.ShapeType() == TopAbs_FACE &&
+                BRepAdaptor_Surface(TopoDS::Face(profile)).GetType() ==
+                    GeomAbs_Plane,
+            "feature: expected planar region");
+    }
+    if (detailed && (op == "add" || op == "cut" || op == "intersect")) {
+      for (size_t i = 0; i < 2; ++i) {
+        auto &body = shape(i).body;
+        auto solids = indexOf(body, TopAbs_SOLID);
+        check(!solids.IsEmpty(), "topology: boolean requires solid operands");
+        if (body.ShapeType() != TopAbs_SOLID)
+          validateTopology(body, solids.Extent());
+      }
+    }
     auto &s = result.body;
     if (op == "box")
       s = BRepPrimAPI_MakeBox(gp_Pnt(-v(0) / 2, -v(1) / 2, -v(2) / 2), v(0),
@@ -296,7 +458,7 @@ extern "C" void forge_v1(Reply *res, const char *name,
           wire.Add(BRepBuilderAPI_MakeEdge(last, next).Edge());
         last = next;
       }
-      if (start.Distance(last) > 1e-7)
+      if (start.Distance(last) > policy.fuzzy)
         wire.Add(BRepBuilderAPI_MakeEdge(last, start).Edge());
       s = BRepBuilderAPI_MakeFace(wire.Wire(), true).Shape();
       check(BRepCheck_Analyzer(s).IsValid(), "invalid profile");
@@ -311,8 +473,12 @@ extern "C" void forge_v1(Reply *res, const char *name,
       TopoDS_Compound c;
       BRep_Builder b;
       b.MakeCompound(c);
-      for (size_t i = 0; i < n; ++i)
+      for (size_t i = 0; i < n; ++i) {
         b.Add(c, shape(i).body);
+        result.tags.insert(result.tags.end(), shape(i).tags.begin(),
+                           shape(i).tags.end());
+        result.deleted.insert(shape(i).deleted.begin(), shape(i).deleted.end());
+      }
       s = c;
     } else if (op == "add" || op == "cut" || op == "intersect") {
       std::unique_ptr<BRepAlgoAPI_BooleanOperation> b;
@@ -328,9 +494,14 @@ extern "C" void forge_v1(Reply *res, const char *name,
       b->SetArguments(l);
       b->SetTools(r);
       b->SetNonDestructive(true);
+      b->SetFuzzyValue(policy.fuzzy);
       b->Build();
-      check(b->IsDone() && !b->HasErrors(), "boolean failed");
-      result = history(*b, shape(0), tag);
+      if (!b->IsDone() || b->HasErrors())
+        requireBoolean(*b);
+      result = history(*b, shape(0), tag, &shape(1));
+      requireBoolean(*b, &result);
+      if (!result.warning.empty())
+        summary(s, true, policy, false);
     } else if (op == "fillet" || op == "chamfer") {
       auto &src = shape(0);
       auto list = indexOf(src.body, TopAbs_EDGE);
@@ -366,34 +537,110 @@ extern "C" void forge_v1(Reply *res, const char *name,
       BRepBuilderAPI_Transform tr(shape(0).body, t, true);
       result = history(tr, shape(0), 0);
     } else if (op == "summary")
-      data = summary(shape(0).body, v(0) != 0);
+      data = summary(shape(0).body, v(0) != 0, policy, detailed);
     else if (op == "edges")
-      data = edges(shape(0));
-    else if (op == "mesh")
+      data = edges(shape(0), policy);
+    else if (op == "member") {
+      auto list = indexOf(shape(0).body, TopAbs_SOLID);
+      check(v(0) >= 0 && v(0) < list.Extent(), "topology: invalid solid index");
+      s = list(int(v(0)) + 1);
+      auto edges = indexOf(s, TopAbs_EDGE);
+      for (auto &entry : shape(0).tags)
+        if (edges.Contains(entry.first))
+          result.tags.push_back(entry);
+    } else if (op == "history") {
+      auto list = indexOf(shape(0).body, TopAbs_EDGE);
+      for (auto &[edge, id] : shape(0).tags)
+        data.insert(data.end(), {double(list.FindIndex(edge)), double(id)});
+      for (unsigned id : shape(0).deleted)
+        data.insert(data.end(), {0., double(id)});
+    } else if (op == "mesh")
       data = mesh(shape(0).body, v(0));
-    else if (op == "footprint") {
+    else if (op == "footprint" || op == "verify_cut") {
       // Intersect the exact entry footprint with the stock, including internal
       // openings.
-      auto common = [](const TopoDS_Shape &a, const TopoDS_Shape &b) {
-        BRepAlgoAPI_Common cut;
+      auto overlay = [&](BRepAlgoAPI_BooleanOperation &op,
+                         const TopoDS_Shape &a, const TopoDS_Shape &b) {
         NCollection_List<TopoDS_Shape> l, r;
         l.Append(a);
         r.Append(b);
-        cut.SetArguments(l);
-        cut.SetTools(r);
-        cut.SetNonDestructive(true);
-        cut.Build();
-        check(cut.IsDone() && !cut.HasErrors(), "section intersection failed");
-        return cut.Shape();
+        op.SetArguments(l);
+        op.SetTools(r);
+        op.SetNonDestructive(true);
+        op.SetFuzzyValue(policy.fuzzy);
+        op.Build();
+        requireBoolean(op);
+        return op.Shape();
       };
-      auto plane = BRepBuilderAPI_MakeFace(gp_Pln(point(0), axis(3))).Face();
-      auto section = common(plane, shape(0).body);
-      GProp_GProps full, covered;
-      BRepGProp::SurfaceProperties(section, full, false, false);
-      check(full.Mass() > 0, "empty tool section");
-      BRepGProp::SurfaceProperties(common(section, shape(1).body), covered,
-                                   false, false);
-      data = {full.Mass(), covered.Mass()};
+      auto common = [&](const TopoDS_Shape &a, const TopoDS_Shape &b) {
+        BRepAlgoAPI_Common intersection;
+        return overlay(intersection, a, b);
+      };
+      auto area = [&](const TopoDS_Shape &f) {
+        GProp_GProps props;
+        BRepGProp::SurfaceProperties(f, props, policy.integration, false);
+        return props.Mass();
+      };
+      if (op == "verify_cut") {
+        auto &body = shape(0).body;
+        auto &tool = shape(1).body;
+        check(!TopExp_Explorer(common(body, tool), TopAbs_SOLID).More(),
+              "feature: material left in cutter");
+        for (size_t k = 0; k < count; k += 6) {
+          gp_Pln plane(point(k), axis(k + 3));
+          bool found = false;
+          for (TopExp_Explorer it(tool, TopAbs_FACE); it.More(); it.Next()) {
+            auto f = TopoDS::Face(it.Current());
+            BRepAdaptor_Surface surf(f);
+            if (surf.GetType() != GeomAbs_Plane ||
+                !plane.Contains(surf.Plane().Location(), policy.length) ||
+                !plane.Axis().Direction().IsParallel(
+                    surf.Plane().Axis().Direction(), policy.direction))
+              continue;
+            // A pinhole can be smaller than the integration allowance of a
+            // large floor. Check the missing region itself at B-Rep precision.
+            BRepAlgoAPI_Cut difference;
+            auto missing = overlay(difference, f, body);
+            check(!TopExp_Explorer(missing, TopAbs_FACE).More(),
+                  "feature: opening in floor or shoulder; use cut");
+            double expected = area(f), actual = area(common(f, body));
+            check(expected > 0 && std::abs(expected - actual) <=
+                                      policy.area + expected * policy.relative,
+                  "feature: broken floor or shoulder; use cut for an opening");
+            found = true;
+          }
+          check(found, "feature: missing floor or shoulder");
+        }
+      } else {
+        auto plane = BRepBuilderAPI_MakeFace(gp_Pln(point(0), axis(3))).Face();
+        auto section = common(plane, shape(0).body);
+        double full = area(section);
+        check(full > 0, "feature: empty tool section");
+        auto land = common(plane, shape(1).body);
+        double covered = area(common(section, land));
+        // Internal partitions of a coplanar support are not boundaries.
+        auto perimeter = [](const TopoDS_Shape &region) {
+          auto edges = indexOf(region, TopAbs_EDGE);
+          std::vector<int> visits(edges.Extent() + 1);
+          for (TopExp_Explorer it(region, TopAbs_EDGE); it.More(); it.Next())
+            ++visits[edges.FindIndex(it.Current())];
+          TopoDS_Compound boundary;
+          BRep_Builder builder;
+          builder.MakeCompound(boundary);
+          for (int i = 1; i <= edges.Extent(); ++i)
+            if (visits[i] == 1)
+              builder.Add(boundary, edges(i));
+          return boundary;
+        };
+        if (detailed && covered > 0.) {
+          // Compare the full footprint to the support perimeter. Two
+          // disjoint outlines could otherwise hide a small enclosed opening.
+          BRepExtrema_DistShapeShape gap(section, perimeter(land));
+          check(gap.IsDone() && gap.Value() > policy.length,
+                "feature: cutter touches or crosses the boundary; use cut");
+        }
+        data = {full, covered};
+      }
     } else if (op == "distance") {
       BRepExtrema_DistShapeShape d(shape(0).body, shape(1).body);
       check(d.IsDone(), "distance failed");
@@ -431,8 +678,52 @@ extern "C" void forge_v1(Reply *res, const char *name,
   } catch (const Standard_Failure &ex) {
     snprintf(res->error, sizeof res->error, "OCCT: %s", ex.GetMessageString());
   } catch (const std::exception &ex) {
-    snprintf(res->error, sizeof res->error, "bridge: %s", ex.what());
+    snprintf(res->error, sizeof res->error, "%s", ex.what());
   } catch (...) {
     strcpy_s(res->error, "unknown OCCT error");
   }
+}
+
+extern "C" void forge_v1(Reply *res, const char *name,
+                         const Shape *const *input, size_t n,
+                         const double *values, size_t count, const char *path,
+                         unsigned tag) noexcept {
+  invoke(res, name, input, n, values, count, path, tag, defaults, false);
+}
+extern "C" void forge_v2(ReplyV2 *out, const RequestV2 *req) noexcept {
+  static constexpr const char *ops[] = {
+#define FORGE_OP(name, id) #name,
+#include "operations.inc"
+#undef FORGE_OP
+  };
+  if (!out)
+    return;
+  *out = {};
+  if (!req || req->version != 2 || req->size != sizeof(RequestV2) ||
+      unsigned(req->op) >= std::size(ops)) {
+    out->status = 1;
+    strcpy_s(out->payload.error, "invalid ABI request");
+    return;
+  }
+  auto &r = out->payload;
+  if ((req->count && !req->values) || (req->n && !req->input) ||
+      (req->op == Operation::drop_shape && req->n != 1) ||
+      (req->op >= Operation::step && req->op <= Operation::read_brep &&
+       !req->path)) {
+    out->status = 1;
+    strcpy_s(r.error, "invalid ABI buffers");
+    return;
+  }
+  invoke(&r, ops[unsigned(req->op)], req->input, req->n, req->values,
+         req->count, req->path, req->tag, req->tolerance, true);
+  if (r.error[0]) {
+    out->status = !strncmp(r.error, "measurement:", 12) ? 2
+                  : !strncmp(r.error, "topology:", 9)   ? 3
+                  : !strncmp(r.error, "boolean:", 8)    ? 4
+                  : !strncmp(r.error, "feature:", 8)    ? 5
+                                                        : 1;
+  }
+  out->kind = r.shape ? 1 : r.data ? 2 : 0;
+  if (r.shape)
+    snprintf(out->warning, sizeof out->warning, "%s", r.shape->warning.c_str());
 }

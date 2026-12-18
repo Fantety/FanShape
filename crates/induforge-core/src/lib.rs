@@ -1,13 +1,16 @@
+mod validation;
+use validation::ValidatedSolid;
 mod build;
 use induforge_kernel::{Format, Kernel, MESH_TOL, Op, ShapeSummary};
 use induforge_lang::{Error, Result, Value, compile, invalid};
 use serde_json::{Value as Json, json};
 use std::{collections::BTreeMap, path::Path};
 
+#[derive(Clone)]
 struct Part<S> {
     expr: Value,
-    shape: S,
-    summary: ShapeSummary,
+    solid: ValidatedSolid<S>,
+    features: Vec<build::cache::Node<S>>,
     tags: BTreeMap<String, u32>,
 }
 
@@ -58,22 +61,21 @@ impl<K: Kernel> Engine<K> {
     }
     /// Parse, rebuild and validate a complete ForgeScript transactionally.
     pub fn rebuild(&mut self, source: String) -> Result<Json> {
-        let d = compile(source.clone())?;
+        let d = compile(source)?;
         let mut next = BTreeMap::new();
         let mut rebuilt = vec![];
+        let mut reused = BTreeMap::new();
         for (name, expr) in d.parts {
             let part = if let Some(p) = self.parts.get(&name).filter(|p| p.expr == expr) {
-                Part {
-                    expr,
-                    shape: p.shape.clone(),
-                    summary: p.summary.clone(),
-                    tags: p.tags.clone(),
-                }
+                p.clone()
             } else {
                 let mut b = build::Builder {
                     kernel: &self.kernel,
                     tags: BTreeMap::new(),
-                    budget: 4096,
+                    cache: build::cache::FeatureCache::new(
+                        self.parts.get(&name).map_or(&[], |p| p.features.as_slice()),
+                    ),
+                    budget: std::cell::Cell::new(32768),
                 };
                 let shape = b.solid(&expr).map_err(|mut e| {
                     if let Some(line) = d.source.lines().nth(e.line.saturating_sub(1)) {
@@ -81,28 +83,34 @@ impl<K: Kernel> Engine<K> {
                     }
                     e
                 })?;
-                let bad = |e: String| {
-                    Error::new("E_INVALID_SOLID", e).at(expr.call().unwrap().line, &name)
-                };
-                let summary = self.kernel.analyze(&shape, false).map_err(bad)?;
-                induforge_inspect::validate(&summary).map_err(bad)?;
+                let line = expr.call()?.line;
+                let solid = ValidatedSolid::check(&self.kernel, shape, b.cache.count)
+                    .map_err(|e| e.at(line, &name))?;
                 rebuilt.push(name.clone());
+                reused.insert(name.clone(), b.cache.reused);
                 Part {
                     expr,
-                    shape,
-                    summary,
+                    solid,
+                    features: b.cache.nodes,
                     tags: b.tags,
                 }
             };
             next.insert(name, part);
         }
         self.parts = next;
-        Ok(json!({"valid":true,"params":d.params,"parts":self.summaries(),"rebuilt":rebuilt}))
+        let validation = self
+            .parts
+            .iter()
+            .map(|(name, p)| (name, p.solid.report()))
+            .collect::<BTreeMap<_, _>>();
+        Ok(
+            json!({"valid":true,"params":d.params,"parts":self.summaries(),"rebuilt":rebuilt,"validation":validation,"reused_features":reused}),
+        )
     }
     fn summaries(&self) -> BTreeMap<&str, &ShapeSummary> {
         self.parts
             .iter()
-            .map(|(n, p)| (n.as_str(), &p.summary))
+            .map(|(n, p)| (n.as_str(), p.solid.summary()))
             .collect()
     }
     fn part(&self, name: &str) -> Result<&Part<K::Shape>> {
@@ -112,9 +120,13 @@ impl<K: Kernel> Engine<K> {
     }
     fn selected(&self, part: Option<&str>) -> Result<K::Shape> {
         if let Some(n) = part {
-            return Ok(self.part(n)?.shape.clone());
+            return Ok(self.part(n)?.solid.shape().clone());
         }
-        let all = self.parts.values().map(|p| &p.shape).collect::<Vec<_>>();
+        let all = self
+            .parts
+            .values()
+            .map(|p| p.solid.shape())
+            .collect::<Vec<_>>();
         match &all[..] {
             [] => Err(invalid("no active parts")),
             [s] => Ok((*s).clone()),
@@ -126,21 +138,34 @@ impl<K: Kernel> Engine<K> {
         let k = &self.kernel;
         let Some(q) = query else {
             let mut data = BTreeMap::new();
+            let mut reports = BTreeMap::new();
             if let Some(n) = part {
                 self.part(n)?;
             }
             for (n, p) in &self.parts {
                 if part.is_none_or(|x| x == n) {
-                    let summary = if lint {
-                        k.analyze(&p.shape, true)
-                            .map_err(|e| Error::new("E_INVALID_SOLID", e))?
+                    let verified;
+                    let solid = if lint {
+                        verified = ValidatedSolid::check(
+                            k,
+                            p.solid.shape().clone(),
+                            p.solid.report().feature_count,
+                        )?;
+                        if verified.summary() != p.solid.summary() {
+                            return Err(Error::new(
+                                "E_MEASUREMENT",
+                                "measurement changed since commit",
+                            ));
+                        }
+                        &verified
                     } else {
-                        p.summary.clone()
+                        &p.solid
                     };
-                    data.insert(n, summary);
+                    data.insert(n, solid.summary().clone());
+                    reports.insert(n, solid.report().clone());
                 }
             }
-            return Ok(json!({"parts": data, "lint": lint}));
+            return Ok(json!({"parts": data,"validation":reports, "lint": lint}));
         };
         if lint {
             return Err(invalid("use lint and query in separate requests"));
@@ -148,12 +173,14 @@ impl<K: Kernel> Engine<K> {
         let shape = self.selected(part)?;
         match q["kind"].as_str().or_else(|| q.as_str()) {
             Some("edges") => Ok(
-                json!({"edges": k.edges(&shape).map_err(invalid)?, "tags": part.and_then(|n| self.parts.get(n)).map(|p| &p.tags)}),
+                json!({"edges": k.edges(&shape).map_err(invalid)?,"history":k.history(&shape).map_err(invalid)?, "tags": part.and_then(|n| self.parts.get(n)).map(|p| &p.tags)}),
             ),
             Some("distance") => {
                 let a = self.part(q["a"].as_str().unwrap_or_default())?;
                 let b = self.part(q["b"].as_str().unwrap_or_default())?;
-                Ok(json!({"distance": k.distance(&a.shape, &b.shape).map_err(invalid)?}))
+                Ok(
+                    json!({"distance": k.distance(a.solid.shape(), b.solid.shape()).map_err(invalid)?}),
+                )
             }
             Some("section") => {
                 let axis_name = match q.get("axis") {

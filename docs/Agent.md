@@ -39,3 +39,14 @@
 ## 出错后
 
 MCP 以 `isError` 标识工具失败。`structuredContent.error` 包含 `code`、`reason`、`suggestion` 以及可用时的 `line` 和 `feature`。`revision` 和 `state_changed` 位于 `structuredContent` 根级。`E_SELECTION` 先检查候选边。`E_BOOLEAN_FAILED` 检查相交关系和预期体积变化。`E_FILLET_FAILED` 或 `E_CHAMFER_FAILED` 优先缩小尺寸或收紧选边。`E_KERNEL` 后先 `inspect` 确认最后有效模型。`E_EXPORT` 可能与已提交的新修订同时出现，只重试 `failures` 列出的文件。
+
+## 判断几何结果
+
+`eval` 和摘要形式的 `inspect` 返回按零件命名的 `validation`。每项包含 `feature_count`、`self_intersection_checked`、`measurement` 和 `warnings`。`measurement.volume_error` 的单位为 mm³，`area_error` 的单位为 mm²。`refinement_order=0` 表示采用内核的自适应积分，大于零表示额外复核的收敛阶数。报告里的误差是积分误差估计，不能覆盖建模意图或制造误差。`reused_features` 记录变化零件中复用的特征数量。深度 `lint` 重新验证已提交实体，并比较缓存摘要。
+
+- `E_TOPOLOGY` 请检查重复实体、非流形、孤立拓扑或自交。
+- `E_MEASUREMENT` 表示无法可靠确认极值或质量属性。检查薄壁、近重合几何和尺度，勿直接使用失败候选。
+- `E_FEATURE_FAILED` 请检查局部工作面、入口余量及切削后的底面或台肩。需要开口时用 `cut`。
+- `E_BUDGET` 请减少展开后的实例数或特征复杂度。`E_KERNEL` 也可能由 Worker 资源耗尽引起。
+
+原生布尔运算有警告时，只有通过额外验证的结果才允许继续。请查看零件 `warnings`，对于关键设计可用 `distance` 或 `section` 复核功能尺寸。

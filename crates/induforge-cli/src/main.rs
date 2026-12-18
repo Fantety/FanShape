@@ -249,6 +249,15 @@ fn main() -> ExitCode {
                 p["area"].as_f64().unwrap_or_default()
             );
         }
+        if let Some(reports) = result["validation"].as_object() {
+            for (part, report) in reports {
+                if let Some(warnings) = report["warnings"].as_array() {
+                    for warning in warnings.iter().filter_map(Value::as_str) {
+                        eprintln!("warning [{part}] {warning}");
+                    }
+                }
+            }
+        }
         if result["params"].as_object().is_some_and(|p| !p.is_empty()) {
             println!("params: {}", result["params"]);
         }

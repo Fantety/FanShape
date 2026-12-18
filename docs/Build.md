@@ -15,11 +15,17 @@ cargo build --locked --offline
 
 ## 分层及执行
 
-`induforge-lang` 将声明解析成带位置的表达式，按命名引用递归求值并缓存，当前求值栈用于发现循环。操作注册表管理位置参数、必要参数、类型与按需文档。`induforge-core` 用已求值的表达式比较各个命名零件，重建变化项。`induforge-inspect` 负责设计校验，`induforge-render` 负责 CPU 光栅化及 STL。
+`induforge-lang` 将声明解析成带位置的表达式，按命名引用递归求值并缓存，当前求值栈用于发现循环。操作注册表管理位置参数、必要参数、类型与按需文档。`induforge-core` 用已求值的表达式比较各个命名零件，重建变化项。每个零件最多保留前 64 个已求值几何节点，缓存键包括输入、工具依赖、参数、行号和进入节点时的标签绑定。候选缓存随成功修订一起替换。缓存命中按冷启动等价成本计费，避免 Worker 重放绕过预算。`induforge-inspect` 负责设计校验，`induforge-render` 负责 CPU 光栅化及 STL。
 
-`induforge-kernel` 以一个 `Kernel` trait、关联句柄类型及 `Op` 枚举定义几何边界。`induforge-occt` 通过绝对路径加载 `forge_occt.dll`，拥有本会话的句柄，跨会话传递会失败。`native/occt-bridge` 内部持有 OCCT 对象，负责 C++ 异常转换、原生内存回收与 B-Rep 运算。精确测量关闭三角网格路径。渲染网格的线性偏差设为 0.05 mm。选择器数值相等使用 10⁻⁶ 的绝对容差。回归比较基础尺寸的绝对误差 0.001 mm 和面积、体积的相对误差 10⁻⁶。
+`induforge-kernel` 以一个 `Kernel` trait、关联句柄类型及 `Op` 枚举定义几何边界。`induforge-occt` 通过绝对路径加载 `forge_occt.dll`，拥有本会话的句柄，跨会话传递会失败。`native/occt-bridge` 内部持有 OCCT 对象，负责 C++ 异常转换、原生内存回收与 B-Rep 运算。`forge_v2` 传递带版本和大小的请求、统一的 `TolerancePolicy`、结果类别、状态和警告。操作编号定义在 `native/occt-bridge/include/operations.inc`，仅在末尾追加。保留 `forge_v1` 供旧调用方使用，新程序须配套新版 DLL。
 
-CLI 和 MCP 共用 `Session`。主进程保存源文件和修订，在同一可执行程序的隐藏子进程内运行建模。双方通过已连接的本地 Windows 命名管道传递长度前缀 JSON 帧。每次请求默认限时 60 秒，可用环境变量 `INDUFORGE_TIMEOUT_MS` 调整。子进程异常或超时会触发恢复，重放最后提交的源。失败请求交由调用方处理。进程隔离用于故障恢复，文件访问仍使用当前 Windows 账户。
+精确测量关闭三角网格路径。渲染网格的线性偏差设为 0.05 mm。选择器数值相等使用 10⁻⁶ 的绝对容差。回归比较基础尺寸的绝对误差 0.001 mm 和面积、体积的相对误差 10⁻⁶。
+
+对平面、圆柱面和锥面取修剪边的极值。其他曲面在边界不能证明包围盒极值时，复核外部支撑面至实体的最小距离。质量属性使用自适应积分，双曲率曲面、低体积占比或误差估计异常时，在实际修剪域上分段求积并补偿参数曲线与公共边的差异。相邻阶数的结果须收敛。`volume_error` 和 `area_error` 是数值估计，不能替代独立几何验证。
+
+提交前检查单实体、重复引用、游离拓扑、边使用次数、壳闭合、B-Rep 有效性、自交和测量一致性。机械加工另检查入口、刀具残留、盲切底面与沉孔台肩。相互分离的切削实例最多每 32 个合并处理，重叠风险较高时按顺序计算。每个零件最多展开 4096 个几何表达式，另有 32768 个成本单位，包含原生操作、输入数量、阵列实例和拓扑规模。
+
+CLI 和 MCP 共用 `Session`。主进程保存源文件和修订，在同一可执行程序的隐藏子进程内运行建模。双方通过已连接的本地 Windows 命名管道传递长度前缀 JSON 帧。几何进程通过 Windows Job Object 限制私有提交内存，默认 2048 MiB。用 `INDUFORGE_MEMORY_MB` 指定 128 至 65536 MiB，超出范围使用默认值。无法建立限制时返回 `E_KERNEL`。每次请求默认限时 60 秒，可用环境变量 `INDUFORGE_TIMEOUT_MS` 调整。子进程异常或超时会触发恢复，重放最后提交的源。失败请求交由调用方处理。进程隔离用于故障恢复，文件访问仍使用当前 Windows 账户。
 
 ## 回归与打包
 
@@ -29,6 +35,7 @@ cargo clippy --locked --offline --workspace --all-targets -- -D warnings
 cargo test --locked --offline --workspace
 .\scripts\package.ps1
 .\scripts\benchmark.ps1 -Samples 7
+.\scripts\soak.ps1 -Rounds 500
 ```
 
 `crates/induforge-occt/tests/geometry.rs` 验证解析体积、面积、尺寸、精确交换与三角化隔离。`crates/induforge-core/tests/designs.rs` 覆盖工作面、剖切、阵列、机械特征、异常几何和缓存。`crates/induforge-cli/tests/workflow.rs` 启动真实进程，使用本机 CIM 查询该测试创建的子进程并定向结束它，以验证故障恢复。基准方法见源码仓库 `benchmarks/README.md`。

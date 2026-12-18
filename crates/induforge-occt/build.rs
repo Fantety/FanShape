@@ -19,6 +19,24 @@ fn main() {
         .unwrap_or(root.join("target/occt"));
     assert!(sdk.is_dir(), "Run scripts/setup-occt.ps1 first");
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    // Keep V2 operation IDs identical on both sides of the ABI. Append only.
+    let manifest =
+        std::fs::read_to_string(root.join("native/occt-bridge/include/operations.inc")).unwrap();
+    let mut names = Vec::new();
+    for line in manifest.lines() {
+        let (name, id) = line
+            .strip_prefix("FORGE_OP(")
+            .and_then(|v| v.strip_suffix(')'))
+            .and_then(|v| v.split_once(','))
+            .expect("invalid bridge operation");
+        assert_eq!(id.trim().parse::<usize>().unwrap(), names.len());
+        names.push(name);
+    }
+    std::fs::write(
+        out.join("operations.rs"),
+        format!("const OPERATIONS: &[&str]=&{names:?};"),
+    )
+    .unwrap();
     let dest = out.ancestors().nth(3).unwrap().join("runtime");
     let build = out.to_str().unwrap();
     run(

@@ -25,6 +25,12 @@ impl Error {
             "E_FILLET_FAILED" | "E_CHAMFER_FAILED" => {
                 "reduce the size or narrow the edge selection"
             }
+            "E_MEASUREMENT" => "review thin or nearly coincident geometry and scale",
+            "E_TOPOLOGY" => "check solid connectivity, duplicate instances and touching boundaries",
+            "E_BUDGET" => "reduce pattern size, feature count or topology complexity",
+            "E_FEATURE_FAILED" => {
+                "check workplane, depth, edge clearance and floor, or use cut for openings"
+            }
             "E_EXPORT" => "check output path, extension and permissions",
             "E_DEPENDENCY" => "check names and remove cycles",
             _ => "check dimensions and inspect the operation spec",

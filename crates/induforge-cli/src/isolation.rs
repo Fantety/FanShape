@@ -11,7 +11,7 @@ use std::{
     fs::{File, OpenOptions},
     io::{self, Read, Write},
     os::windows::{
-        io::{AsHandle, FromRawHandle},
+        io::{AsHandle, AsRawHandle, FromRawHandle, OwnedHandle},
         process::CommandExt,
     },
     process::{Child, Command, Stdio},
@@ -73,9 +73,46 @@ fn read<T: serde::de::DeserializeOwned>(file: &mut File) -> io::Result<T> {
 fn fault(e: impl ToString) -> Error {
     Error::new("E_KERNEL", e.to_string())
 }
+/// Cap private committed memory, including native OCCT allocations. An
+/// allocation failure is isolated to this worker and replay uses a fresh job.
+fn memory_job() -> io::Result<OwnedHandle> {
+    use windows_sys::Win32::System::{JobObjects::*, Threading::GetCurrentProcess};
+    let mb = std::env::var("INDUFORGE_MEMORY_MB")
+        .ok()
+        .and_then(|m| m.parse::<usize>().ok())
+        .filter(|m| (128..=65536).contains(m))
+        .unwrap_or(2048);
+    let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_PROCESS_MEMORY;
+    limits.ProcessMemoryLimit = mb * 1024 * 1024;
+    // SAFETY: a new anonymous job, owned here. The kernel copies the sized
+    // structure synchronously. The pseudo process handle is never closed.
+    unsafe {
+        let handle = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+        if handle.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        let job = OwnedHandle::from_raw_handle(handle);
+        if SetInformationJobObject(
+            job.as_raw_handle(),
+            JobObjectExtendedLimitInformation,
+            std::ptr::from_ref(&limits).cast(),
+            std::mem::size_of_val(&limits) as u32,
+        ) == 0
+            || AssignProcessToJobObject(job.as_raw_handle(), GetCurrentProcess()) == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(job)
+    }
+}
 pub fn worker() -> io::Result<()> {
     let mut pipe = File::from(io::stdin().as_handle().try_clone_to_owned()?);
-    let mut engine = OcctKernel::new().map(Engine::new).map_err(fault);
+    let job = memory_job();
+    let mut engine = job
+        .as_ref()
+        .map_err(fault)
+        .and_then(|_| OcctKernel::new().map(Engine::new).map_err(fault));
     while let Ok(req) = read::<Request>(&mut pipe) {
         let result = match &mut engine {
             Ok(e) => e.request(req),
