@@ -1,7 +1,8 @@
 //! External files are inspection inputs only, never active design dependencies.
 use crate::{ValidatedSolid, query};
-use induforge_kernel::{Format, Kernel, Op};
+use induforge_kernel::{Format, Kernel, Op, ShapeSummary, ValidationReport};
 use induforge_lang::{Error, Result, invalid};
+use serde::Serialize;
 use serde_json::{Value as Json, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -45,12 +46,34 @@ fn snapshot(path: &Path, copy: &Path) -> Result<(String, u64)> {
     Ok((format!("{:x}", hash.finalize()), bytes))
 }
 
+#[derive(Serialize)]
+struct Asset {
+    sha256: String,
+    bytes: u64,
+    format: &'static str,
+    units: &'static str,
+    solids: u32,
+}
+#[derive(Serialize)]
+struct Member {
+    member: u32,
+    summary: ShapeSummary,
+    validation: ValidationReport,
+}
+#[derive(Serialize)]
+struct ExternalReport {
+    asset: Asset,
+    members: Vec<Member>,
+    #[serde(flatten)]
+    geometry: Option<query::ShapeReport>,
+}
+
 pub(super) fn inspect<K: Kernel>(
     k: &K,
     path: &Path,
     expected: Option<&str>,
     member: Option<u32>,
-    q: Option<&Json>,
+    mut q: Option<query::Query>,
 ) -> Result<Json> {
     let (format, ext) = match path
         .extension()
@@ -93,23 +116,32 @@ pub(super) fn inspect<K: Kernel>(
         }
         None => 1..=count,
     };
-    let mut members = Vec::new();
-    let mut out =
-        json!({"asset":{"sha256":digest,"bytes":bytes,"format":ext,"units":"mm","solids":count}});
+    let mut report = ExternalReport {
+        asset: Asset {
+            sha256: digest,
+            bytes,
+            format: ext,
+            units: "mm",
+            solids: count,
+        },
+        members: Vec::new(),
+        geometry: None,
+    };
     for i in range {
         let s = k
             .make(&Op::Member(i - 1), &[&shape], 0)
             .map_err(asset_error)?;
         let checked =
             ValidatedSolid::check(k, s, 0).map_err(|e| e.at(0, &format!("member {i}")))?;
-        members.push(json!({"member":i,"summary":checked.summary(),"validation":checked.report()}));
-        if let Some(q) = q {
-            let result = query::shape(k, checked.shape(), q)?;
-            for (key, value) in result.as_object().unwrap() {
-                out[key] = value.clone();
-            }
+        report.members.push(Member {
+            member: i,
+            summary: checked.summary().clone(),
+            validation: checked.report().clone(),
+        });
+        if let Some(q) = q.take() {
+            // With a query, the selection above guarantees exactly one member.
+            report.geometry = Some(query::shape(k, checked.shape(), q)?);
         }
     }
-    out["members"] = Json::Array(members);
-    Ok(out)
+    Ok(json!(report))
 }

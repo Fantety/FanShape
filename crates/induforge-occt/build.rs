@@ -40,9 +40,42 @@ fn main() {
         assert_eq!(id.trim().parse::<usize>().unwrap(), names.len());
         names.push(name);
     }
+    // Refer to operations by variant in Rust, not by string lookup or magic ID.
+    let variants = names
+        .iter()
+        .enumerate()
+        .map(|(id, name)| {
+            let variant = name
+                .split('_')
+                .map(|word| {
+                    let mut chars = word.chars();
+                    format!(
+                        "{}{}",
+                        chars
+                            .next()
+                            .expect("empty operation name")
+                            .to_ascii_uppercase(),
+                        chars.as_str()
+                    )
+                })
+                .collect::<String>();
+            format!("{variant} = {id},")
+        })
+        .collect::<String>();
     std::fs::write(
         out.join("operations.rs"),
-        format!("const OPERATIONS: &[&str]=&{names:?};"),
+        format!(
+            r#"
+        #[repr(u32)]
+        #[derive(Clone, Copy, Debug)]
+        pub(super) enum Operation {{ {variants} }}
+        impl std::fmt::Display for Operation {{
+            fn fmt(&self, f:&mut std::fmt::Formatter<'_>)->std::fmt::Result {{
+                f.write_str({names:?}[*self as usize])
+            }}
+        }}
+    "#
+        ),
     )
     .unwrap();
     let dest = out.ancestors().nth(3).unwrap().join("runtime");

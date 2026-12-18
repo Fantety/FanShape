@@ -6,24 +6,15 @@ mod primitive;
 mod profile;
 mod selection;
 mod workplane;
+use crate::diagnostic::classified;
 use induforge_inspect as inspect;
 use induforge_kernel::{self as k, Boolean, Edge, GeometryKind, Kernel, Op, Point3, Segment};
 use induforge_lang::{Call, Error, Result, Value, invalid};
 use pattern::pattern;
 use selection::select;
 use std::collections::BTreeMap;
-fn err(s: String) -> Error {
+fn err(s: k::KernelError) -> Error {
     classified("E_FEATURE_FAILED", s)
-}
-pub(super) fn classified(default: &str, s: String) -> Error {
-    let code = match s.split_once(':').map(|p| p.0) {
-        Some("topology") => "E_TOPOLOGY",
-        Some("measurement") => "E_MEASUREMENT",
-        Some("feature") => "E_FEATURE_FAILED",
-        Some("boolean") => "E_BOOLEAN_FAILED",
-        _ => default,
-    };
-    Error::new(code, s)
 }
 fn sel(s: impl Into<String>) -> Error {
     Error::new("E_SELECTION", s)
@@ -72,7 +63,7 @@ impl<K: Kernel> Builder<'_, K> {
             .measure(s, false)
             .map_err(|s| classified("E_INVALID_SOLID", s))?;
         self.charge(1 + (a.faces as usize + a.edges as usize) / 128)?;
-        inspect::check_measurement(&a, &m).map_err(|s| Error::new("E_MEASUREMENT", s))?;
+        inspect::check_measurement(&a, &m).map_err(|s| classified("E_MEASUREMENT", s))?;
         Ok((a, m))
     }
     fn execute(&mut self, c: &Call) -> Result<K::Shape> {
@@ -109,7 +100,10 @@ impl<K: Kernel> Builder<'_, K> {
                     self.aligned(&s, i, f, target)
                 }
                 "fillet" | "chamfer" => {
-                    let edges = self.kernel.edges(&s).map_err(sel)?;
+                    let edges = self
+                        .kernel
+                        .edges(&s)
+                        .map_err(|e| classified("E_SELECTION", e))?;
                     self.charge(2 + edges.len() / 32)?;
                     let ids = select(&edges, c.arg("edges")?, &self.tags)?;
                     let (op, code) = if name == "fillet" {

@@ -112,7 +112,10 @@ fn run(cmd: Command) -> Result<Option<(Value, bool)>, String> {
         }
         Command::Doctor { json } => {
             use induforge_core::session::{Backend, Request};
-            let report = match Isolated::default().request(Request::Probe) {
+            let report = match Isolated::default()
+                .request(Request::Probe)
+                .and_then(|r| r.report())
+            {
                 Ok(mut probe) => {
                     probe["ok"] = json!(true);
                     probe["kernel"] = json!("OCCT 8.0.2");

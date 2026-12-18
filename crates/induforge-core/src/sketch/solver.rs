@@ -367,6 +367,16 @@ fn rank_drops(x: &[f64], eqs: &[Equation], rank: usize) -> bool {
     false
 }
 
+#[derive(Clone, Copy, Debug, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum SolveStatus {
+    Conflict,
+    NotConverged,
+    Singular,
+    Underconstrained,
+    FullyConstrained,
+}
+
 pub(super) struct Solution {
     pub x: Vec<f64>,
     pub dof: usize,
@@ -374,7 +384,7 @@ pub(super) struct Solution {
     pub dependent: Vec<usize>,
     pub conflicts: Vec<usize>,
     pub residuals: Vec<f64>,
-    pub status: &'static str,
+    pub status: SolveStatus,
     pub iterations: usize,
     pub components: usize,
 }
@@ -413,15 +423,15 @@ pub(super) fn solve(mut x: Vec<f64>, eqs: &[Equation]) -> Result<Solution> {
         .map(|i| 1. - basis.vectors.iter().map(|q| q.j[i].powi(2)).sum::<f64>() > 1e-10)
         .collect();
     let status = if !conflicts.is_empty() {
-        "conflict"
+        SolveStatus::Conflict
     } else if residuals.iter().any(|v| v.abs() > RESIDUAL) {
-        "not_converged"
+        SolveStatus::NotConverged
     } else if rank_drops(&x, eqs, basis.vectors.len()) {
-        "singular"
+        SolveStatus::Singular
     } else if dof > 0 {
-        "underconstrained"
+        SolveStatus::Underconstrained
     } else {
-        "fully_constrained"
+        SolveStatus::FullyConstrained
     };
     Ok(Solution {
         x,

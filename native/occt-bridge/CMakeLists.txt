@@ -6,7 +6,13 @@ list(GET HEADER 0 HEADER)
 list(GET KERNEL 0 KERNEL)
 get_filename_component(INC "${HEADER}" DIRECTORY)
 get_filename_component(LIB "${KERNEL}" DIRECTORY)
-add_library(forge_occt SHARED src/bridge.cpp)
+add_library(forge_occt SHARED
+  src/bridge.cpp
+  src/operations.cpp
+  src/inspection.cpp
+  src/overlay.cpp
+  src/sections.cpp
+)
 target_compile_features(forge_occt PRIVATE cxx_std_17)
 target_compile_options(forge_occt PRIVATE /EHsc /utf-8 /bigobj)
 target_include_directories(forge_occt PRIVATE include "${INC}")

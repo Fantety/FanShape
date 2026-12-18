@@ -4,7 +4,6 @@ version.workspace=true
 edition.workspace=true
 
 [dependencies]
-induforge-kernel.workspace=true
 induforge-occt.workspace=true
 induforge-core.workspace=true
 induforge-lang.workspace=true
@@ -19,4 +18,5 @@ name="induforge"
 path="src/main.rs"
 
 [dev-dependencies]
+induforge-kernel.workspace=true
 tempfile = "3"

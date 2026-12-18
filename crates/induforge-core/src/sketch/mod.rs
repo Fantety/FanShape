@@ -1,5 +1,8 @@
 //! Constraint-driven planar geometry. All names are local to a single sketch.
+mod constraints;
 mod frame;
+mod report;
+pub(crate) use report::inspect;
 mod region;
 mod solver;
 pub(crate) use frame::Frame;
@@ -7,7 +10,7 @@ use induforge_kernel::{Kernel, Op, TOL};
 use induforge_lang::{Call, Error, Result, Value, invalid};
 use serde_json::{Value as Json, json};
 use solver::{
-    Equation, Solution,
+    Equation, Solution, SolveStatus,
     Term::{self, *},
     delta, length,
 };
@@ -129,183 +132,6 @@ impl Model {
         });
         Ok(())
     }
-    fn tangent(&mut self, c: &Call) -> Result<()> {
-        let (a, b) = (self.curve(symbol(c, "a")?)?, self.curve(symbol(c, "b")?)?);
-        if symbol(c, "a")? == symbol(c, "b")? {
-            return Err(error("tangency requires two distinct curves"));
-        }
-        self.tangencies.push((c.line, a, b));
-        match (a, b) {
-            (Curve::Line(i, j), round) | (round, Curve::Line(i, j)) => {
-                if c.args.contains_key("internal") {
-                    return Err(error("use side with a line"));
-                }
-                let (p, r) = round.circle()?;
-                let side = match c.symbol("side", "left")? {
-                    "left" => 1.,
-                    "right" => -1.,
-                    _ => return Err(invalid("tangent side must be left or right")),
-                };
-                self.equation(c, vec![(Offset(i, j, p), 1.), (r, -side)], 0.);
-            }
-            _ => {
-                if c.args.contains_key("side") {
-                    return Err(error("use internal with two circles"));
-                }
-                let ((p, r), (q, s)) = (a.circle()?, b.circle()?);
-                let sign = if c.symbol("internal", "false")? == "true" {
-                    1.
-                } else {
-                    -1.
-                };
-                self.equation(c, vec![(length(p, q), 1.), (r, -1.), (s, sign)], 0.);
-            }
-        }
-        Ok(())
-    }
-    fn relate(&mut self, c: &Call) -> Result<()> {
-        let (a, b) = (symbol(c, "a")?, symbol(c, "b")?);
-        if a == b {
-            return Err(error("expected two distinct curves"));
-        }
-        let (a, b) = (self.curve(a)?, self.curve(b)?);
-        match c.name.as_str() {
-            "equal_radius" | "concentric" => {
-                let ((p, r), (q, s)) = (a.circle()?, b.circle()?);
-                if c.name == "concentric" {
-                    for k in 0..2 {
-                        self.equation(
-                            c,
-                            vec![(Coordinate(p + k), 1.), (Coordinate(q + k), -1.)],
-                            0.,
-                        );
-                    }
-                } else {
-                    self.equation(c, vec![(r, 1.), (s, -1.)], 0.);
-                }
-            }
-            _ => {
-                let ((i, j), (p, q)) = (a.line()?, b.line()?);
-                match c.name.as_str() {
-                    "equal_length" => {
-                        self.equation(c, vec![(length(i, j), 1.), (length(p, q), -1.)], 0.)
-                    }
-                    "collinear" => {
-                        for t in [p, q] {
-                            self.equation(c, vec![(Offset(i, j, t), 1.)], 0.);
-                        }
-                    }
-                    _ => {
-                        let target = match c.name.as_str() {
-                            "parallel" => 0.,
-                            "perpendicular" => std::f64::consts::FRAC_PI_2,
-                            "angle" => c.num("value")?.rem_euclid(360.).to_radians(),
-                            _ => return Err(error("unknown segment relation")),
-                        };
-                        // Canonical argument order also detects reversed duplicate dimensions.
-                        let (u, v) = (Direction(i, j), Direction(p, q));
-                        let (u, v, target) = if u <= v {
-                            (u, v, target)
-                        } else {
-                            (v, u, -target)
-                        };
-                        self.equation(c, vec![(u, -1.), (v, 1.)], target);
-                    }
-                }
-            }
-        }
-        Ok(())
-    }
-    fn point_curve(&mut self, c: &Call) -> Result<()> {
-        let p = self.point(symbol(c, "a")?)?;
-        let curve = self.curve(symbol(c, "id")?)?;
-        match c.name.as_str() {
-            "midpoint" => {
-                let (a, b) = curve.line()?;
-                for k in 0..2 {
-                    self.equation(
-                        c,
-                        vec![
-                            (Coordinate(p + k), 1.),
-                            (Coordinate(a + k), -0.5),
-                            (Coordinate(b + k), -0.5),
-                        ],
-                        0.,
-                    );
-                }
-            }
-            "signed_distance" => {
-                let (a, b) = curve.line()?;
-                self.equation(c, vec![(Offset(a, b, p), 1.)], c.num("value")?);
-            }
-            _ => {
-                let terms = match curve {
-                    Curve::Line(a, b) => vec![(Offset(a, b, p), 1.)],
-                    _ => {
-                        let (o, r) = curve.circle()?;
-                        vec![(length(o, p), 1.), (r, -1.)]
-                    }
-                };
-                self.equation(c, terms, 0.);
-                self.incidences.push((c.line, p, curve));
-            }
-        }
-        Ok(())
-    }
-    fn constrain(&mut self, c: &Call) -> Result<()> {
-        match c.name.as_str() {
-            "tangent" => return self.tangent(c),
-            "parallel" | "perpendicular" | "angle" | "collinear" | "equal_length"
-            | "equal_radius" | "concentric" => return self.relate(c),
-            "midpoint" | "signed_distance" | "on_curve" => return self.point_curve(c),
-            "radius" | "diameter" => {
-                let (_, r) = self.curve(symbol(c, "id")?)?.circle()?;
-                let scale = if c.name == "diameter" { 2. } else { 1. };
-                self.equation(c, vec![(r, scale)], c.positive("value")?);
-                return Ok(());
-            }
-            _ => (),
-        }
-        let a = self.point(symbol(c, "a")?)?;
-        if c.name == "fix" {
-            self.equation(c, vec![(Coordinate(a), 1.)], c.num("x")?);
-            self.equation(c, vec![(Coordinate(a + 1), 1.)], c.num("y")?);
-            return Ok(());
-        }
-        let b = self.point(symbol(c, "b")?)?;
-        if a == b {
-            return Err(error("expected distinct point names"));
-        }
-        let diff = |k: usize| vec![(Coordinate(b + k), 1.), (Coordinate(a + k), -1.)];
-        match c.name.as_str() {
-            "symmetric" => {
-                let (i, j) = self.curve(symbol(c, "axis")?)?.line()?;
-                self.equation(c, vec![(Offset(i, j, a), 1.), (Offset(i, j, b), 1.)], 0.);
-                self.equation(
-                    c,
-                    vec![(Projection(i, j, a), 1.), (Projection(i, j, b), -1.)],
-                    0.,
-                );
-            }
-            "horizontal" => self.equation(c, diff(1), 0.),
-            "vertical" => self.equation(c, diff(0), 0.),
-            "coincident" => {
-                self.equation(c, diff(0), 0.);
-                self.equation(c, diff(1), 0.)
-            }
-            "dx" => self.equation(c, diff(0), c.num("value")?),
-            "dy" => self.equation(c, diff(1), c.num("value")?),
-            "distance" => self.equation(c, vec![(length(a, b), 1.)], c.positive("value")?),
-            "direction" => self.equation(
-                c,
-                vec![(Direction(a, b), 1.)],
-                c.num("angle")?.rem_euclid(360.).to_radians(),
-            ),
-            "reference" => self.references.push((c.line, a, b)),
-            _ => return Err(error("unknown sketch constraint")),
-        }
-        Ok(())
-    }
     fn read(c: &Call) -> Result<Self> {
         let mut model = Self::default();
         let points = c.arg("points")?.list()?;
@@ -396,7 +222,7 @@ impl Sketch {
             .max_by(|a, b| a.1.abs().total_cmp(&b.1.abs()))
             .map(|(i, _)| &self.model.eqs[i]);
         let msg = match s.status {
-            "conflict" => {
+            SolveStatus::Conflict => {
                 let list = s
                     .conflicts
                     .iter()
@@ -405,98 +231,34 @@ impl Sketch {
                         format!("{} line {}", e.label, e.line)
                     })
                     .collect::<Vec<_>>();
-                let last = &self.model.eqs[*s.conflicts.last().unwrap()];
+                let last = s
+                    .conflicts
+                    .last()
+                    .and_then(|&i| self.model.eqs.get(i))
+                    .ok_or_else(|| error("missing conflict equation"))?;
                 return Err(
                     Error::new("E_SKETCH_CONFLICT", list.join(", ")).at(last.line, &last.label)
                 );
             }
-            "not_converged" => {
-                let e = worst.unwrap();
+            SolveStatus::NotConverged => {
+                let e = worst.ok_or_else(|| error("missing unresolved equation"))?;
                 return Err(Error::new(
                     "E_SKETCH_CONVERGENCE",
                     format!("largest unresolved constraint: {}", e.label),
                 )
                 .at(e.line, &e.label));
             }
-            "singular" => Error::new(
+            SolveStatus::Singular => Error::new(
                 "E_SKETCH_SINGULAR",
                 "local rank drops at this configuration; check alignments and tangencies",
             ),
-            "underconstrained" => Error::new(
+            SolveStatus::Underconstrained => Error::new(
                 "E_SKETCH_DOF",
                 format!("{} free DOF: {}", s.dof, self.movable().join(", ")),
             ),
-            _ => return Ok(()),
+            SolveStatus::FullyConstrained => return Ok(()),
         };
         Err(msg.at(self.line, "sketch"))
-    }
-    fn report(&self) -> Json {
-        let s = &self.solution;
-        let m = &self.model;
-        let mut points = json!({});
-        let mut curves = json!({});
-        for (name, &(i, line)) in &m.points {
-            let xy = [s.x[i], s.x[i + 1]];
-            let world = self
-                .frame
-                .as_ref()
-                .map_or([xy[0], xy[1], 0.], |f| f.world(xy));
-            points[name] =
-                json!({"line":line,"xy":xy,"world":world,"free":[s.mobile[i],s.mobile[i+1]]});
-        }
-        for e in &m.entities {
-            let (kind, radius) = match e.curve {
-                Curve::Circle { r, .. } => ("circle", Some(s.x[r])),
-                Curve::Arc { a, center, .. } => {
-                    let (u, v) = delta(&s.x, center, a);
-                    ("arc", Some(u.hypot(v)))
-                }
-                Curve::Line(..) => ("line", None),
-            };
-            curves[&e.id] =
-                json!({"kind":kind,"line":e.line,"radius":radius,"construction":e.construction});
-        }
-        let mut max_mm = 0_f64;
-        let mut max_rad = 0_f64;
-        let equations = m
-            .eqs
-            .iter()
-            .enumerate()
-            .map(|(i, e)| {
-                let r = s.residuals[i];
-                let unit = if e.angular() {
-                    max_rad = max_rad.max(r.abs());
-                    "rad"
-                } else {
-                    max_mm = max_mm.max(r.abs());
-                    "mm"
-                };
-                json!({
-                    "index":i,"constraint":e.label,"line":e.line,"target":e.target,"residual":r,"unit":unit,
-                    "dependent":s.dependent.contains(&i),"conflict":s.conflicts.contains(&i)
-                })
-            })
-            .collect::<Vec<_>>();
-        let refs = m
-            .references
-            .iter()
-            .map(|&(line, a, b)| {
-                let (dx, dy) = delta(&s.x, a, b);
-                json!({"line":line,"distance":dx.hypot(dy)})
-            })
-            .collect::<Vec<_>>();
-        let redundant = if matches!(s.status, "fully_constrained" | "underconstrained") {
-            s.dependent.as_slice()
-        } else {
-            &[]
-        };
-        json!({
-            "chains":self.chains(), "status":s.status, "dof":s.dof, "rank":s.x.len()-s.dof,
-            "components":s.components, "iterations":s.iterations, "points":points, "curves":curves,
-            "movable":self.movable(), "references":refs, "equations":equations,
-            "max_residual_mm":max_mm, "max_residual_rad":max_rad,
-            "conflict":s.conflicts, "dependent":s.dependent, "redundant":redundant
-        })
     }
 }
 
@@ -506,37 +268,4 @@ pub(crate) fn profile_args(c: &Call) -> Result<(&Call, Option<&str>)> {
     } else {
         Ok((c, None))
     }
-}
-
-pub(crate) fn inspect<K: Kernel>(kernel: &K, source: &str, name: &str) -> Result<Json> {
-    let draft = induforge_lang::sketch_draft(source, name)?;
-    let (c, id) = profile_args(draft.call()?)?;
-    let sketch = Sketch::new(c).map_err(|e| e.at(c.line, name))?;
-    let mut out = sketch.report();
-    let contours = sketch.contours(
-        kernel,
-        |op, inputs| kernel.make(op, inputs, 0).map_err(error),
-        |_| Ok(()),
-    );
-    out["name"] = json!(name);
-    out["closed"] = json!(contours.is_ok());
-    if let Some(id) = id {
-        out["selected"] = json!(id);
-    }
-    let region = contours.and_then(|contours| {
-        out["regions"] = contours.report();
-        contours.select(id, |op, inputs| kernel.make(&op, inputs, 0).map_err(error))
-    });
-    let problem = sketch
-        .require_solution()
-        .err()
-        .or_else(|| region.as_ref().err().cloned());
-    if let Err(e) = region {
-        out["profile_error"] = json!(e.at(c.line, name))
-    }
-    out["ready"] = json!(problem.is_none());
-    if let Some(e) = problem {
-        out["diagnostic"] = json!(e.at(c.line, name))
-    }
-    Ok(out)
 }

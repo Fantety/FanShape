@@ -110,14 +110,16 @@ fn kernel_rejects_duplicate_occurrences_and_wrong_shape_types() -> Result<()> {
     let duplicate = k.make(&Op::Compound, &[&a, &a], 0)?;
     for deep in [false, true] {
         let err = k.analyze(&duplicate, deep).unwrap_err();
-        assert!(err.contains("repeated solid"), "{err}");
+        assert_eq!(err.kind, KernelErrorKind::Topology);
+        assert!(err.message.contains("repeated solid"), "{err}");
     }
     let profile = k.make(&Op::Circle(1.), &[], 0)?;
     assert!(
         k.make(&Op::Boolean(Boolean::Cut), &[&a, &profile], 0)
             .is_err()
     );
-    assert!(k.make(&Op::Extrude([0., 0., 10.]), &[&a], 0).is_err());
+    let err = k.make(&Op::Extrude([0., 0., 10.]), &[&a], 0).err().unwrap();
+    assert_eq!(err.kind, KernelErrorKind::Feature);
     let mixed = k.make(&Op::Compound, &[&a, &profile], 0)?;
     assert!(k.analyze(&mixed, true).is_err());
     assert!(

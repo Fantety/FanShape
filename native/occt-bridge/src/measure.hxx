@@ -86,7 +86,7 @@ static Mass integrate(const TopoDS_Shape &s, const gp_Pnt &ref, int order) {
       }
     }
   }
-  check(sum[0] > 0., "measurement: nonpositive integrated volume");
+  check(sum[0] > 0., Status::Measurement, "nonpositive integrated volume");
   return {sum[0], sum[1],
           ref.Translated(gp_Vec(sum[2], sum[3], sum[4]) / sum[0])};
 }

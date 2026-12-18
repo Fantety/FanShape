@@ -564,3 +564,41 @@ fn read_only_cad_snapshots_and_face_queries_survive_worker_replay() {
     );
     assert!(m.call("inspect", json!({}))["error"].is_object());
 }
+
+#[test]
+fn strict_query_fields_for_active_and_external_models() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut m = Mcp::new(dir.path());
+    let model=m.call("eval",json!({"code":"part p=box(10,20,30); part q=box(5,5,5,at=(80,0,0))","part":"p","out":["one.brep"]}));
+    assert_eq!(model["revision"], 1, "{model}");
+    for target in [json!({"part":"p"}), json!({"file":"one.brep"})] {
+        let mut args = target.clone();
+        args["query"] = json!({"kind":"section"});
+        let section = m.call("inspect", args.clone());
+        assert_eq!(section["edges"], 4, "{section}");
+        args["query"] = json!({"kind":"section","offset":100});
+        assert_eq!(m.call("inspect", args.clone())["edges"], 0);
+        for bad in [
+            json!({"kind":"section","offest":100}),
+            json!({"kind":"section","axis":null}),
+            json!({"kind":"section","offset":null}),
+            json!({"kind":"faces","raidus":1}),
+            json!({"kind":"edges","axis":"z"}),
+        ] {
+            args["query"] = bad;
+            let err = m.call("inspect", args.clone());
+            assert_eq!(err["error"]["code"], "E_TYPE", "{args}: {err}");
+            assert_eq!(err["state_changed"], false);
+            assert_eq!(err["revision"], 1);
+        }
+    }
+    for kind in ["distance", "interference"] {
+        let err = m.call(
+            "inspect",
+            json!({"query":{"kind":kind,"a":"p","b":"q","typo":1}}),
+        );
+        assert_eq!(err["error"]["code"], "E_TYPE", "{err}");
+        assert_eq!(err["revision"], 1);
+    }
+    assert_eq!(m.call("inspect", json!({}))["parts"], model["parts"]);
+}

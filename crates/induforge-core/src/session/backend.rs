@@ -1,0 +1,149 @@
+//! Serializable worker protocol. Only state-changing requests produce a commit receipt.
+use crate::{Engine, Kernel, Query};
+use induforge_kernel::{ShapeSummary, ValidationReport};
+use induforge_lang::{Error, Params, Result};
+use serde::{Deserialize, Serialize};
+use serde_json::Value as Json;
+use std::{collections::BTreeMap, path::PathBuf};
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct BuildReport {
+    pub valid: bool,
+    pub params: Params,
+    pub parts: BTreeMap<String, ShapeSummary>,
+    pub rebuilt: Vec<String>,
+    pub validation: BTreeMap<String, ValidationReport>,
+    pub reused_features: BTreeMap<String, usize>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub enum Response {
+    Built(BuildReport),
+    Cleared,
+    Exported,
+    // Read-only presentation payloads are never used to recover model state.
+    Report(Json),
+}
+impl BuildReport {
+    // A receipt must describe the whole committed model, not a partial diff.
+    fn complete(&self) -> bool {
+        self.valid
+            && !self.parts.is_empty()
+            && self.parts.keys().eq(self.validation.keys())
+            // Engine visits part definitions in BTreeMap order, once each.
+            && self.rebuilt.iter().eq(self.reused_features.keys())
+            && self.rebuilt.iter().all(|n| self.parts.contains_key(n))
+    }
+}
+impl Response {
+    fn mismatch() -> Error {
+        Error::new("E_KERNEL", "unexpected worker response")
+    }
+    pub fn report(self) -> Result<Json> {
+        match self {
+            Self::Report(data) if data.is_object() => Ok(data),
+            _ => Err(Self::mismatch()),
+        }
+    }
+    pub(super) fn built(self) -> Result<BuildReport> {
+        match self {
+            Self::Built(r) if r.complete() => Ok(r),
+            _ => Err(Self::mismatch()),
+        }
+    }
+    pub(super) fn cleared(self) -> Result<()> {
+        match self {
+            Self::Cleared => Ok(()),
+            _ => Err(Self::mismatch()),
+        }
+    }
+    pub(super) fn exported(self) -> Result<()> {
+        match self {
+            Self::Exported => Ok(()),
+            _ => Err(Self::mismatch()),
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Debug)]
+pub enum Request {
+    Probe,
+    Build(String),
+    Sketch {
+        source: String,
+        name: String,
+    },
+    External {
+        path: PathBuf,
+        sha256: Option<String>,
+        member: Option<u32>,
+        query: Option<Query>,
+    },
+    Clear,
+    Inspect {
+        part: Option<String>,
+        lint: bool,
+        query: Option<Query>,
+    },
+    Export {
+        path: PathBuf,
+        part: Option<String>,
+        view: String,
+        size: usize,
+    },
+}
+impl Request {
+    /// Verify the receipt before the supervisor updates its replay source.
+    pub fn check_response(&self, response: Response) -> Result<Response> {
+        let valid = match (self, &response) {
+            (Self::Build(_), Response::Built(report)) => report.complete(),
+            (Self::Clear, Response::Cleared) | (Self::Export { .. }, Response::Exported) => true,
+            (
+                Self::Probe | Self::Inspect { .. } | Self::External { .. } | Self::Sketch { .. },
+                Response::Report(data),
+            ) => data.is_object(),
+            _ => false,
+        };
+        if valid {
+            Ok(response)
+        } else {
+            Err(Response::mismatch())
+        }
+    }
+}
+pub trait Backend {
+    fn request(&mut self, request: Request) -> Result<Response>;
+}
+impl<K: Kernel> Backend for Engine<K> {
+    fn request(&mut self, r: Request) -> Result<Response> {
+        match r {
+            Request::Probe => self.probe().map(Response::Report),
+            Request::Build(s) => self.build(s).map(Response::Built),
+            Request::Sketch { source, name } => {
+                crate::sketch::inspect(&self.kernel, &source, &name).map(Response::Report)
+            }
+            Request::External {
+                path,
+                sha256,
+                member,
+                query,
+            } => crate::external::inspect(&self.kernel, &path, sha256.as_deref(), member, query)
+                .map(Response::Report),
+            Request::Clear => {
+                self.parts.clear();
+                Ok(Response::Cleared)
+            }
+            Request::Inspect { part, lint, query } => self
+                .inspect_query(part.as_deref(), lint, query)
+                .map(Response::Report),
+            Request::Export {
+                path,
+                part,
+                view,
+                size,
+            } => self
+                .export(&path, part.as_deref(), &view, size)
+                .map(|_| Response::Exported),
+        }
+    }
+}

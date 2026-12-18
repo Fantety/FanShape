@@ -1,177 +1,238 @@
-// Argument order in this registry defines the positional syntax and spec output.
-pub const OPS: &[(&str, &str, &str)] = &[
-    ("core", "box", "w l h at z0"),
-    ("core", "cyl", "r h d at z0"),
-    ("core", "cone", "r1 r2 h at z0"),
-    ("core", "sphere", "r at z0"),
-    ("core", "torus", "r tube at z0"),
-    ("core", "pipe", "ro ri h at z0"),
-    ("core", "add", "tool at tag"),
-    ("core", "cut", "tool at tag"),
-    ("core", "intersect", "tool tag"),
-    (
-        "sketches",
-        "sketch",
-        "points geometry constraints origin u v frame",
-    ),
-    ("sketches", "pt", "id x y"),
-    ("sketches", "segment", "id a b construction"),
-    ("sketches", "sarc", "id a b center clockwise construction"),
-    ("sketches", "scircle", "id center initial construction"),
-    ("sketches", "fix", "a x y"),
-    ("sketches", "horizontal", "a b"),
-    ("sketches", "vertical", "a b"),
-    ("sketches", "coincident", "a b"),
-    ("sketches", "dx", "a b value"),
-    ("sketches", "dy", "a b value"),
-    ("sketches", "distance", "a b value"),
-    ("sketches", "direction", "a b angle"),
-    ("sketches", "radius", "id value"),
-    ("sketches", "tangent", "a b side internal"),
-    ("sketches", "parallel", "a b"),
-    ("sketches", "perpendicular", "a b"),
-    ("sketches", "collinear", "a b"),
-    ("sketches", "angle", "a b value"),
-    ("sketches", "equal_length", "a b"),
-    ("sketches", "equal_radius", "a b"),
-    ("sketches", "concentric", "a b"),
-    ("sketches", "diameter", "id value"),
-    ("sketches", "midpoint", "a id"),
-    ("sketches", "on_curve", "a id"),
-    ("sketches", "signed_distance", "a id value"),
-    ("sketches", "symmetric", "a b axis"),
-    ("sketches", "region", "sketch id"),
-    ("sketches", "reference", "a b"),
-    ("profiles", "circle", "r d"),
-    ("profiles", "rect", "w l"),
-    ("profiles", "polygon", "points"),
-    ("profiles", "profile", "points"),
-    ("profiles", "arc", "mid end"),
-    ("profiles", "line", "end"),
-    ("profiles", "datum", "origin u v"),
-    ("profiles", "section", "profile frame origin u v"),
-    ("profiles", "path", "points"),
-    ("profiles", "sweep", "profile path xdir at z0"),
-    ("profiles", "loft", "sections ruled at z0"),
-    ("profiles", "extrude", "profile h axis z0 at"),
-    ("profiles", "revolve", "profile angle axis at"),
-    (
-        "features",
-        "hole",
-        "d depth at face cbore cbdepth csink angle tag",
-    ),
-    ("features", "slot", "length width depth at face tag"),
-    ("features", "pocket", "profile depth at face tag"),
-    ("features", "fillet", "edges r tag"),
-    ("features", "chamfer", "edges w tag"),
-    ("patterns", "move", "x y z"),
-    ("patterns", "rotate", "axis angle"),
-    ("patterns", "mirror", "axis"),
-    ("patterns", "align", "axis side value"),
-    ("patterns", "linear", "n step"),
-    ("patterns", "grid", "nx ny dx dy"),
-    ("patterns", "radial", "n r angle"),
-    (
-        "selectors",
-        "edges",
-        "axis type length radius x y z normal adjacent rim from unique",
-    ),
+//! One declaration per operation drives binding, validation, result types and `spec`.
+use super::{Result, Value, invalid};
+use std::collections::BTreeMap;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Output {
+    Solid,
+    Feature,
+    Profile,
+    Sketch,
+    Region,
+    Path,
+    Datum,
+    Section,
+    Segment,
+    Point,
+    Curve,
+    Constraint,
+    Pattern,
+    Selector,
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Input {
+    Num,
+    Comparable,
+    Symbol,
+    Flag,
+    Axis,
+    List,
+    Solid,
+    Profile,
+    Datum,
+    Sketch,
+    Path,
+    Sections,
+    Selector,
+    Placement,
+    Depth,
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Presence {
+    Required,
+    Optional,
+    OneOf,
+}
+
+pub(super) struct Parameter {
+    pub name: &'static str,
+    kind: Input,
+    presence: Presence,
+}
+impl Parameter {
+    pub fn literal(&self) -> bool {
+        matches!(self.kind, Input::Symbol | Input::Axis | Input::Flag)
+    }
+    pub fn accepts(&self, v: &Value) -> bool {
+        use Input::*;
+        match self.kind {
+            Num | Comparable => matches!(v, Value::Num(_)),
+            List => matches!(v, Value::List(_)),
+            Symbol => matches!(v, Value::Symbol(_)),
+            Flag => matches!(v,Value::Symbol(s) if matches!(s.as_str(),"true"|"false")),
+            Axis => matches!(v,Value::Symbol(s) if matches!(s.as_str(),"x"|"y"|"z")),
+            Depth => matches!(v, Value::Num(_)) || matches!(v,Value::Symbol(s) if s=="through"),
+            Solid => v.is_solid(),
+            Profile => matches!(
+                v.output(),
+                Some(Output::Profile | Output::Sketch | Output::Region)
+            ),
+            Datum => v.output() == Some(Output::Datum),
+            Path => v.output() == Some(Output::Path),
+            Sketch => v.output() == Some(Output::Sketch),
+            Sections => {
+                matches!(v,Value::List(items) if items.iter().all(|item|matches!(item.output(),Some(Output::Section|Output::Sketch|Output::Region))))
+            }
+            Selector => matches!(v, Value::Symbol(_)) || v.output() == Some(Output::Selector),
+            Placement => matches!(v, Value::List(_)) || v.output() == Some(Output::Pattern),
+        }
+    }
+}
+
+pub(super) struct Operation {
+    topic: &'static str,
+    name: &'static str,
+    pub output: Output,
+    pub params: &'static [Parameter],
+}
+impl Operation {
+    pub fn pipe(&self) -> bool {
+        self.output == Output::Feature
+    }
+    pub fn parameter(&self, key: &str) -> Result<&Parameter> {
+        let name = key.trim_end_matches(['<', '>', '=']);
+        let param = self
+            .params
+            .iter()
+            .find(|p| p.name == name)
+            .ok_or_else(|| invalid(format!("{}: invalid argument {key}", self.name)))?;
+        if name != key && param.kind != Input::Comparable {
+            return Err(invalid("comparison requires a numeric edge property"));
+        }
+        Ok(param)
+    }
+    pub fn check(&self, args: &BTreeMap<String, Value>) -> Result<()> {
+        let mut choice = None;
+        for p in self.params {
+            let present = args.contains_key(p.name);
+            match p.presence {
+                Presence::Required if !present => {
+                    return Err(invalid(format!("{} requires {}", self.name, p.name)));
+                }
+                Presence::OneOf => *choice.get_or_insert(0) += usize::from(present),
+                _ => (),
+            }
+        }
+        if choice.is_some_and(|n| n != 1) {
+            let alternatives = self
+                .params
+                .iter()
+                .filter(|p| p.presence == Presence::OneOf)
+                .map(|p| p.name)
+                .collect::<Vec<_>>()
+                .join(" or ");
+            return Err(invalid(format!("provide exactly one of {alternatives}")));
+        }
+        Ok(())
+    }
+}
+
+// Parameters are required by default. OneOf fields form one exclusive choice.
+macro_rules! op {
+    (@presence) => {Presence::Required};
+    (@presence $mode:ident) => {Presence::$mode};
+    ($topic:ident, $name:ident => $out:ident; $($key:ident: $kind:ident $($mode:ident)?),+ $(,)?) => {
+        Operation {
+            topic: stringify!($topic),
+            name: stringify!($name),
+            output: Output::$out,
+            params: &[$(Parameter {
+                name: stringify!($key),
+                kind: Input::$kind,
+                presence: op!(@presence $($mode)?),
+            }),+],
+        }
+    };
+}
+const OPS: &[Operation] = &[
+    op!(core, box => Solid; w: Num, l: Num, h: Num, at: Placement Optional, z0: Num Optional),
+    op!(core, cyl => Solid; r: Num OneOf, h: Num, d: Num OneOf, at: Placement Optional,
+        z0: Num Optional),
+    op!(core, cone => Solid; r1: Num, r2: Num, h: Num, at: Placement Optional, z0: Num Optional),
+    op!(core, sphere => Solid; r: Num, at: Placement Optional, z0: Num Optional),
+    op!(core, torus => Solid; r: Num, tube: Num, at: Placement Optional, z0: Num Optional),
+    op!(core, pipe => Solid; ro: Num, ri: Num, h: Num, at: Placement Optional, z0: Num Optional),
+    op!(core, add => Feature; tool: Solid, at: Placement Optional, tag: Symbol Optional),
+    op!(core, cut => Feature; tool: Solid, at: Placement Optional, tag: Symbol Optional),
+    op!(core, intersect => Feature; tool: Solid, tag: Symbol Optional),
+    op!(sketches, sketch => Sketch; points: List, geometry: List, constraints: List Optional,
+        origin: List Optional, u: List Optional, v: List Optional, frame: Datum Optional),
+    op!(sketches, pt => Point; id: Symbol, x: Num, y: Num),
+    op!(sketches, segment => Curve; id: Symbol, a: Symbol, b: Symbol,
+        construction: Flag Optional),
+    op!(sketches, sarc => Curve; id: Symbol, a: Symbol, b: Symbol, center: Symbol,
+        clockwise: Flag Optional, construction: Flag Optional),
+    op!(sketches, scircle => Curve; id: Symbol, center: Symbol, initial: Num,
+        construction: Flag Optional),
+    op!(sketches, fix => Constraint; a: Symbol, x: Num, y: Num),
+    op!(sketches, horizontal => Constraint; a: Symbol, b: Symbol),
+    op!(sketches, vertical => Constraint; a: Symbol, b: Symbol),
+    op!(sketches, coincident => Constraint; a: Symbol, b: Symbol),
+    op!(sketches, dx => Constraint; a: Symbol, b: Symbol, value: Num),
+    op!(sketches, dy => Constraint; a: Symbol, b: Symbol, value: Num),
+    op!(sketches, distance => Constraint; a: Symbol, b: Symbol, value: Num),
+    op!(sketches, direction => Constraint; a: Symbol, b: Symbol, angle: Num),
+    op!(sketches, radius => Constraint; id: Symbol, value: Num),
+    op!(sketches, tangent => Constraint; a: Symbol, b: Symbol, side: Symbol Optional,
+        internal: Flag Optional),
+    op!(sketches, parallel => Constraint; a: Symbol, b: Symbol),
+    op!(sketches, perpendicular => Constraint; a: Symbol, b: Symbol),
+    op!(sketches, collinear => Constraint; a: Symbol, b: Symbol),
+    op!(sketches, angle => Constraint; a: Symbol, b: Symbol, value: Num),
+    op!(sketches, equal_length => Constraint; a: Symbol, b: Symbol),
+    op!(sketches, equal_radius => Constraint; a: Symbol, b: Symbol),
+    op!(sketches, concentric => Constraint; a: Symbol, b: Symbol),
+    op!(sketches, diameter => Constraint; id: Symbol, value: Num),
+    op!(sketches, midpoint => Constraint; a: Symbol, id: Symbol),
+    op!(sketches, on_curve => Constraint; a: Symbol, id: Symbol),
+    op!(sketches, signed_distance => Constraint; a: Symbol, id: Symbol, value: Num),
+    op!(sketches, symmetric => Constraint; a: Symbol, b: Symbol, axis: Symbol),
+    op!(sketches, region => Region; sketch: Sketch, id: Symbol),
+    op!(sketches, reference => Constraint; a: Symbol, b: Symbol),
+    op!(profiles, circle => Profile; r: Num OneOf, d: Num OneOf),
+    op!(profiles, rect => Profile; w: Num, l: Num),
+    op!(profiles, polygon => Profile; points: List),
+    op!(profiles, profile => Profile; points: List),
+    op!(profiles, arc => Segment; mid: List, end: List),
+    op!(profiles, line => Segment; end: List),
+    op!(profiles, datum => Datum; origin: List, u: List Optional, v: List Optional),
+    op!(profiles, section => Section; profile: Profile, frame: Datum Optional,
+        origin: List Optional, u: List Optional, v: List Optional),
+    op!(profiles, path => Path; points: List),
+    op!(profiles, sweep => Solid; profile: Profile, path: Path, xdir: List Optional,
+        at: Placement Optional, z0: Num Optional),
+    op!(profiles, loft => Solid; sections: Sections, ruled: Flag Optional,
+        at: Placement Optional, z0: Num Optional),
+    op!(profiles, extrude => Solid; profile: Profile, h: Num, axis: Axis Optional,
+        z0: Num Optional, at: Placement Optional),
+    op!(profiles, revolve => Solid; profile: Profile, angle: Num Optional, axis: Axis Optional,
+        at: Placement Optional),
+    op!(features, hole => Feature; d: Num, depth: Depth Optional, at: Placement Optional,
+        face: Symbol Optional, cbore: Num Optional, cbdepth: Num Optional, csink: Num Optional,
+        angle: Num Optional, tag: Symbol Optional),
+    op!(features, slot => Feature; length: Num, width: Num, depth: Depth Optional,
+        at: Placement Optional, face: Symbol Optional, tag: Symbol Optional),
+    op!(features, pocket => Feature; profile: Profile, depth: Depth Optional,
+        at: Placement Optional, face: Symbol Optional, tag: Symbol Optional),
+    op!(features, fillet => Feature; edges: Selector, r: Num, tag: Symbol Optional),
+    op!(features, chamfer => Feature; edges: Selector, w: Num, tag: Symbol Optional),
+    op!(patterns, move => Feature; x: Num, y: Num, z: Num),
+    op!(patterns, rotate => Feature; axis: Axis Optional, angle: Num),
+    op!(patterns, mirror => Feature; axis: Axis Optional),
+    op!(patterns, align => Feature; axis: Axis Optional, side: Symbol Optional, value: Num),
+    op!(patterns, linear => Pattern; n: Num, step: List),
+    op!(patterns, grid => Pattern; nx: Num, ny: Num, dx: Num, dy: Num),
+    op!(patterns, radial => Pattern; n: Num, r: Num, angle: Num Optional),
+    op!(selectors, edges => Selector; axis: Axis Optional, type: Symbol Optional,
+        length: Comparable Optional, radius: Comparable Optional, x: Comparable Optional,
+        y: Comparable Optional, z: Comparable Optional, normal: Axis Optional,
+        adjacent: Symbol Optional, rim: Symbol Optional, from: Symbol Optional,
+        unique: Symbol Optional),
 ];
-// Number of leading required arguments. Radius/diameter alternatives are checked separately.
-fn required(name: &str) -> usize {
-    match name {
-        "sarc" => 4,
-        "angle" | "signed_distance" | "symmetric" => 3,
-        "parallel" | "perpendicular" | "collinear" | "equal_length" | "equal_radius"
-        | "concentric" | "diameter" | "midpoint" | "on_curve" | "region" | "sweep" => 2,
-        "pt" | "segment" | "scircle" | "fix" | "dx" | "dy" | "distance" | "direction" => 3,
-        "sketch" | "horizontal" | "vertical" | "coincident" | "radius" | "tangent"
-        | "reference" => 2,
-        "box" | "cone" | "pipe" | "move" => 3,
-        "torus" | "rect" | "arc" | "extrude" | "slot" | "fillet" | "chamfer" | "linear"
-        | "radial" => 2,
-        "grid" => 4,
-        "cyl" | "circle" | "edges" | "align" | "rotate" | "mirror" => 0,
-        _ => 1,
-    }
+pub(super) fn lookup(name: &str) -> Option<&'static Operation> {
+    OPS.iter().find(|op| op.name == name)
 }
-pub fn pipe(name: &str) -> bool {
-    matches!(
-        name,
-        "add"
-            | "cut"
-            | "intersect"
-            | "fillet"
-            | "chamfer"
-            | "move"
-            | "rotate"
-            | "mirror"
-            | "align"
-            | "hole"
-            | "slot"
-            | "pocket"
-    )
-}
-fn mandatory(name: &str, i: usize, key: &str) -> bool {
-    i < required(name)
-        || matches!(
-            (name, key),
-            ("cyl", "h") | ("align", "value") | ("rotate", "angle")
-        )
-}
-pub fn check(
-    name: &str,
-    sig: &str,
-    args: &std::collections::BTreeMap<String, super::Value>,
-) -> super::Result<()> {
-    use super::{Value, invalid};
-    for (i, key) in sig.split_whitespace().enumerate() {
-        if mandatory(name, i, key) && !args.contains_key(key) {
-            return Err(invalid(format!("{name} requires {key}")));
-        }
-    }
-    if matches!(name, "cyl" | "circle") && args.contains_key("r") == args.contains_key("d") {
-        return Err(invalid("provide exactly one of r or d"));
-    }
-    for (key, v) in args {
-        let valid = match key.trim_end_matches(['<', '>', '=']) {
-            "profile" => {
-                matches!(v,Value::Call(c) if matches!(c.name.as_str(),"profile"|"polygon"|"rect"|"circle"|"sketch"|"region"))
-            }
-            "tool" => v.is_solid(),
-            "axis" if name == "symmetric" => matches!(v, Value::Symbol(_)),
-            "frame" => matches!(v,Value::Call(c) if c.name=="datum"),
-            "path" => matches!(v,Value::Call(c) if c.name=="path"),
-            "sketch" => matches!(v,Value::Call(c) if c.name=="sketch"),
-            "sections" => {
-                matches!(v,Value::List(items) if items.iter().all(|item|matches!(item,Value::Call(c) if matches!(c.name.as_str(),"section"|"sketch"|"region"))))
-            }
-            "id" | "a" | "b" | "center" => matches!(v, Value::Symbol(_)),
-            "ruled" | "construction" | "clockwise" | "internal" => {
-                matches!(v, Value::Symbol(s) if matches!(s.as_str(),"true"|"false"))
-            }
-            "xdir" | "geometry" | "constraints" | "origin" | "u" | "v" | "points" | "mid"
-            | "end" | "step" => matches!(v, Value::List(_)),
-            "edges" => {
-                matches!(v, Value::Symbol(_)) || matches!(v,Value::Call(c) if c.name=="edges")
-            }
-            "at" => {
-                matches!(v, Value::List(_))
-                    || matches!(v,Value::Call(c) if matches!(c.name.as_str(),"linear"|"grid"|"radial"))
-            }
-            "depth" => matches!(v, Value::Num(_)) || matches!(v,Value::Symbol(s) if s=="through"),
-            "axis" | "normal" => matches!(v,Value::Symbol(s) if matches!(s.as_str(),"x"|"y"|"z")),
-            "unique" | "tag" | "from" | "face" | "side" | "type" | "rim" | "adjacent" => {
-                matches!(v, Value::Symbol(_))
-            }
-            _ => matches!(v, Value::Num(_)),
-        };
-        if !valid {
-            return Err(invalid(format!("{name}: invalid type for {key}")));
-        }
-    }
-    Ok(())
-}
+
 pub fn spec(topic: &str) -> Option<String> {
     let intro = match topic {
         "core" => {
@@ -204,23 +265,72 @@ pub fn spec(topic: &str) -> Option<String> {
         _ => return None,
     };
     let mut text = intro.to_string();
-    for &(t, n, args) in OPS {
-        if t == topic {
-            let fields = args
-                .split_whitespace()
-                .enumerate()
-                .map(|(i, key)| {
-                    if mandatory(n, i, key) {
-                        key.to_string()
-                    } else {
-                        format!("{key}?")
-                    }
-                })
-                .collect::<Vec<_>>()
-                .join(",");
-            let prefix = if pipe(n) { "| " } else { "" };
-            text.push_str(&format!("\n{prefix}{n}({fields})"));
-        }
+    for op in OPS.iter().filter(|op| op.topic == topic) {
+        let fields = op
+            .params
+            .iter()
+            .map(|p| {
+                if p.presence == Presence::Required {
+                    p.name.to_owned()
+                } else {
+                    format!("{}?", p.name)
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        let prefix = if op.pipe() { "| " } else { "" };
+        text.push_str(&format!("\n{prefix}{}({fields})", op.name));
     }
     Some(text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeSet;
+    #[test]
+    fn every_operation_has_a_unique_documented_signature() {
+        let mut names = BTreeSet::new();
+        for op in OPS {
+            assert!(names.insert(op.name), "{}", op.name);
+            let mut fields = BTreeSet::new();
+            for p in op.params {
+                assert!(fields.insert(p.name), "{}.{}", op.name, p.name);
+            }
+            assert_ne!(
+                op.params
+                    .iter()
+                    .filter(|p| p.presence == Presence::OneOf)
+                    .count(),
+                1
+            );
+            assert!(spec(op.topic).unwrap().lines().any(|line| {
+                line.trim_start_matches("| ")
+                    .starts_with(&format!("{}(", op.name))
+            }));
+        }
+    }
+    #[test]
+    fn binding_uses_the_operation_not_just_the_argument_name() {
+        for source in [
+            "let c=symmetric(a,b,guide);part p=box(1,2,3)|rotate(angle=90)",
+            "part p=cyl(d=2,h=3)|align(value=1)",
+            "part p=box(1,2,3)|fillet(edges(length>1,length<4),0.1)",
+        ] {
+            assert!(crate::compile(source.into()).is_ok(), "{source}");
+        }
+        for source in [
+            "cyl(h=3)",
+            "cyl(1,3,2)",
+            "cyl(d=2)",
+            "box(1,2,3)|rotate(axis=guide,angle=30)",
+            "box(1,2,3)|align(axis=z)",
+            "box(w>1,l=2,h=3)",
+        ] {
+            assert!(
+                crate::compile(format!("part p={source}")).is_err(),
+                "{source}"
+            );
+        }
+    }
 }

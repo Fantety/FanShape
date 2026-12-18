@@ -2,11 +2,10 @@
 //! never receives MCP stdio. A bounded wait covers both writing and reading.
 use induforge_core::{
     Engine,
-    session::{Backend, Request},
+    session::{Backend, Request, Response},
 };
 use induforge_lang::{Error, Result};
 use induforge_occt::OcctKernel;
-use serde_json::Value;
 use std::{
     fs::{File, OpenOptions},
     io::{self, Read, Write},
@@ -125,7 +124,7 @@ pub fn worker() -> io::Result<()> {
 struct Process {
     child: Child,
     tx: mpsc::Sender<Request>,
-    rx: mpsc::Receiver<io::Result<Result<Value>>>,
+    rx: mpsc::Receiver<io::Result<Result<Response>>>,
 }
 impl Process {
     fn spawn() -> io::Result<Self> {
@@ -141,7 +140,9 @@ impl Process {
         let (responses, rx) = mpsc::channel();
         thread::spawn(move || {
             for req in requests {
-                let r = send(&mut server, &req).and_then(|_| read(&mut server));
+                let r = send(&mut server, &req)
+                    .and_then(|_| read::<Result<Response>>(&mut server))
+                    .map(|reply| reply.and_then(|r| req.check_response(r)));
                 if responses.send(r).is_err() {
                     break;
                 }
@@ -149,7 +150,7 @@ impl Process {
         });
         Ok(Self { child, tx, rx })
     }
-    fn exchange(&mut self, r: Request) -> Result<Value> {
+    fn exchange(&mut self, r: Request) -> Result<Response> {
         self.tx.send(r).map_err(fault)?;
         let ms = std::env::var("INDUFORGE_TIMEOUT_MS")
             .ok()
@@ -183,7 +184,7 @@ impl Isolated {
     }
 }
 impl Backend for Isolated {
-    fn request(&mut self, r: Request) -> Result<Value> {
+    fn request(&mut self, r: Request) -> Result<Response> {
         if self.process.is_none() {
             self.start()?
         }
@@ -192,7 +193,11 @@ impl Backend for Isolated {
             Request::Clear => Some(None),
             _ => None,
         };
-        let response = self.process.as_mut().unwrap().exchange(r);
+        let response = self
+            .process
+            .as_mut()
+            .ok_or_else(|| fault("worker not started"))?
+            .exchange(r);
         match &response {
             Ok(_) => {
                 if let Some(next) = next {

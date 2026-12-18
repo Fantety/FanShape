@@ -44,6 +44,7 @@ impl Error {
             }
             "E_ASSET" => "check STEP/BREP input, file size and solid validity",
             "E_ASSET_CHANGED" => "recover the original file or explicitly review the new digest",
+            "E_KERNEL" => "inspect the last valid design and check the geometry worker",
             "E_EXPORT" => "check output path, extension and permissions",
             "E_DEPENDENCY" => "check names and remove cycles",
             _ => "check dimensions and inspect the operation spec",
@@ -85,8 +86,18 @@ pub struct Call {
     pub input: Option<Value>,
 }
 impl Value {
+    fn output(&self) -> Option<registry::Output> {
+        if let Self::Call(c) = self {
+            registry::lookup(&c.name).map(|op| op.output)
+        } else {
+            None
+        }
+    }
     fn is_solid(&self) -> bool {
-        matches!(self,Self::Call(c) if registry::pipe(&c.name) || matches!(c.name.as_str(),"box"|"cyl"|"cone"|"sphere"|"torus"|"pipe"|"extrude"|"revolve"|"sweep"|"loft"))
+        matches!(
+            self.output(),
+            Some(registry::Output::Solid | registry::Output::Feature)
+        )
     }
     pub fn num(&self) -> Result<f64> {
         if let Self::Num(n) = self {
@@ -273,50 +284,39 @@ impl Graph<'_> {
                 _ => return Err(invalid("invalid math argument count")),
             });
         }
-        let (_, _, sig) = registry::OPS
-            .iter()
-            .find(|(_, op, _)| *op == n)
-            .ok_or_else(|| invalid(format!("unknown operation: {n}")))?;
-        if registry::pipe(n) != input.is_some() || input.as_ref().is_some_and(|v| !v.is_solid()) {
+        let op = registry::lookup(n).ok_or_else(|| invalid(format!("unknown operation: {n}")))?;
+        if op.pipe() != input.is_some() || input.as_ref().is_some_and(|v| !v.is_solid()) {
             return Err(invalid(format!("{n}: incorrect use of solid pipeline")));
         }
         let mut mapped = BTreeMap::new();
         let mut kw = false;
         for (i, (key, expr)) in args.iter().enumerate() {
-            let k = if key.is_empty() {
+            let (key, param) = if key.is_empty() {
                 if kw {
                     return Err(invalid("positional argument after keyword"));
                 }
-                sig.split_whitespace()
-                    .nth(i)
-                    .ok_or_else(|| invalid("too many arguments"))?
+                let p = op
+                    .params
+                    .get(i)
+                    .ok_or_else(|| invalid("too many arguments"))?;
+                (p.name, p)
             } else {
                 kw = true;
-                key
+                (key.as_str(), op.parameter(key)?)
             };
-            let arg = if n == "edges" {
-                k.trim_end_matches(['<', '>', '='])
-            } else {
-                k
-            };
-            if arg != k && !matches!(arg, "length" | "radius" | "x" | "y" | "z") {
-                return Err(invalid("comparison requires a numeric edge property"));
+            if mapped.contains_key(key) {
+                return Err(invalid(format!("{n}: duplicate argument {key}")));
             }
-            if !sig.split_whitespace().any(|x| x == arg) || mapped.contains_key(k) {
-                return Err(invalid(format!("{n}: invalid or duplicate argument {k}")));
-            }
-            let v = match (&expr.kind, k) {
-                (
-                    Kind::Name(sym),
-                    "tag" | "from" | "axis" | "face" | "side" | "type" | "rim" | "normal"
-                    | "adjacent" | "unique" | "id" | "a" | "b" | "center" | "construction"
-                    | "clockwise" | "internal" | "ruled",
-                ) => Value::Symbol(sym.clone()),
+            let v = match &expr.kind {
+                Kind::Name(sym) if param.literal() => Value::Symbol(sym.clone()),
                 _ => self.eval(expr)?,
             };
-            mapped.insert(k.into(), v);
+            if !param.accepts(&v) {
+                return Err(invalid(format!("{n}: invalid type for {key}")));
+            }
+            mapped.insert(key.into(), v);
         }
-        registry::check(n, sig, &mapped)?;
+        op.check(&mapped)?;
         Ok(Value::Call(Arc::new(Call {
             name: n.into(),
             line,
@@ -338,7 +338,10 @@ pub fn sketch_draft(source: &str, name: &str) -> Result<Value> {
         depth: 0,
     };
     let value = graph.resolve(name)?;
-    if !matches!(value.call()?.name.as_str(), "sketch" | "region") {
+    if !matches!(
+        value.output(),
+        Some(registry::Output::Sketch | registry::Output::Region)
+    ) {
         return Err(invalid("expected a sketch or selected region"));
     }
     Ok(value)

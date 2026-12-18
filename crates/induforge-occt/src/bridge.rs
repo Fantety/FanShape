@@ -1,0 +1,230 @@
+//! The only unsafe code in the geometry adapter is the narrow bridge below.
+use induforge_kernel::*;
+use std::{
+    ffi::{CStr, CString, c_char, c_void},
+    os::windows::ffi::OsStrExt,
+    path::Path,
+    ptr::{null, null_mut},
+    rc::Rc,
+    sync::OnceLock,
+};
+use windows_sys::Win32::System::LibraryLoader::*;
+#[repr(C)]
+struct Reply {
+    shape: *mut c_void,
+    data: *mut f64,
+    count: usize,
+    error: [c_char; 1024],
+    kind: u32,
+    status: u32,
+    warning: [c_char; 1024],
+}
+impl Reply {
+    fn new() -> Self {
+        Self {
+            shape: null_mut(),
+            data: null_mut(),
+            count: 0,
+            error: [0; 1024],
+            kind: 0,
+            status: 0,
+            warning: [0; 1024],
+        }
+    }
+}
+#[repr(C)]
+struct RequestV2 {
+    version: u32,
+    size: u32,
+    op: u32,
+    tag: u32,
+    input: *const *mut c_void,
+    n: usize,
+    values: *const f64,
+    count: usize,
+    path: *const c_char,
+    tolerance: TolerancePolicy,
+}
+impl RequestV2 {
+    fn new(op: Operation) -> Self {
+        Self {
+            version: 2,
+            size: std::mem::size_of::<Self>() as u32,
+            op: op as u32,
+            tag: 0,
+            input: null(),
+            n: 0,
+            values: null(),
+            count: 0,
+            path: null(),
+            tolerance: TOL,
+        }
+    }
+}
+type Invoke = unsafe extern "C" fn(*mut Reply, *const RequestV2);
+include!(concat!(env!("OUT_DIR"), "/operations.rs"));
+fn load() -> Result<Invoke> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let dir = exe.parent().unwrap();
+    let dir = if dir.ends_with("deps") && !dir.join("runtime").is_dir() {
+        dir.parent().unwrap()
+    } else {
+        dir
+    };
+    let path = dir.join("runtime").join("bin").join("forge_occt.dll");
+    let utf16: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+    // Absolute path, no CWD or PATH DLL lookup. Module stays resident until process exit.
+    unsafe {
+        let h = LoadLibraryExW(
+            utf16.as_ptr(),
+            null_mut(),
+            LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32,
+        );
+        if h.is_null() {
+            return Err(format!("{}: {}", path.display(), std::io::Error::last_os_error()).into());
+        }
+        let f = GetProcAddress(h, c"forge_v2".as_ptr().cast()).ok_or("bridge ABI mismatch")?;
+        Ok(std::mem::transmute::<
+            unsafe extern "system" fn() -> isize,
+            Invoke,
+        >(f))
+    }
+}
+struct Raw {
+    ptr: *mut c_void,
+    session: Rc<Invoke>,
+    warnings: Vec<String>,
+}
+impl Drop for Raw {
+    fn drop(&mut self) {
+        let req = RequestV2 {
+            input: &self.ptr,
+            n: 1,
+            ..RequestV2::new(Operation::DropShape)
+        };
+        // SAFETY: Rc owns the last live reference to this DLL allocation.
+        unsafe { (self.session.as_ref())(&mut Reply::new(), &req) }
+    }
+}
+#[derive(Clone)]
+pub struct Shape(Rc<Raw>);
+pub struct OcctKernel(Rc<Invoke>);
+impl OcctKernel {
+    pub fn new() -> Result<Self> {
+        static API: OnceLock<Result<Invoke>> = OnceLock::new();
+        Ok(Self(Rc::new(API.get_or_init(load).clone()?)))
+    }
+    pub(super) fn call(
+        &self,
+        name: Operation,
+        input: &[&Shape],
+        v: &[f64],
+        path: Option<&Path>,
+        feature: u32,
+    ) -> Result<(Option<Shape>, Vec<f64>)> {
+        if input.iter().any(|s| !Rc::ptr_eq(&self.0, &s.0.session)) {
+            return Err("foreign session handle".into());
+        }
+        if v.iter().any(|x| !x.is_finite()) {
+            return Err("non-finite geometry".into());
+        }
+        let shapes: Vec<_> = input.iter().map(|s| s.0.ptr).collect();
+        let file = CString::new(
+            path.unwrap_or(Path::new(""))
+                .to_str()
+                .ok_or("non UTF-8 path")?,
+        )
+        .map_err(|e| e.to_string())?;
+        let mut r = Reply::new();
+        let mut data = vec![];
+        // All inputs live through the synchronous call. Copy returned buffers before releasing
+        // them via their allocating DLL; shape references retain the allocator and session ID.
+        unsafe {
+            let req = RequestV2 {
+                input: shapes.as_ptr(),
+                n: shapes.len(),
+                values: v.as_ptr(),
+                count: v.len(),
+                path: file.as_ptr(),
+                tag: feature,
+                ..RequestV2::new(name)
+            };
+            (self.0)(&mut r, &req);
+            if r.status != 0 {
+                let message = CStr::from_ptr(r.error.as_ptr()).to_string_lossy();
+                let kind = match r.status {
+                    2 => KernelErrorKind::Measurement,
+                    3 => KernelErrorKind::Topology,
+                    4 => KernelErrorKind::Boolean,
+                    5 => KernelErrorKind::Feature,
+                    _ => KernelErrorKind::Backend,
+                };
+                return Err(KernelError::new(kind, format!("{message} ({name})")));
+            }
+            if !r.data.is_null() {
+                data = std::slice::from_raw_parts(r.data, r.count).to_vec();
+                (self.0)(
+                    &mut Reply::new(),
+                    &RequestV2 {
+                        values: r.data,
+                        count: r.count,
+                        ..RequestV2::new(Operation::DropData)
+                    },
+                );
+            }
+        }
+        let s = (!r.shape.is_null()).then(|| {
+            let mut warnings: Vec<_> = input
+                .iter()
+                .flat_map(|s| s.0.warnings.iter().cloned())
+                .collect();
+            if r.warning[0] != 0 {
+                // The bridge always terminates the fixed-size warning buffer.
+                let text = unsafe { CStr::from_ptr(r.warning.as_ptr()) }.to_string_lossy();
+                warnings.extend(text.lines().map(|msg| format!("{name}: {msg}")));
+            }
+            warnings.sort();
+            warnings.dedup();
+            Shape(Rc::new(Raw {
+                ptr: r.shape,
+                session: self.0.clone(),
+                warnings,
+            }))
+        });
+        if r.kind
+            != (if s.is_some() {
+                1
+            } else if data.is_empty() {
+                0
+            } else {
+                2
+            })
+        {
+            return Err("invalid result kind".into());
+        }
+        Ok((s, data))
+    }
+    pub(super) fn data(&self, name: Operation, input: &[&Shape], v: &[f64]) -> Result<Vec<f64>> {
+        let data = self.call(name, input, v, None, 0)?.1;
+        let valid = match name {
+            Operation::Summary => data.len() == 17,
+            Operation::History => data.len().is_multiple_of(2),
+            Operation::Distance => data.len() == 1,
+            Operation::Section | Operation::Footprint | Operation::Overlap => data.len() == 2,
+            Operation::Nesting => data.len() == input.len() * 2,
+            Operation::Faces => data.len().is_multiple_of(11),
+            Operation::Edges => data.len().is_multiple_of(16),
+            Operation::Mesh => !data.is_empty() && data.len().is_multiple_of(9),
+            _ => false,
+        };
+        if !valid || data.iter().any(|x| !x.is_finite()) {
+            return Err(format!("invalid {name} response from geometry bridge").into());
+        }
+        Ok(data)
+    }
+}
+impl Shape {
+    pub(super) fn warnings(&self) -> Vec<String> {
+        self.0.warnings.clone()
+    }
+}

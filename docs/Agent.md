@@ -26,6 +26,8 @@
 {"part":"p","query":{"kind":"section","axis":"x","offset":3}}
 ```
 
+`query` 按 `kind` 严格校验字段，适用于活动设计、外部 CAD 和草图。未使用的字段请省略，勿传 `null`。例如 `section` 只接受 `kind`、`axis` 和 `offset`，省略时默认沿 Z 轴、偏移 0 mm；误写为 `offest` 会返回 `E_TYPE`，不会改用默认截面。校验失败不改变当前修订。`tx` 仅在 `checkpoint` 和 `rollback` 时传入 `tag`。
+
 截面返回边数和总长度。最小距离使用两个命名零件。对选边问题请指定单一零件查看 `tags` 和当前边候选。`tx` 支持 `checkpoint`、`rollback`、`undo` 和 `reset`。成功回滚和撤销各自增加修订号，重置清除设计、检查点、撤销历史和导出跟踪。退出进程会丢失会话，请及时导出设计源。
 
 ## 面查询和静态干涉

@@ -1,0 +1,285 @@
+#include "internal.hxx"
+#include <BOPAlgo_ArgumentAnalyzer.hxx>
+#include <BRepAdaptor_Curve.hxx>
+#include <BRepAdaptor_Surface.hxx>
+#include <BRepBndLib.hxx>
+#include <BRepBuilderAPI_MakeFace.hxx>
+#include <BRepCheck_Analyzer.hxx>
+#include <BRepExtrema_DistShapeShape.hxx>
+#include <BRepGProp.hxx>
+#include <BRepTools.hxx>
+#include <GProp_GProps.hxx>
+#include <TopoDS_Iterator.hxx>
+#include <TopoDS_Shell.hxx>
+#include <TopoDS_Solid.hxx>
+#include <TopoDS_Wire.hxx>
+
+static Bnd_Box bounds(const TopoDS_Shape &s, const Policy &policy) {
+  Bnd_Box b;
+  BRepBndLib::AddOptimal(s, b, false, false);
+  bool trimmed = false;
+  for (TopExp_Explorer it(s, TopAbs_FACE); it.More(); it.Next()) {
+    auto type = BRepAdaptor_Surface(TopoDS::Face(it.Current())).GetType();
+    if (type != GeomAbs_Plane && type != GeomAbs_Cylinder &&
+        type != GeomAbs_Cone)
+      trimmed = true;
+  }
+  // Every generator of a bounded plane, cone or cylinder reaches a
+  // trimming edge. For doubly curved faces verify unsupported extrema
+  // against external finite planes covering the entire projected body.
+  Bnd_Box boundary;
+  for (TopExp_Explorer it(s, TopAbs_EDGE); it.More(); it.Next())
+    BRepBndLib::AddOptimal(it.Current(), boundary, false, false);
+  check(!boundary.IsVoid(), Status::Measurement, "no support edges");
+  if (!trimmed)
+    return boundary;
+  gp_Pnt lo = b.CornerMin(), hi = b.CornerMax();
+  double span = hi.Distance(lo);
+  gp_Pnt center((lo.XYZ() + hi.XYZ()) * 0.5);
+  for (int i = 1; i <= 3; ++i) {
+    gp_Vec axis;
+    axis.SetCoord(i, 1.);
+    for (int sign : {-1, 1}) {
+      double candidate = (sign < 0 ? lo : hi).Coord(i);
+      double witness =
+          (sign < 0 ? boundary.CornerMin() : boundary.CornerMax()).Coord(i);
+      if (std::abs(candidate - witness) <= policy.length)
+        continue;
+      auto offset = center.Translated(axis * (span * sign));
+      auto plane = BRepBuilderAPI_MakeFace(gp_Pln(offset, gp_Dir(axis)), -span,
+                                           span, -span, span)
+                       .Face();
+      BRepExtrema_DistShapeShape d(s, plane);
+      check(d.IsDone(), Status::Measurement, "support plane distance failed");
+      double support = offset.Coord(i) - sign * d.Value();
+      check(std::isfinite(support) &&
+                sign * (support - witness) >= -policy.length &&
+                sign * (candidate - support) >= -policy.length,
+            Status::Measurement, "inconsistent support extremum");
+      (sign < 0 ? lo : hi).SetCoord(i, support);
+    }
+  }
+  Bnd_Box exact;
+  exact.Add(lo);
+  exact.Add(hi);
+  return exact;
+}
+#include "measure.hxx"
+void validateTopology(const TopoDS_Shape &s, int unique) {
+  int count = 0;
+  for (TopExp_Explorer it(s, TopAbs_SOLID); it.More(); it.Next())
+    ++count;
+  check(count == unique, Status::Topology, "repeated solid reference");
+  for (auto type :
+       {TopAbs_SHELL, TopAbs_FACE, TopAbs_WIRE, TopAbs_EDGE, TopAbs_VERTEX})
+    check(!TopExp_Explorer(s, type, TopAbs_SOLID).More(), Status::Topology,
+          "stray topology outside solid");
+  auto edges = indexOf(s, TopAbs_EDGE);
+  std::vector<int> uses(edges.Extent() + 1);
+  for (TopExp_Explorer it(s, TopAbs_EDGE); it.More(); it.Next())
+    ++uses[edges.FindIndex(it.Current())];
+  for (int i = 1; i <= edges.Extent(); ++i)
+    check(uses[i] == 2 || BRep_Tool::Degenerated(TopoDS::Edge(edges(i))),
+          Status::Topology, "non-manifold edge");
+}
+Data summary(const TopoDS_Shape &s, bool deep, const Policy &policy,
+             bool detailed) {
+  auto solids = indexOf(s, TopAbs_SOLID);
+  check(solids.Extent() > 0, Status::Topology, "no solid");
+  validateTopology(s, solids.Extent());
+  for (TopExp_Explorer it(s, TopAbs_SHELL); it.More(); it.Next())
+    check(BRep_Tool::IsClosed(it.Current()), Status::Topology, "open shell");
+  check(BRepCheck_Analyzer(s).IsValid(), "B-Rep validation failed");
+  if (deep) {
+    BOPAlgo_ArgumentAnalyzer analyzer;
+    analyzer.SetShape1(s);
+    analyzer.SelfInterMode() = true;
+    analyzer.Perform();
+    check(!analyzer.HasFaulty() && !analyzer.HasErrors(), Status::Topology,
+          "deep check failed: self-intersection or faulty shape");
+  }
+  double x, y, z, u, w, h;
+  bounds(s, policy).Get(x, y, z, u, w, h);
+  double boxVolume = (u - x) * (w - y) * (h - z);
+  gp_Pnt ref((x + u) * 0.5, (y + w) * 0.5, (z + h) * 0.5);
+  GProp_GProps v, a;
+  double ev =
+      BRepGProp::VolumeProperties(s, v, policy.integration, true, false);
+  double ea = BRepGProp::SurfaceProperties(s, a, policy.integration, false);
+  Mass mass{v.Mass(), a.Mass(), v.CentreOfMass()};
+  bool refine =
+      mass.volume < boxVolume * 0.05 || !std::isfinite(mass.volume) ||
+      !(ev >= 0 && ea >= 0 && ev <= policy.relative && ea <= policy.relative);
+  for (TopExp_Explorer it(s, TopAbs_FACE); it.More() && !refine; it.Next()) {
+    auto type = BRepAdaptor_Surface(TopoDS::Face(it.Current())).GetType();
+    refine = type != GeomAbs_Plane && type != GeomAbs_Cylinder &&
+             type != GeomAbs_Cone;
+  }
+  unsigned order = 0;
+  if (refine) {
+    auto last = integrate(s, ref, 12);
+    for (int n : {20, 32, 48}) {
+      mass = integrate(s, ref, n);
+      ev = std::abs(mass.volume - last.volume);
+      ea = std::abs(mass.area - last.area);
+      if (ev <= policy.volume + policy.relative * mass.volume * 0.1 &&
+          ea <= policy.area + policy.relative * mass.area * 0.1 &&
+          mass.center.Distance(last.center) <=
+              policy.length + policy.relative * ref.Distance(gp_Pnt(x, y, z))) {
+        order = n;
+        break;
+      }
+      last = mass;
+    }
+    check(order != 0, Status::Measurement,
+          "area, volume or centroid did not converge");
+  } else {
+    ev *= mass.volume;
+    ea *= mass.area;
+  }
+  check(mass.volume > 0 && mass.area > 0 &&
+            mass.volume <= boxVolume * (1. + policy.relative) + policy.volume,
+        Status::Measurement, "invalid mass properties");
+  auto c = mass.center;
+  Data result{double(solids.Extent()),
+              mass.volume,
+              mass.area,
+              x,
+              y,
+              z,
+              u,
+              w,
+              h,
+              c.X(),
+              c.Y(),
+              c.Z(),
+              double(indexOf(s, TopAbs_FACE).Extent()),
+              double(indexOf(s, TopAbs_EDGE).Extent())};
+  if (detailed)
+    result.insert(result.end(), {ev, ea, double(order)});
+  return result;
+}
+Data edges(const Shape &shape, const Policy &policy) {
+  Data d;
+  auto &s = shape.body;
+  auto list = indexOf(s, TopAbs_EDGE);
+  auto faces = indexOf(s, TopAbs_FACE);
+  std::vector<std::vector<int>> adjacent(list.Extent() + 1);
+  for (int j = 1; j <= faces.Extent(); ++j) {
+    auto perimeter = indexOf(faces(j), TopAbs_EDGE);
+    for (int k = 1; k <= perimeter.Extent(); ++k)
+      adjacent[list.FindIndex(perimeter(k))].push_back(j);
+  }
+  auto box = bounds(s, policy);
+  for (int i = 1; i <= list.Extent(); ++i) {
+    auto e = TopoDS::Edge(list(i));
+    if (BRep_Tool::Degenerated(e))
+      continue;
+    BRepAdaptor_Curve curve(e);
+    GProp_GProps props;
+    BRepGProp::LinearProperties(e, props);
+    auto center = props.CentreOfMass();
+    double kind = 0, r = 0;
+    gp_Vec axis;
+    if (curve.GetType() == GeomAbs_Line) {
+      kind = 1;
+      axis = curve.Line().Direction();
+    }
+    if (curve.GetType() == GeomAbs_Circle) {
+      kind = 2;
+      axis = curve.Circle().Axis().Direction();
+      r = curve.Circle().Radius();
+      center = curve.Circle().Location();
+    }
+    int rim = 0, adj = 0;
+    gp_Vec normal;
+    bool seam = false;
+    unsigned tag = 0;
+    for (auto &entry : shape.tags)
+      if (entry.first.IsSame(e))
+        tag = entry.second;
+    for (int j : adjacent[i]) {
+      auto f = TopoDS::Face(faces(j));
+      if (BRep_Tool::IsClosed(e, f))
+        seam = true;
+      BRepAdaptor_Surface surf(f);
+      if (surf.GetType() == GeomAbs_Cylinder)
+        adj |= 2;
+      if (surf.GetType() != GeomAbs_Plane)
+        continue;
+      adj |= 1;
+      gp_Vec dir(surf.Plane().Axis().Direction());
+      if (f.Orientation() == TopAbs_REVERSED)
+        dir.Reverse();
+      // Two planar neighbours can have different normals. Retain both for
+      // selectors.
+      for (int k = 0; k < 3; ++k)
+        if (std::abs(dir.Coord(k + 1)) >
+            1. - 0.5 * policy.direction * policy.direction)
+          adj |= 4 << k;
+      if (std::abs(dir.Z()) > 1. - 0.5 * policy.direction * policy.direction) {
+        bool outer = indexOf(BRepTools::OuterWire(f), TopAbs_EDGE).Contains(e);
+        double z = surf.Plane().Location().Z();
+        if (std::abs(z - box.CornerMax().Z()) < policy.length)
+          rim = outer ? 1 : 2;
+        if (std::abs(z - box.CornerMin().Z()) < policy.length)
+          rim = outer ? -1 : -2;
+        normal = dir;
+      } else if (normal.SquareMagnitude() == 0)
+        normal = dir;
+    }
+    if (seam)
+      continue;
+    d.insert(d.end(),
+             {double(i), kind, props.Mass(), r, axis.X(), axis.Y(), axis.Z(),
+              center.X(), center.Y(), center.Z(), double(rim), double(adj),
+              normal.X(), normal.Y(), normal.Z(), double(tag)});
+  }
+  return d;
+}
+Data faceInfo(const TopoDS_Shape &s, const Policy &p) {
+  const auto faces = indexOf(s, TopAbs_FACE);
+  Data out;
+  for (int i = 1; i <= faces.Extent(); ++i) {
+    const auto face = TopoDS::Face(faces(i));
+    BRepAdaptor_Surface surf(face);
+    GProp_GProps mass;
+    BRepGProp::SurfaceProperties(face, mass, p.integration, false);
+    const auto c = mass.CentreOfMass();
+    gp_Vec dir(0, 0, 0);
+    double kind = 0, r = 0;
+    switch (surf.GetType()) {
+    case GeomAbs_Plane:
+      kind = 1;
+      dir = surf.Plane().Axis().Direction();
+      // A reflected plane may have a left-handed parametric basis.
+      if ((!surf.Plane().Direct()) != (face.Orientation() == TopAbs_REVERSED))
+        dir.Reverse();
+      break;
+    case GeomAbs_Cylinder:
+      kind = 2;
+      dir = surf.Cylinder().Axis().Direction();
+      r = surf.Cylinder().Radius();
+      break;
+    case GeomAbs_Cone:
+      kind = 3;
+      dir = surf.Cone().Axis().Direction();
+      break;
+    case GeomAbs_Sphere:
+      kind = 4;
+      r = surf.Sphere().Radius();
+      break;
+    case GeomAbs_Torus:
+      kind = 5;
+      dir = surf.Torus().Axis().Direction();
+      r = surf.Torus().MajorRadius();
+      break;
+    default:
+      break;
+    }
+    out.insert(out.end(), {double(i), kind, mass.Mass(), c.X(), c.Y(), c.Z(),
+                           dir.X(), dir.Y(), dir.Z(), r,
+                           double(indexOf(face, TopAbs_WIRE).Extent())});
+  }
+  return out;
+}

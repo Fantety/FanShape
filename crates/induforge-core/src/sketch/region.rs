@@ -163,7 +163,7 @@ impl Sketch {
         } else {
             kernel
                 .nesting(&shapes.iter().collect::<Vec<_>>())
-                .map_err(|msg| Error::new("E_SKETCH_REGION", msg))?
+                .map_err(|msg| Error::new("E_SKETCH_REGION", msg.message))?
         };
         Ok(Contours {
             names,

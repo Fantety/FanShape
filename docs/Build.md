@@ -15,9 +15,13 @@ cargo build --locked --offline
 
 ## 分层及执行
 
-`induforge-lang` 将声明解析成带位置的表达式，按命名引用递归求值并缓存，当前求值栈用于发现循环。操作注册表管理位置参数、必要参数、类型与按需文档。`induforge-core` 用已求值的表达式比较各个命名零件，重建变化项。每个零件最多保留前 64 个已求值几何节点，缓存键包括输入、工具依赖、参数、行号和进入节点时的标签绑定。候选缓存随成功修订一起替换。缓存命中按冷启动等价成本计费，避免 Worker 重放绕过预算。`induforge-inspect` 负责设计校验，`induforge-render` 负责 CPU 光栅化及 STL。
+`induforge-lang` 将声明解析成带位置的表达式，按命名引用递归求值并缓存，当前求值栈用于发现循环。[操作注册表](../crates/induforge-lang/src/registry.rs) 每个操作声明一次参数顺序、类型、是否必填、互斥组及结果类型，求值器与 `spec` 共用。`Feature` 表示需要管道输入并产生实体；`OneOf` 表示组内恰好指定一项。`induforge-core` 用已求值的表达式比较各个命名零件，重建变化项。每个零件最多保留前 64 个已求值几何节点，缓存键包括输入、工具依赖、参数、行号和进入节点时的标签绑定。候选缓存随成功修订一起替换。缓存命中按冷启动等价成本计费，避免 Worker 重放绕过预算。`induforge-inspect` 负责设计校验，`induforge-render` 负责 CPU 光栅化及 STL。
 
 `induforge-kernel` 以一个 `Kernel` trait、关联句柄类型及 `Op` 枚举定义几何边界。`induforge-occt` 通过绝对路径加载 `forge_occt.dll`，拥有本会话的句柄，跨会话传递会失败。`native/occt-bridge` 内部持有 OCCT 对象，负责 C++ 异常转换、原生内存回收与 B-Rep 运算。`forge_v2` 传递带版本和大小的请求、统一的 `TolerancePolicy`、结果类别、状态和警告。操作编号定义在 `native/occt-bridge/include/operations.inc`，仅在末尾追加。保留 `forge_v1` 供旧调用方使用，新程序须配套新版 DLL。
+
+[原生桥](../native/occt-bridge/src/bridge.cpp) 保留两个 ABI 入口，V1 在边界转换操作名，V2 直接分发编号。`operations.cpp`、`inspection.cpp`、`overlay.cpp` 和 `sections.cpp` 分别编译。Rust 的操作枚举由同一份 `operations.inc` 生成。[适配器](../crates/induforge-occt/src/bridge.rs) 把状态码转换为 `KernelErrorKind`，核心的 [diagnostic.rs](../crates/induforge-core/src/diagnostic.rs) 将其映射为业务错误码，诊断文案不参与分类。
+
+[会话](../crates/induforge-core/src/session.rs) 将构建、检查、历史和导出分开处理。`Query` 在工具入口解析，设计与外部文件共用几何查询逻辑。`Request` 与 `Response` 是进程内部协议，不是公开工具 JSON。监督进程先核对响应类别，构建成功时还核对 `BuildReport` 中的零件、校验和重建列表，再更新重放源。会话将当前源和类型化摘要一起替换；历史和检查点只保存源快照，不保存内核句柄。只读工具输出不用于恢复模型状态。
 
 精确测量关闭三角网格路径。渲染网格的线性偏差设为 0.05 mm。选择器数值相等使用 10⁻⁶ 的绝对容差。回归比较基础尺寸的绝对误差 0.001 mm 和面积、体积的相对误差 10⁻⁶。
 

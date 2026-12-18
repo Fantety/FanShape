@@ -17,7 +17,7 @@ impl<K: Kernel> Builder<'_, K> {
         b: Boolean,
         tag: u32,
     ) -> Result<K::Shape> {
-        let fail = |s: String| classified("E_BOOLEAN_FAILED", s);
+        let fail = |s| classified("E_BOOLEAN_FAILED", s);
         self.charge(2)?;
         let result = self
             .kernel

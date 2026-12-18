@@ -176,7 +176,8 @@ pub enum Format {
     Step,
     Brep,
 }
-pub type Result<T> = std::result::Result<T, String>;
+mod error;
+pub use error::{KernelError, KernelErrorKind, Result};
 /// Opaque shapes are immutable and owned by a single session. Angles in degrees.
 pub trait Kernel {
     type Shape: Clone;

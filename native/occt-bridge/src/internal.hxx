@@ -1,0 +1,87 @@
+#pragma once
+#include "bridge.h"
+#include <BRep_Tool.hxx>
+#include <NCollection_IndexedMap.hxx>
+#include <TopExp.hxx>
+#include <TopExp_Explorer.hxx>
+#include <TopTools_ShapeMapHasher.hxx>
+#include <TopoDS.hxx>
+#include <TopoDS_Face.hxx>
+#include <algorithm>
+#include <cmath>
+#include <gp_Pln.hxx>
+#include <set>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+using Tags = std::vector<std::pair<TopoDS_Shape, unsigned>>;
+struct Shape {
+  TopoDS_Shape body;
+  Tags tags;
+  std::set<unsigned> deleted;
+  std::string warning;
+};
+using Data = std::vector<double>;
+
+// The numeric values are part of forge_v2. Diagnostics never control dispatch.
+enum class Status : unsigned {
+  Ok = 0,
+  Kernel = 1,
+  Measurement = 2,
+  Topology = 3,
+  Boolean = 4,
+  Feature = 5
+};
+class BridgeError final : public std::runtime_error {
+  static const char *prefix(Status code) {
+    switch (code) {
+    case Status::Measurement:
+      return "measurement: ";
+    case Status::Topology:
+      return "topology: ";
+    case Status::Boolean:
+      return "boolean: ";
+    case Status::Feature:
+      return "feature: ";
+    default:
+      return "";
+    }
+  }
+
+public:
+  const Status status;
+  BridgeError(Status code, const std::string &message)
+      : std::runtime_error(prefix(code) + message), status(code) {}
+};
+inline void check(bool ok, Status code, const char *message) {
+  if (!ok)
+    throw BridgeError(code, message);
+}
+inline void check(bool ok, const char *message) {
+  check(ok, Status::Kernel, message);
+}
+
+inline NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher>
+indexOf(const TopoDS_Shape &s, TopAbs_ShapeEnum kind) {
+  NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> map;
+  TopExp::MapShapes(s, kind, map);
+  return map;
+}
+
+class BRepAlgoAPI_Algo;
+void requireBoolean(const BRepAlgoAPI_Algo &, Shape *result = nullptr);
+void validateTopology(const TopoDS_Shape &, int unique);
+Data summary(const TopoDS_Shape &, bool deep, const Policy &, bool detailed);
+Data edges(const Shape &, const Policy &);
+Data faceInfo(const TopoDS_Shape &, const Policy &);
+TopoDS_Face sectionFace(const TopoDS_Shape &);
+Data nesting(const std::vector<TopoDS_Face> &, const Policy &);
+TopoDS_Face perforate(const std::vector<TopoDS_Face> &, const Policy &);
+TopoDS_Shape loftSolid(const std::vector<TopoDS_Face> &, bool ruled,
+                       const Policy &);
+TopoDS_Shape sweepSolid(const TopoDS_Face &, const Data &, const Policy &);
+Data overlayQuery(Operation op, const TopoDS_Shape &, const TopoDS_Shape &,
+                  const Data &, const Policy &, bool detailed);
+void dispatch(Reply *, Operation, const Shape *const *, size_t, const double *,
+              size_t, const char *, unsigned, const Policy &, bool);

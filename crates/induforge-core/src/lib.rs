@@ -1,10 +1,13 @@
+mod diagnostic;
 mod external;
 mod query;
+pub use query::{Axis, FaceQuery, Query};
+use session::BuildReport;
 mod sketch;
 mod validation;
 use validation::ValidatedSolid;
 mod build;
-use induforge_kernel::{Format, Kernel, MESH_TOL, Op, ShapeSummary};
+use induforge_kernel::{Format, Kernel, KernelError, MESH_TOL, Op};
 use induforge_lang::{Error, Result, Value, compile, invalid};
 use serde_json::{Value as Json, json};
 use std::{collections::BTreeMap, path::Path};
@@ -31,7 +34,7 @@ impl<K: Kernel> Engine<K> {
     }
     /// Verify the runtime and exchange libraries without touching the active design.
     fn probe(&self) -> Result<Json> {
-        let fail = |reason: String| Error::new("E_KERNEL", reason);
+        let fail = |reason: KernelError| Error::new("E_KERNEL", reason.message);
         let k = &self.kernel;
         let blank = k.make(&Op::Box([5.; 3]), &[], 0).map_err(fail)?;
         let tool = k.make(&Op::Cylinder(1., 6.), &[], 0).map_err(fail)?;
@@ -54,7 +57,7 @@ impl<K: Kernel> Engine<K> {
             Ok(summary.volume)
         };
         let volume = verify(&solid)?;
-        let temp = tempfile::tempdir().map_err(|e| fail(e.to_string()))?;
+        let temp = tempfile::tempdir().map_err(|e| fail(e.to_string().into()))?;
         for (extension, format) in [("step", Format::Step), ("brep", Format::Brep)] {
             let file = temp.path().join(format!("probe.{extension}"));
             k.write(&solid, &file, format).map_err(fail)?;
@@ -64,6 +67,9 @@ impl<K: Kernel> Engine<K> {
     }
     /// Parse, rebuild and validate a complete ForgeScript transactionally.
     pub fn rebuild(&mut self, source: String) -> Result<Json> {
+        Ok(json!(self.build(source)?))
+    }
+    fn build(&mut self, source: String) -> Result<BuildReport> {
         let d = compile(source)?;
         let mut next = BTreeMap::new();
         let mut rebuilt = vec![];
@@ -101,20 +107,22 @@ impl<K: Kernel> Engine<K> {
             next.insert(name, part);
         }
         self.parts = next;
-        let validation = self
-            .parts
-            .iter()
-            .map(|(name, p)| (name, p.solid.report()))
-            .collect::<BTreeMap<_, _>>();
-        Ok(
-            json!({"valid":true,"params":d.params,"parts":self.summaries(),"rebuilt":rebuilt,"validation":validation,"reused_features":reused}),
-        )
-    }
-    fn summaries(&self) -> BTreeMap<&str, &ShapeSummary> {
-        self.parts
-            .iter()
-            .map(|(n, p)| (n.as_str(), p.solid.summary()))
-            .collect()
+        Ok(BuildReport {
+            valid: true,
+            params: d.params,
+            rebuilt,
+            reused_features: reused,
+            parts: self
+                .parts
+                .iter()
+                .map(|(name, p)| (name.clone(), p.solid.summary().clone()))
+                .collect(),
+            validation: self
+                .parts
+                .iter()
+                .map(|(name, p)| (name.clone(), p.solid.report().clone()))
+                .collect(),
+        })
     }
     fn part(&self, name: &str) -> Result<&Part<K::Shape>> {
         self.parts
@@ -133,11 +141,17 @@ impl<K: Kernel> Engine<K> {
         match &all[..] {
             [] => Err(invalid("no active parts")),
             [s] => Ok((*s).clone()),
-            _ => self.kernel.make(&Op::Compound, &all, 0).map_err(invalid),
+            _ => self
+                .kernel
+                .make(&Op::Compound, &all, 0)
+                .map_err(diagnostic::query_error),
         }
     }
 
     pub fn inspect(&self, part: Option<&str>, lint: bool, query: Option<&Json>) -> Result<Json> {
+        self.inspect_query(part, lint, query.cloned().map(Query::parse).transpose()?)
+    }
+    fn inspect_query(&self, part: Option<&str>, lint: bool, query: Option<Query>) -> Result<Json> {
         let k = &self.kernel;
         let Some(q) = query else {
             let mut data = BTreeMap::new();
@@ -173,31 +187,34 @@ impl<K: Kernel> Engine<K> {
         if lint {
             return Err(invalid("use lint and query in separate requests"));
         }
-        let kind = q["kind"].as_str().or_else(|| q.as_str());
-        if matches!(kind, Some("distance" | "interference")) {
-            if let Some(n) = part {
-                self.part(n)?;
+        match q {
+            Query::Distance { a, b } => {
+                if let Some(name) = part {
+                    self.part(name)?;
+                }
+                let distance = k
+                    .distance(self.part(&a)?.solid.shape(), self.part(&b)?.solid.shape())
+                    .map_err(diagnostic::query_error)?;
+                Ok(json!({"distance":distance}))
             }
-            let a = self.part(q["a"].as_str().unwrap_or_default())?;
-            let b = self.part(q["b"].as_str().unwrap_or_default())?;
-            if kind == Some("interference") {
-                if part.is_some() || q["a"] == q["b"] {
+            Query::Interference { a, b } => {
+                if part.is_some() || a == b {
                     return Err(invalid(
                         "interference requires two distinct part names a,b and no part filter",
                     ));
                 }
-                return query::interference(k, &a.solid, &b.solid, q);
+                query::interference(k, &self.part(&a)?.solid, &self.part(&b)?.solid, (&a, &b))
             }
-            return Ok(
-                json!({"distance": k.distance(a.solid.shape(), b.solid.shape()).map_err(invalid)?}),
-            );
+            Query::Sketch { .. } => Err(invalid("use a session for sketch inspection")),
+            shape_query => {
+                let report = query::shape(k, &self.selected(part)?, shape_query)?;
+                let mut out = json!(report);
+                if matches!(report, query::ShapeReport::Edges { .. }) {
+                    out["tags"] = json!(part.and_then(|n| self.parts.get(n)).map(|p| &p.tags));
+                }
+                Ok(out)
+            }
         }
-        let shape = self.selected(part)?;
-        let mut out = query::shape(k, &shape, q)?;
-        if out.get("history").is_some() {
-            out["tags"] = json!(part.and_then(|n| self.parts.get(n)).map(|p| &p.tags));
-        }
-        Ok(out)
     }
 
     pub fn export(&self, path: &Path, part: Option<&str>, view: &str, size: usize) -> Result<Json> {
@@ -211,16 +228,16 @@ impl<K: Kernel> Engine<K> {
             "step" | "stp" => self
                 .kernel
                 .write(&shape, path, Format::Step)
-                .map_err(|e| Error::new("E_EXPORT", e))?,
+                .map_err(|e| Error::new("E_EXPORT", e.message))?,
             "brep" => self
                 .kernel
                 .write(&shape, path, Format::Brep)
-                .map_err(|e| Error::new("E_EXPORT", e))?,
+                .map_err(|e| Error::new("E_EXPORT", e.message))?,
             "stl" => {
                 let mesh = self
                     .kernel
                     .mesh(&shape, MESH_TOL)
-                    .map_err(|e| Error::new("E_EXPORT", e))?;
+                    .map_err(|e| Error::new("E_EXPORT", e.message))?;
                 induforge_render::stl(path, &mesh)
                     .map_err(|e| Error::new("E_EXPORT", e.to_string()))?;
             }
@@ -228,7 +245,7 @@ impl<K: Kernel> Engine<K> {
                 let mesh = self
                     .kernel
                     .mesh(&shape, MESH_TOL)
-                    .map_err(|e| Error::new("E_EXPORT", e))?;
+                    .map_err(|e| Error::new("E_EXPORT", e.message))?;
                 induforge_render::png(path, &mesh, view, size)
                     .map_err(|e| Error::new("E_EXPORT", e.to_string()))?;
             }

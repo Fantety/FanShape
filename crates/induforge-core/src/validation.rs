@@ -1,6 +1,6 @@
-use crate::build::classified;
+use crate::diagnostic::classified;
 use induforge_kernel::{Kernel, ShapeSummary, ValidationReport};
-use induforge_lang::{Error, Result};
+use induforge_lang::Result;
 
 /// Only the commit gate can construct one. No unchecked kernel shape can be
 /// inserted into the part table, including on worker replay or undo.
@@ -17,7 +17,7 @@ impl<S> ValidatedSolid<S> {
             .map_err(|s| classified("E_INVALID_SOLID", s))?;
         induforge_inspect::validate(&summary).map_err(|s| classified("E_INVALID_SOLID", s))?;
         induforge_inspect::check_measurement(&summary, &measurement)
-            .map_err(|s| Error::new("E_MEASUREMENT", s))?;
+            .map_err(|s| classified("E_MEASUREMENT", s))?;
         let report = ValidationReport {
             measurement,
             self_intersection_checked: true,

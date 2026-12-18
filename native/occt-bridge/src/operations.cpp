@@ -1,0 +1,349 @@
+#include "internal.hxx"
+#include <BRepAdaptor_Surface.hxx>
+#include <BRepAlgoAPI_Common.hxx>
+#include <BRepAlgoAPI_Cut.hxx>
+#include <BRepAlgoAPI_Fuse.hxx>
+#include <BRepAlgoAPI_Section.hxx>
+#include <BRepBuilderAPI_Copy.hxx>
+#include <BRepBuilderAPI_MakeEdge.hxx>
+#include <BRepBuilderAPI_MakeFace.hxx>
+#include <BRepBuilderAPI_MakeWire.hxx>
+#include <BRepBuilderAPI_Transform.hxx>
+#include <BRepCheck_Analyzer.hxx>
+#include <BRepExtrema_DistShapeShape.hxx>
+#include <BRepFilletAPI_MakeChamfer.hxx>
+#include <BRepFilletAPI_MakeFillet.hxx>
+#include <BRepGProp.hxx>
+#include <BRepMesh_IncrementalMesh.hxx>
+#include <BRepPrimAPI_MakeBox.hxx>
+#include <BRepPrimAPI_MakeCone.hxx>
+#include <BRepPrimAPI_MakeCylinder.hxx>
+#include <BRepPrimAPI_MakePrism.hxx>
+#include <BRepPrimAPI_MakeRevol.hxx>
+#include <BRepPrimAPI_MakeSphere.hxx>
+#include <BRepPrimAPI_MakeTorus.hxx>
+#include <BRepTools.hxx>
+#include <BRep_Builder.hxx>
+#include <GC_MakeArcOfCircle.hxx>
+#include <GProp_GProps.hxx>
+#include <NCollection_List.hxx>
+#include <STEPControl_Reader.hxx>
+#include <STEPControl_Writer.hxx>
+#include <TopoDS_Compound.hxx>
+#include <TopoDS_Solid.hxx>
+#include <TopoDS_Wire.hxx>
+#include <gp_Circ.hxx>
+
+#include <memory>
+#include <sstream>
+// Only carry surviving descendants. Never persist a positional edge index.
+static Shape history(BRepBuilderAPI_MakeShape &op, const Shape &src,
+                     unsigned tag, const Shape *tool = nullptr) {
+  Shape out{op.Shape()};
+  auto fresh = indexOf(out.body, TopAbs_EDGE);
+  auto prior = indexOf(src.body, TopAbs_EDGE);
+  std::set<std::pair<int, unsigned>> links;
+  auto propagate = [&](const Shape &input) {
+    out.deleted.insert(input.deleted.begin(), input.deleted.end());
+    for (const auto &[edge, id] : input.tags) {
+      out.deleted.insert(id);
+      auto link = [&](const TopoDS_Shape &e) {
+        if (int i = fresh.FindIndex(e))
+          links.insert({i, id});
+      };
+      link(edge);
+      for (const auto &e : op.Modified(edge))
+        link(e);
+      for (const auto &generated : op.Generated(edge)) {
+        link(generated);
+        // Fillets/chamfers report generated faces for the consumed edge.
+        // Trace only their new boundaries, never an unchanged neighbour.
+        if (generated.ShapeType() == TopAbs_FACE)
+          for (TopExp_Explorer it(generated, TopAbs_EDGE); it.More(); it.Next())
+            if (!prior.Contains(it.Current()))
+              link(it.Current());
+      }
+    }
+  };
+  propagate(src);
+  if (tool)
+    propagate(*tool);
+  if (tag)
+    for (int i = 1; i <= fresh.Extent(); ++i)
+      if (!prior.Contains(fresh(i)))
+        links.insert({i, tag});
+  for (auto [i, id] : links) {
+    out.deleted.erase(id);
+    out.tags.emplace_back(fresh(i), id);
+  }
+  return out;
+}
+static Data mesh(const TopoDS_Shape &src, double tol) {
+  auto copy = BRepBuilderAPI_Copy(src, true, false).Shape();
+  BRepMesh_IncrementalMesh build(copy, tol, false, 0.25, false);
+  check(build.IsDone(), "mesh failed");
+  Data out;
+  for (TopExp_Explorer it(copy, TopAbs_FACE); it.More(); it.Next()) {
+    auto f = TopoDS::Face(it.Current());
+    TopLoc_Location loc;
+    auto tri = BRep_Tool::Triangulation(f, loc);
+    check(!tri.IsNull(), "unmeshed face");
+    for (int i = 1; i <= tri->NbTriangles(); ++i) {
+      int a, b, c;
+      tri->Triangle(i).Get(a, b, c);
+      if (f.Orientation() == TopAbs_REVERSED)
+        std::swap(b, c);
+      for (int j : {a, b, c}) {
+        auto p = tri->Node(j).Transformed(loc.Transformation());
+        out.insert(out.end(), {p.X(), p.Y(), p.Z()});
+      }
+    }
+  }
+  return out;
+}
+void requireBoolean(const BRepAlgoAPI_Algo &op, Shape *result) {
+  if (op.IsDone() && !op.HasErrors() && !op.HasWarnings())
+    return;
+  std::ostringstream messages;
+  op.DumpErrors(messages);
+  op.DumpWarnings(messages);
+  if (result && op.IsDone() && !op.HasErrors()) {
+    result->warning = messages.str();
+    return;
+  }
+  throw BridgeError(Status::Boolean, messages.str());
+}
+
+void dispatch(Reply *res, Operation op, const Shape *const *input, size_t n,
+              const double *values, size_t count, const char *path,
+              unsigned tag, const Policy &policy, bool detailed) {
+  if (op == Operation::drop_shape) {
+    delete input[0];
+    return;
+  }
+  if (op == Operation::drop_data) {
+    delete[] values;
+    return;
+  }
+  Data args, data;
+  if (count)
+    args.assign(values, values + count);
+  Shape result;
+  auto v = [&](size_t i) { return args.at(i); };
+  auto shape = [&](size_t i) -> const Shape & {
+    check(i < n && input && input[i], "missing operand");
+    return *input[i];
+  };
+  auto point = [&](size_t i) { return gp_Pnt(v(i), v(i + 1), v(i + 2)); };
+  auto axis = [&](size_t i) { return gp_Dir(v(i), v(i + 1), v(i + 2)); };
+  if (detailed && (op == Operation::extrude || op == Operation::revolve)) {
+    auto &profile = shape(0).body;
+    check(profile.ShapeType() == TopAbs_FACE &&
+              BRepAdaptor_Surface(TopoDS::Face(profile)).GetType() ==
+                  GeomAbs_Plane,
+          Status::Feature, "expected planar region");
+  }
+  if (detailed && (op == Operation::add || op == Operation::cut ||
+                   op == Operation::intersect)) {
+    for (size_t i = 0; i < 2; ++i) {
+      auto &body = shape(i).body;
+      auto solids = indexOf(body, TopAbs_SOLID);
+      check(!solids.IsEmpty(), Status::Topology,
+            "boolean requires solid operands");
+      if (body.ShapeType() != TopAbs_SOLID)
+        validateTopology(body, solids.Extent());
+    }
+  }
+  auto &s = result.body;
+  if (op == Operation::box)
+    s = BRepPrimAPI_MakeBox(gp_Pnt(-v(0) / 2, -v(1) / 2, -v(2) / 2), v(0), v(1),
+                            v(2))
+            .Shape();
+  else if (op == Operation::cyl)
+    s = BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(0, 0, -v(1) / 2), gp::DZ()),
+                                 v(0), v(1))
+            .Shape();
+  else if (op == Operation::cone)
+    s = BRepPrimAPI_MakeCone(gp_Ax2(gp_Pnt(0, 0, -v(2) / 2), gp::DZ()), v(0),
+                             v(1), v(2))
+            .Shape();
+  else if (op == Operation::sphere)
+    s = BRepPrimAPI_MakeSphere(v(0)).Shape();
+  else if (op == Operation::torus)
+    s = BRepPrimAPI_MakeTorus(v(0), v(1)).Shape();
+  else if (op == Operation::circle) {
+    BRepBuilderAPI_MakeWire wire(
+        BRepBuilderAPI_MakeEdge(gp_Circ(gp::XOY(), v(0))).Edge());
+    s = BRepBuilderAPI_MakeFace(wire.Wire()).Shape();
+  } else if (op == Operation::profile) {
+    BRepBuilderAPI_MakeWire wire;
+    gp_Pnt start = point(0), last = start;
+    for (size_t i = 3; i < count;) {
+      bool arc = v(i++) != 0;
+      gp_Pnt next = point(i);
+      i += 3;
+      if (arc) {
+        auto end = point(i);
+        i += 3;
+        wire.Add(
+            BRepBuilderAPI_MakeEdge(GC_MakeArcOfCircle(last, next, end).Value())
+                .Edge());
+        next = end;
+      } else
+        wire.Add(BRepBuilderAPI_MakeEdge(last, next).Edge());
+      last = next;
+    }
+    if (start.Distance(last) > policy.fuzzy)
+      wire.Add(BRepBuilderAPI_MakeEdge(last, start).Edge());
+    s = BRepBuilderAPI_MakeFace(wire.Wire(), true).Shape();
+    check(BRepCheck_Analyzer(s).IsValid(), "invalid profile");
+  } else if (op == Operation::nesting || op == Operation::perforate ||
+             op == Operation::loft) {
+    std::vector<TopoDS_Face> faces;
+    for (size_t i = 0; i < n; ++i)
+      faces.push_back(sectionFace(shape(i).body));
+    if (op == Operation::nesting)
+      data = nesting(faces, policy);
+    else if (op == Operation::perforate)
+      s = perforate(faces, policy);
+    else
+      s = loftSolid(faces, v(0) != 0, policy);
+  } else if (op == Operation::sweep) {
+    s = sweepSolid(sectionFace(shape(0).body), args, policy);
+  } else if (op == Operation::faces) {
+    data = faceInfo(shape(0).body, policy);
+  } else if (op == Operation::extrude)
+    s = BRepPrimAPI_MakePrism(shape(0).body, gp_Vec(v(0), v(1), v(2))).Shape();
+  else if (op == Operation::revolve)
+    s = BRepPrimAPI_MakeRevol(shape(0).body, gp_Ax1(gp::Origin(), axis(0)),
+                              v(3))
+            .Shape();
+  else if (op == Operation::compound) {
+    TopoDS_Compound c;
+    BRep_Builder b;
+    b.MakeCompound(c);
+    for (size_t i = 0; i < n; ++i) {
+      b.Add(c, shape(i).body);
+      result.tags.insert(result.tags.end(), shape(i).tags.begin(),
+                         shape(i).tags.end());
+      result.deleted.insert(shape(i).deleted.begin(), shape(i).deleted.end());
+    }
+    s = c;
+  } else if (op == Operation::add || op == Operation::cut ||
+             op == Operation::intersect) {
+    std::unique_ptr<BRepAlgoAPI_BooleanOperation> b;
+    if (op == Operation::cut)
+      b = std::make_unique<BRepAlgoAPI_Cut>();
+    else if (op == Operation::add)
+      b = std::make_unique<BRepAlgoAPI_Fuse>();
+    else
+      b = std::make_unique<BRepAlgoAPI_Common>();
+    NCollection_List<TopoDS_Shape> l, r;
+    l.Append(shape(0).body);
+    r.Append(shape(1).body);
+    b->SetArguments(l);
+    b->SetTools(r);
+    b->SetNonDestructive(true);
+    b->SetFuzzyValue(policy.fuzzy);
+    b->Build();
+    if (!b->IsDone() || b->HasErrors())
+      requireBoolean(*b);
+    result = history(*b, shape(0), tag, &shape(1));
+    requireBoolean(*b, &result);
+    if (!result.warning.empty())
+      summary(s, true, policy, false);
+  } else if (op == Operation::fillet || op == Operation::chamfer) {
+    auto &src = shape(0);
+    auto list = indexOf(src.body, TopAbs_EDGE);
+    check(count > 1, "no selected edges");
+    auto edge = [&](int i) {
+      double j = v(i);
+      check(j >= 1 && j <= list.Extent(), "invalid edge");
+      return TopoDS::Edge(list(int(j)));
+    };
+    if (op == Operation::fillet) {
+      BRepFilletAPI_MakeFillet f(src.body);
+      for (size_t i = 1; i < count; ++i)
+        f.Add(v(0), edge(i));
+      f.Build();
+      check(f.IsDone(), "fillet failed");
+      result = history(f, src, tag);
+    } else {
+      BRepFilletAPI_MakeChamfer f(src.body);
+      for (size_t i = 1; i < count; ++i)
+        f.Add(v(0), edge(i));
+      f.Build();
+      check(f.IsDone(), "chamfer failed");
+      result = history(f, src, tag);
+    }
+  } else if (op == Operation::move || op == Operation::rotate ||
+             op == Operation::mirror) {
+    gp_Trsf t;
+    if (op == Operation::move)
+      t.SetTranslation(gp_Vec(v(0), v(1), v(2)));
+    else if (op == Operation::rotate)
+      t.SetRotation(gp_Ax1(gp::Origin(), axis(0)), v(3));
+    else
+      t.SetMirror(gp_Ax2(gp::Origin(), axis(0)));
+    BRepBuilderAPI_Transform tr(shape(0).body, t, true);
+    result = history(tr, shape(0), 0);
+  } else if (op == Operation::summary)
+    data = summary(shape(0).body, v(0) != 0, policy, detailed);
+  else if (op == Operation::edges)
+    data = edges(shape(0), policy);
+  else if (op == Operation::member) {
+    auto list = indexOf(shape(0).body, TopAbs_SOLID);
+    check(v(0) >= 0 && v(0) < list.Extent(), Status::Topology,
+          "invalid solid index");
+    s = list(int(v(0)) + 1);
+    auto edges = indexOf(s, TopAbs_EDGE);
+    for (auto &entry : shape(0).tags)
+      if (edges.Contains(entry.first))
+        result.tags.push_back(entry);
+  } else if (op == Operation::history) {
+    auto list = indexOf(shape(0).body, TopAbs_EDGE);
+    for (auto &[edge, id] : shape(0).tags)
+      data.insert(data.end(), {double(list.FindIndex(edge)), double(id)});
+    for (unsigned id : shape(0).deleted)
+      data.insert(data.end(), {0., double(id)});
+  } else if (op == Operation::mesh)
+    data = mesh(shape(0).body, v(0));
+  else if (op == Operation::footprint || op == Operation::verify_cut ||
+           op == Operation::overlap) {
+    data =
+        overlayQuery(op, shape(0).body, shape(1).body, args, policy, detailed);
+  } else if (op == Operation::distance) {
+    BRepExtrema_DistShapeShape d(shape(0).body, shape(1).body);
+    check(d.IsDone(), "distance failed");
+    data = {d.Value()};
+  } else if (op == Operation::section) {
+    BRepAlgoAPI_Section sec(shape(0).body, gp_Pln(point(0), axis(3)));
+    check(sec.IsDone(), "section failed");
+    GProp_GProps g;
+    BRepGProp::LinearProperties(sec.Shape(), g);
+    data = {double(indexOf(sec.Shape(), TopAbs_EDGE).Extent()), g.Mass()};
+  } else if (op == Operation::step) {
+    STEPControl_Writer w;
+    check(w.Transfer(shape(0).body, STEPControl_AsIs) == IFSelect_RetDone,
+          "STEP transfer failed");
+    check(w.Write(path) == IFSelect_RetDone, "STEP write failed");
+  } else if (op == Operation::read_step) {
+    STEPControl_Reader r;
+    check(r.ReadFile(path) == IFSelect_RetDone && r.TransferRoots() > 0,
+          "STEP read failed");
+    s = r.OneShape();
+  } else if (op == Operation::brep)
+    check(BRepTools::Write(shape(0).body, path), "BREP write failed");
+  else if (op == Operation::read_brep) {
+    BRep_Builder b;
+    check(BRepTools::Read(s, path, b), "BREP read failed");
+  } else
+    throw std::runtime_error("unknown bridge operation");
+  if (!s.IsNull())
+    res->shape = new Shape(std::move(result));
+  if (!data.empty()) {
+    res->data = new double[data.size()];
+    res->count = data.size();
+    std::copy(data.begin(), data.end(), res->data);
+  }
+}

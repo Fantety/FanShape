@@ -1,0 +1,111 @@
+//! Read-only draft inspection and agent-facing diagnostics.
+use super::*;
+
+impl Sketch {
+    fn report(&self) -> Json {
+        let s = &self.solution;
+        let m = &self.model;
+        let mut points = json!({});
+        let mut curves = json!({});
+        for (name, &(i, line)) in &m.points {
+            let xy = [s.x[i], s.x[i + 1]];
+            let world = self
+                .frame
+                .as_ref()
+                .map_or([xy[0], xy[1], 0.], |f| f.world(xy));
+            points[name] =
+                json!({"line":line,"xy":xy,"world":world,"free":[s.mobile[i],s.mobile[i+1]]});
+        }
+        for e in &m.entities {
+            let (kind, radius) = match e.curve {
+                Curve::Circle { r, .. } => ("circle", Some(s.x[r])),
+                Curve::Arc { a, center, .. } => {
+                    let (u, v) = delta(&s.x, center, a);
+                    ("arc", Some(u.hypot(v)))
+                }
+                Curve::Line(..) => ("line", None),
+            };
+            curves[&e.id] =
+                json!({"kind":kind,"line":e.line,"radius":radius,"construction":e.construction});
+        }
+        let mut max_mm = 0_f64;
+        let mut max_rad = 0_f64;
+        let equations = m
+            .eqs
+            .iter()
+            .enumerate()
+            .map(|(i, e)| {
+                let r = s.residuals[i];
+                let unit = if e.angular() {
+                    max_rad = max_rad.max(r.abs());
+                    "rad"
+                } else {
+                    max_mm = max_mm.max(r.abs());
+                    "mm"
+                };
+                json!({
+                    "index":i,"constraint":e.label,"line":e.line,"target":e.target,"residual":r,"unit":unit,
+                    "dependent":s.dependent.contains(&i),"conflict":s.conflicts.contains(&i)
+                })
+            })
+            .collect::<Vec<_>>();
+        let refs = m
+            .references
+            .iter()
+            .map(|&(line, a, b)| {
+                let (dx, dy) = delta(&s.x, a, b);
+                json!({"line":line,"distance":dx.hypot(dy)})
+            })
+            .collect::<Vec<_>>();
+        let redundant = if matches!(
+            s.status,
+            SolveStatus::FullyConstrained | SolveStatus::Underconstrained
+        ) {
+            s.dependent.as_slice()
+        } else {
+            &[]
+        };
+        json!({
+            "chains":self.chains(), "status":s.status, "dof":s.dof, "rank":s.x.len()-s.dof,
+            "components":s.components, "iterations":s.iterations, "points":points, "curves":curves,
+            "movable":self.movable(), "references":refs, "equations":equations,
+            "max_residual_mm":max_mm, "max_residual_rad":max_rad,
+            "conflict":s.conflicts, "dependent":s.dependent, "redundant":redundant
+        })
+    }
+}
+
+pub(crate) fn inspect<K: Kernel>(kernel: &K, source: &str, name: &str) -> Result<Json> {
+    let draft = induforge_lang::sketch_draft(source, name)?;
+    let (c, id) = profile_args(draft.call()?)?;
+    let sketch = Sketch::new(c).map_err(|e| e.at(c.line, name))?;
+    let mut out = sketch.report();
+    let contours = sketch.contours(
+        kernel,
+        |op, inputs| kernel.make(op, inputs, 0).map_err(|e| error(e.message)),
+        |_| Ok(()),
+    );
+    out["name"] = json!(name);
+    out["closed"] = json!(contours.is_ok());
+    if let Some(id) = id {
+        out["selected"] = json!(id);
+    }
+    let region = contours.and_then(|contours| {
+        out["regions"] = contours.report();
+        contours.select(id, |op, inputs| {
+            kernel.make(&op, inputs, 0).map_err(|e| error(e.message))
+        })
+    });
+    let problem = sketch
+        .require_solution()
+        .err()
+        .or_else(|| region.as_ref().err().cloned());
+    if let Err(e) = region {
+        out["profile_error"] = json!(e.at(c.line, name))
+    }
+    out["ready"] = json!(problem.is_none());
+    if let Some(e) = problem {
+        out["diagnostic"] = json!(e.at(c.line, name))
+    }
+    Ok(out)
+}
