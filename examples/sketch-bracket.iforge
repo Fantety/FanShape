@@ -1,0 +1,15 @@
+# Constrained L-section. Point coordinates supply the initial guess only.
+param width = 60
+param height = 50
+param t = 6
+let outline = sketch(
+  [pt(a,0,0), pt(b,55,0), pt(c,55,5), pt(d,5,5), pt(e,5,45), pt(f,0,45)],
+  [segment(ab,a,b), segment(bc,b,c), segment(cd,c,d),
+   segment(de,d,e), segment(ef,e,f), segment(fa,f,a)],
+  [fix(a,0,0), horizontal(a,b), vertical(b,c), horizontal(c,d),
+   vertical(d,e), horizontal(e,f), vertical(f,a),
+   dx(a,b,width), dy(a,f,height), dy(b,c,t), dx(f,e,t), reference(a,d)])
+part bracket = extrude(outline,40,axis=y)
+  | mirror(z) | move(-30,-20,0)
+  | cut(cyl(4,t+2,at=(12,0,t/2)))
+  | hole(d=8,face=left,at=(30,0))

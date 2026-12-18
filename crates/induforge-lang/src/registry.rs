@@ -9,6 +9,26 @@ pub const OPS: &[(&str, &str, &str)] = &[
     ("core", "add", "tool at tag"),
     ("core", "cut", "tool at tag"),
     ("core", "intersect", "tool tag"),
+    (
+        "sketches",
+        "sketch",
+        "points geometry constraints origin u v",
+    ),
+    ("sketches", "pt", "id x y"),
+    ("sketches", "segment", "id a b construction"),
+    ("sketches", "sarc", "id a b center clockwise construction"),
+    ("sketches", "scircle", "id center initial construction"),
+    ("sketches", "fix", "a x y"),
+    ("sketches", "horizontal", "a b"),
+    ("sketches", "vertical", "a b"),
+    ("sketches", "coincident", "a b"),
+    ("sketches", "dx", "a b value"),
+    ("sketches", "dy", "a b value"),
+    ("sketches", "distance", "a b value"),
+    ("sketches", "direction", "a b angle"),
+    ("sketches", "radius", "id value"),
+    ("sketches", "tangent", "a b side internal"),
+    ("sketches", "reference", "a b"),
     ("profiles", "circle", "r d"),
     ("profiles", "rect", "w l"),
     ("profiles", "polygon", "points"),
@@ -42,6 +62,10 @@ pub const OPS: &[(&str, &str, &str)] = &[
 // Number of leading required arguments. Radius/diameter alternatives are checked separately.
 fn required(name: &str) -> usize {
     match name {
+        "sarc" => 4,
+        "pt" | "segment" | "scircle" | "fix" | "dx" | "dy" | "distance" | "direction" => 3,
+        "sketch" | "horizontal" | "vertical" | "coincident" | "radius" | "tangent"
+        | "reference" => 2,
         "box" | "cone" | "pipe" | "move" => 3,
         "torus" | "rect" | "arc" | "extrude" | "slot" | "fillet" | "chamfer" | "linear"
         | "radial" => 2,
@@ -91,10 +115,15 @@ pub fn check(
     for (key, v) in args {
         let valid = match key.trim_end_matches(['<', '>', '=']) {
             "profile" => {
-                matches!(v,Value::Call(c) if matches!(c.name.as_str(),"profile"|"polygon"|"rect"|"circle"))
+                matches!(v,Value::Call(c) if matches!(c.name.as_str(),"profile"|"polygon"|"rect"|"circle"|"sketch"))
             }
             "tool" => v.is_solid(),
-            "points" | "mid" | "end" | "step" => matches!(v, Value::List(_)),
+            "id" | "a" | "b" | "center" => matches!(v, Value::Symbol(_)),
+            "construction" | "clockwise" | "internal" => {
+                matches!(v, Value::Symbol(s) if matches!(s.as_str(),"true"|"false"))
+            }
+            "geometry" | "constraints" | "origin" | "u" | "v" | "points" | "mid" | "end"
+            | "step" => matches!(v, Value::List(_)),
             "edges" => {
                 matches!(v, Value::Symbol(_)) || matches!(v,Value::Call(c) if c.name=="edges")
             }
@@ -118,7 +147,10 @@ pub fn check(
 pub fn spec(topic: &str) -> Option<String> {
     let intro = match topic {
         "core" => {
-            "mm, degrees, Z up. ? = optional field. Centered primitives; at=(x,y,z) or z0=bottom. cyl(r,h) or cyl(d=...,h=...). param t=6; part p=box(80,60,t) | fillet(vertical,3) | hole(d=8). Topics: profiles, features, patterns, selectors, parameters, validation, export."
+            "mm, degrees, Z up. ? = optional field. Centered primitives; at=(x,y,z) or z0=bottom. cyl(r,h) or cyl(d=...,h=...). param t=6; part p=box(80,60,t) | fillet(vertical,3) | hole(d=8). Topics: profiles, sketches, features, patterns, selectors, parameters, validation, export."
+        }
+        "sketches" => {
+            "Local XY. let s=sketch([pt(o,0,0)],[scircle(c,o,4)],[fix(o,0,0),radius(c,5)]); part p=extrude(s,10). Initial values are seeds. IDs are local. Use one closed loop, no auto-close. dx/dy are signed b-a. direction is degrees. tangent side=left|right for directed line, internal=true for circles. Flags true/false. Optional origin,u,v define an extrusion frame. Inspect query {kind:sketch,name:s} for diagnostics."
         }
         "profiles" => {
             "XY closed loops. circle requires r or d. profile([(0,0),line((5,0)),arc((6,2),(5,4)),(0,4)]). extrude(profile,h,axis=z) from 0. pocket and revolve require local z=0. revolve uses (radius,height), angle=360, axis=z."

@@ -207,18 +207,7 @@ fn worker_loss_does_not_replay_candidate() {
         b.call("eval", json!({"code":SOURCE,"set":{"t":8}}))["revision"],
         1
     );
-    // Target only this test's child worker, not other InduForge processes.
-    let kill = format!(
-        r#"$w=@(Get-CimInstance Win32_Process -Filter "ParentProcessId = {} AND Name = 'induforge.exe'"); if($w.Count -ne 1 -or $w[0].CommandLine -notmatch '__worker'){{exit 1}}; Stop-Process -Id $w[0].ProcessId -Force -ErrorAction Stop"#,
-        a.child.id()
-    );
-    assert!(
-        Command::new("pwsh")
-            .args(["-NoProfile", "-Command", &kill])
-            .status()
-            .unwrap()
-            .success()
-    );
+    stop_test_worker(&a);
     let fail = a.call("eval", json!({"set":{"t":12}}));
     assert_eq!(fail["error"]["code"], "E_KERNEL");
     assert_eq!(fail["state_changed"], false);
@@ -378,4 +367,98 @@ fn geometry_reports_and_failed_candidates_are_revision_local() {
     let edges = m.call("inspect", json!({"part":"p","query":{"kind":"edges"}}));
     assert_eq!(edges["tags"]["drill"], 1);
     assert!(edges["history"]["origins"].is_object());
+}
+
+fn stop_test_worker(server: &Mcp) {
+    // Target only this test's child worker, not other InduForge processes.
+    let kill = format!(
+        r#"$w=@(Get-CimInstance Win32_Process -Filter "ParentProcessId = {} AND Name = 'induforge.exe'"); if($w.Count -ne 1 -or $w[0].CommandLine -notmatch '__worker'){{exit 1}}; Stop-Process -Id $w[0].ProcessId -Force -ErrorAction Stop"#,
+        server.child.id()
+    );
+    let run = |shell: &str| {
+        Command::new(shell)
+            .args(["-NoProfile", "-Command", &kill])
+            .status()
+    };
+    let status = match run("pwsh") {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => run("powershell.exe"),
+        result => result,
+    };
+    assert!(status.unwrap().success());
+}
+#[test]
+fn sketch_inspection_and_recovery_are_revision_local() {
+    let dir = tempfile::tempdir().unwrap();
+    let sketch = include_str!("../../../examples/sketch-bracket.iforge");
+    let mut m = Mcp::new(dir.path());
+    let draft = sketch
+        .split("part bracket")
+        .next()
+        .unwrap()
+        .replace("dy(a,f,height),", "");
+    let path = dir.path().join("draft.iforge");
+    fs::write(&path, &draft).unwrap();
+    let cli = Command::new(EXE)
+        .arg("inspect")
+        .arg(&path)
+        .args(["--query", r#"{"kind":"sketch","name":"outline"}"#, "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        cli.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cli.stdout)
+    );
+    let d: Json = serde_json::from_slice(&cli.stdout).unwrap();
+    assert_eq!(d["dof"], 1);
+    assert_eq!(d["revision"], 0);
+    assert_eq!(
+        m.call(
+            "inspect",
+            json!({"query":{"kind":"sketch","name":"outline","code":draft}})
+        ),
+        d
+    );
+    assert_eq!(
+        m.call(
+            "inspect",
+            json!({"query":{"kind":"sketch","name":"outline","file":path}})
+        ),
+        d
+    );
+    assert!(m.call("inspect", json!({}))["error"].is_object());
+    let initial = m.call("eval", json!({"code":sketch}));
+    assert_eq!(initial["revision"], 1, "{initial}");
+    let query = json!({"query":{"kind":"sketch","name":"outline"}});
+    let solved = m.call("inspect", query.clone());
+    assert_eq!(solved["dof"], 0);
+    m.call("tx", json!({"action":"checkpoint","tag":"start"}));
+    let changed = m.call("eval", json!({"set":{"height":55}}));
+    assert_eq!(changed["revision"], 2, "{changed}");
+    let bad = m.call(
+        "eval",
+        json!({"code":sketch.replace("reference(a,d)","dy(a,f,100)")}),
+    );
+    assert_eq!(bad["error"]["code"], "E_SKETCH_CONFLICT");
+    assert_eq!(bad["state_changed"], false);
+    assert_eq!(
+        m.call(
+            "inspect",
+            json!({"query":{"kind":"sketch","name":"outline","code":draft}})
+        )["revision"],
+        2
+    );
+    stop_test_worker(&m);
+    assert_eq!(
+        m.call("inspect", query.clone())["error"]["code"],
+        "E_KERNEL"
+    );
+    let replay = m.call("inspect", query.clone());
+    assert_eq!(replay["revision"], 2);
+    assert!((replay["points"]["f"]["xy"][1].as_f64().unwrap() - 55.).abs() < 1e-6);
+    m.call("tx", json!({"action":"undo"}));
+    assert_eq!(m.call("inspect", query.clone())["points"], solved["points"]);
+    m.call("eval", json!({"set":{"height":62}}));
+    m.call("tx", json!({"action":"rollback","tag":"start"}));
+    assert_eq!(m.call("inspect", json!({}))["parts"], initial["parts"]);
 }

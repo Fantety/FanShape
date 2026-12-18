@@ -42,18 +42,31 @@ impl<K: Kernel> Builder<'_, K> {
                 )?
             }
             "extrude" => {
-                let f = self.profile(c.arg("profile")?, false)?;
+                let mut f = self.profile(c.arg("profile")?, false)?;
                 let h = c.positive("h")?;
-                let out = self.extrude_region(f, h)?;
-                self.orient(
-                    &out,
-                    match c.symbol("axis", "z")? {
-                        "x" => "right",
-                        "y" => "back",
-                        "z" => "top",
-                        _ => return Err(invalid("invalid axis")),
-                    },
-                )?
+                let frame = f.1.take();
+                let mut out = self.extrude_region(f, h)?;
+                if let Some(frame) = frame {
+                    if c.args.contains_key("axis") {
+                        return Err(invalid("explicit sketch frame conflicts with axis"));
+                    }
+                    for (axis, angle) in ["x", "y", "z"].into_iter().zip(frame.rotations()) {
+                        if angle != 0. {
+                            out = self.rotate(&out, axis, angle)?;
+                        }
+                    }
+                    self.translate(&out, frame.origin)?
+                } else {
+                    self.orient(
+                        &out,
+                        match c.symbol("axis", "z")? {
+                            "x" => "right",
+                            "y" => "back",
+                            "z" => "top",
+                            _ => return Err(invalid("invalid axis")),
+                        },
+                    )?
+                }
             }
             "revolve" => {
                 let p = self.profile(c.arg("profile")?, true)?;

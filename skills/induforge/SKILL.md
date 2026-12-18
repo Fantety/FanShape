@@ -1,6 +1,6 @@
 ---
 name: induforge
-description: Use InduForge ForgeScript and its MCP/CLI interface to create, validate, inspect, modify, and export precise parametric mechanical solids. Use when an Agent needs deterministic B-Rep CAD without a GUI; do not use for assemblies, sketch constraints, FCStd editing, or arbitrary Python.
+description: Use InduForge ForgeScript and its MCP/CLI interface to create, validate, inspect, modify, and export precise parametric mechanical solids. Use when an Agent needs deterministic B-Rep CAD without a GUI; do not use for assemblies, multi-loop sketches, FCStd editing, or arbitrary Python.
 ---
 
 # InduForge Agent Skill
@@ -31,6 +31,10 @@ A failed candidate leaves the last committed design intact. An `E_EXPORT` can fo
 - Keep patterns bounded; the engine limits source size, geometry operation depth, pattern count, outputs, and PNG size.
 - Preserve parameter names and source comments so later `set` operations remain stable. Specify explicit output paths. `set` replaces the entire selected parameter expression with a numeric literal. Put dependent formulas in `let`.
 
+## Constraint sketches
+
+Name each sketch with `let`. Check a draft with `inspect` and `query={"kind":"sketch","name":"s","code":"let s=sketch([pt(o,0,0)],[scircle(c,o,4)],[fix(o,0,0),radius(c,5)])"}`. Omit code to inspect a committed sketch. This query never commits. Inspect `ready`, `dof`, `movable`, `equations` and `profile_error` before building. The initial coordinates and radii only seed the solver. Require one fully constrained closed contour for extrude, revolve or pocket. Explicit sketch frames work with extrude only. See the sketch-bracket and sketch-slot examples.
+
 ## Compact example
 
 ```text
@@ -43,4 +47,4 @@ part flange = cyl(d=od,h=t)
   | chamfer(top_outer,1)
 ```
 
-For syntax details request `inspect` with `topic` set to `core`, `profiles`, `features`, `selectors`, `patterns`, `parameters`, `validation`, or `export`. If an operation is unsupported, do not emit arbitrary FreeCAD/Python; redesign with supported ForgeScript primitives or report the boundary.
+For syntax details request `inspect` with `topic` set to `core`, `profiles`, `sketches`, `features`, `selectors`, `patterns`, `parameters`, `validation`, or `export`. If an operation is unsupported, do not emit arbitrary FreeCAD/Python; redesign with supported ForgeScript primitives or report the boundary.

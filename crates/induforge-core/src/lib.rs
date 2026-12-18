@@ -1,3 +1,4 @@
+mod sketch;
 mod validation;
 use validation::ValidatedSolid;
 mod build;

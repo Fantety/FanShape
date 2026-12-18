@@ -35,6 +35,15 @@ part plate = box(width, length, thickness)
 
 单位为毫米和度，Z 轴向上。`.iforge` 保存可重建的完整设计，STEP 和 BREP 直接来自精确实体。STL 和 PNG 由独立三角化副本生成。每个 `part` 要求一个有效封闭实体，多个 `part` 可以共同导出。示例包括 [底板](examples/plate.iforge)、[法兰](examples/flange.iforge)、[支架](examples/bracket.iforge)、[阶梯轴](examples/shaft.iforge) 和 [壳体](examples/enclosure.iforge)。
 
+## 约束草图
+
+可以先检查草图的自由度、冲突和轮廓，再用尺寸驱动零件。详见[草图语法](docs/ForgeScript.md#约束草图)、[支架](examples/sketch-bracket.iforge)和[圆弧长圆槽](examples/sketch-slot.iforge)。
+
+```powershell
+.\induforge.exe spec --topic sketches
+.\induforge.exe eval examples\sketch-bracket.iforge --set height=55 --out bracket.step
+```
+
 ## 接入 Agent
 
 把 [MCP 配置示例](mcp-config.example.json) 中的路径改成解压后的绝对路径。进程以 `induforge.exe mcp` 启动，每个 stdio 连接持有独立的修订历史。相对文件名按进程工作目录解析，建议 Agent 使用绝对路径。四个工具共用 CLI 的建模语义。
@@ -54,4 +63,4 @@ part plate = box(width, length, thickness)
 
 ## 适用范围
 
-首版覆盖机械零件的精确实体、参数化迭代和工程交换。工作面限于六个轴向平面。语义选边会在重建时重新求值，特征标签只追踪仍可识别的后继边。当前没有永久拓扑命名、装配约束、草图求解器、FCStd、GUI 或通用外部模型编辑。提交前检查几何有效性、拓扑、自交和测量一致性。`inspect` 的 `validation` 提供各零件的积分误差估计和内核警告。机械特征要求封闭入口，数值深度要求完整底面，开口加工使用 `cut`。制造可行性和机械强度需要另行评估。
+首版覆盖机械零件的精确实体、参数化迭代和工程交换。机械加工工作面限于六个轴向平面。约束草图拉伸可指定任意正交坐标系，当前支持单闭环截面。语义选边会在重建时重新求值，特征标签只追踪仍可识别的后继边。当前没有永久拓扑命名、装配约束、FCStd、GUI 或通用外部模型编辑。提交前检查几何有效性、拓扑、自交和测量一致性。`inspect` 的 `validation` 提供各零件的积分误差估计和内核警告。机械特征要求封闭入口，数值深度要求完整底面，开口加工使用 `cut`。制造可行性和机械强度需要另行评估。

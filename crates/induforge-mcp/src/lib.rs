@@ -14,7 +14,7 @@ fn tools() -> Value {
     let tool = |name: &str, description: &str, properties: Value, required: &[&str]| json!({"name":name,"description":description,"inputSchema":{"type":"object","properties":properties,"required":required,"additionalProperties":false}});
     json!({"tools":[
     tool("eval",&format!("Build complete code or file, or edit parameters via set. Optional out exports on success. {}",induforge_lang::spec("core").unwrap()),json!({"code":string,"file":string,"set":{"type":"object","minProperties":1,"additionalProperties":{"type":"number"}},"out":paths,"view":view,"size":size,"part":string}),&[]),
-    tool("inspect","Summaries, deep lint, query {kind:edges|distance|section,a,b,axis,offset}, or topic docs.",json!({"part":string,"lint":{"type":"boolean"},"query":{"type":"object"},"topic":string}),&[]),
+    tool("inspect","Summaries, deep lint, query {kind:edges|distance|section,a,b,axis,offset}, read-only query {kind:sketch,name,code?|file?} on draft or active source, or topic docs.",json!({"part":string,"lint":{"type":"boolean"},"query":{"type":"object"},"topic":string}),&[]),
     tool("tx","Named checkpoint or rollback, undo last revision, or reset session.",json!({"action":{"enum":["checkpoint","rollback","undo","reset"]},"tag":string}),&["action"]),
     tool("export","Save .iforge, exact STEP/BREP, STL or inline PNG. All parts unless part specified.",json!({"paths":paths,"part":string,"view":view,"size":size}),&["paths"])
     ]})

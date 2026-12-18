@@ -1,0 +1,11 @@
+# Straight boundaries and two semicircular ends, with a construction axis.
+param half_span = 6
+param r = 3
+let slot_outline = sketch(
+  [pt(a,-5,-2), pt(b,5,-2), pt(c,5,2), pt(d,-5,2), pt(l,-5,0), pt(q,5,0)],
+  [segment(ab,a,b), segment(cd,c,d), sarc(leftcap,d,a,l),
+   sarc(rightcap,c,b,q,clockwise=true), segment(axisline,l,q,construction=true)],
+  [fix(l,-half_span,0), fix(q,half_span,0), vertical(a,l), vertical(d,l),
+   vertical(b,q), vertical(c,q), radius(leftcap,r), radius(rightcap,r),
+   tangent(ab,leftcap), reference(a,b)])
+part block = box(50,30,10) | pocket(slot_outline,4)

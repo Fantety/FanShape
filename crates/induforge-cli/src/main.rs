@@ -169,10 +169,20 @@ fn run(cmd: Command) -> Result<Option<(Value, bool)>, String> {
             query,
             json,
         } => {
-            let query = query
+            let mut query = query
                 .map(|s| serde_json::from_str::<Value>(&s))
                 .transpose()
                 .map_err(|e| e.to_string())?;
+            if let Some(q) = query.as_mut().filter(|q| q["kind"] == "sketch") {
+                if q.get("file").is_some() || q.get("code").is_some() {
+                    return Err("use the positional source file for sketch inspection".into());
+                }
+                q["file"] = json!(source);
+                return Ok(Some((
+                    session.call("inspect", json!({"part":part,"query":q})),
+                    json,
+                )));
+            }
             let r = session.call("eval", json!({"file":source}));
             if r.get("error").is_some() {
                 (r, json)

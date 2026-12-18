@@ -46,6 +46,49 @@ part plate = box(100, 60, 10)
 
 轮廓点可以是 `(x,y)` 或 `(x,y,z)`。`line(end)` 和 `arc(mid,end)` 作为 `profile`/`polygon` 的后续段。首尾不同的轮廓自动以直线封闭；自交轮廓会被精确内核拒绝。
 
+## 约束草图
+
+用 `let` 为草图命名，方便先检查再建模。坐标初值只帮助迭代选取解，尺寸由约束驱动。示例中的圆心从 `(1,1)` 移至原点，半径从 4 mm 求解为 5 mm。
+
+```text
+param r = 5
+let disk = sketch([pt(o,1,1)], [scircle(rim,o,4)],
+                  [fix(o,0,0),radius(rim,r)])
+part boss = extrude(disk,10)
+```
+
+[约束支架](../examples/sketch-bracket.iforge)演示共享端点、有向尺寸和只读参考尺寸。[圆弧长圆槽](../examples/sketch-slot.iforge)演示圆弧方向、构造线及相切。`induforge spec --topic sketches` 列出可执行签名。
+
+### 图元和尺寸
+
+`sketch(points,geometry,constraints=[],origin=...,u=...,v=...)` 的前三项是列表。点名和曲线名在本草图中共用一个独立命名空间，按字面标识符引用。初值、尺寸和坐标可使用参数表达式。方向采用度。
+
+| 写法 | 语义 |
+| --- | --- |
+| `pt(id,x,y)` | 二维点坐标的初值，每个点有两个未知量 |
+| `segment(id,a,b)` | 从点 a 到点 b 的有向线段 |
+| `scircle(id,center,initial)` | 整圆，圆心由点名引用，半径有一个未知量，初值须为正 |
+| `sarc(id,a,b,center,clockwise=false)` | 从 a 到 b 的圆弧，默认逆时针。自动约束两端到圆心的距离相等 |
+| `fix(a,x,y)`、`coincident(a,b)` | 固定坐标、两点重合，各有两个标量方程 |
+| `horizontal(a,b)`、`vertical(a,b)` | 两点的 y、x 分别相等 |
+| `dx(a,b,value)`、`dy(a,b,value)` | 从 a 到 b 的带符号坐标差 |
+| `distance(a,b,value)`、`direction(a,b,angle)` | 正距离和从局部 +X 轴逆时针量起的有向角 |
+| `radius(id,value)` | 驱动圆或圆弧的正半径 |
+| `tangent(a,b,side=left)` | 线段与圆或圆弧相切，圆心在线段前进方向的左侧或右侧 `right` |
+| `tangent(a,b,internal=false)` | 两个圆或圆弧默认外切。内切时第一个圆包围第二个圆 |
+| `reference(a,b)` | 只读距离，在检查报告中返回，不参与求解 |
+
+三种曲线均可用 `construction=true` 参与约束并排除在轮廓之外。相切检查要求切点落在实际线段或圆弧范围内。多个离散解可能都满足约束，优先用 `dx`、`dy`、`direction`、`clockwise` 和相切分支表达意图。距离、方向和圆弧半径涉及的两点初值应互异。
+
+### 轮廓和坐标系
+
+- `extrude`、`revolve` 和 `pocket` 可消费完全约束的单个有效闭环。约束重复但相容时可继续。草图内所有未知量都参与自由度检查，包括辅助点和构造几何。
+- 线段和圆弧按端点连接，允许重排与反向遍历。端点距离阈值为 10⁻⁷ mm。开放链、分叉、重复边、退化几何和多个闭环不能直接成体。`profile` 和 `polygon` 保留原来的自动封口规则。
+- 缺省时使用操作原有的局部坐标约定。草图显式指定 `origin=(x,y,z)`、`u=(x,y,z)` 或 `v=(x,y,z)` 后，仅可用于未指定 `axis` 的 `extrude`。缺省原点为 `(0,0,0)`，缺省轴为 `(1,0,0)` 和 `(0,1,0)`。两轴须非零且相互垂直，归一化后沿 `u × v` 拉伸。
+- 每张草图最多 64 个点、128 条曲线、256 个约束项，含圆半径在内最多 128 个标量未知量、256 个标量方程。局部迭代按方程分组，每组最多 80 次。坐标初值、求解变量和标量目标的绝对值上限为 10⁹。长度和角度残差分别按 10⁻⁸ mm 和 10⁻⁸ rad 判断收敛。
+
+使用[只读草图查询](Agent.md#只读草图查询)检查未完成的草图。该查询允许没有 `part` 的草稿。`eval` 仍要求至少一个有效零件。
+
 ## 机械特征
 
 - `hole(d, depth=through|number, at=..., face=top|bottom|front|back|left|right, cbore, cbdepth, csink, angle, tag)`。
@@ -105,7 +148,7 @@ MCP：
 
 ## 导出和限制
 
-支持 `.iforge`、`.step`/`.stp`、`.brep`、`.stl` 和 `.png`。STEP/BREP 直接来自 B-Rep；STL/PNG 由独立三角化生成。v0.1 不生成 FCStd，不提供任意 Python，也不支持装配、Sketcher 或完整曲面工作台。
+支持 `.iforge`、`.step`/`.stp`、`.brep`、`.stl` 和 `.png`。STEP/BREP 直接来自 B-Rep；STL/PNG 由独立三角化生成。v0.1 不生成 FCStd，不提供任意 Python，也不支持装配、交互式草图编辑器或完整曲面工作台。
 
 ## 坐标细节
 

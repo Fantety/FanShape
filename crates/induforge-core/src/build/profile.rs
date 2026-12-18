@@ -1,5 +1,5 @@
 use super::*;
-pub(super) struct PlanarRegion<S>(S);
+pub(super) struct PlanarRegion<S>(S, pub(super) Option<crate::sketch::Frame>);
 impl<K: Kernel> Builder<'_, K> {
     pub(super) fn extrude_region(
         &self,
@@ -30,12 +30,28 @@ impl<K: Kernel> Builder<'_, K> {
             &[],
             0,
         )
-        .map(PlanarRegion)
+        .map(|shape| PlanarRegion(shape, None))
     }
 }
 impl<K: Kernel> Builder<'_, K> {
     pub(super) fn profile(&self, v: &Value, workplane: bool) -> Result<PlanarRegion<K::Shape>> {
         let c = v.call()?;
+        if c.name == "sketch" {
+            let build = || {
+                let points = c.arg("points")?.list()?.len();
+                self.charge(8 + points * points + c.arg("geometry")?.list()?.len())?;
+                let sketch = crate::sketch::Sketch::new(c)?;
+                if workplane && sketch.frame.is_some() {
+                    return Err(invalid("explicit sketch frame requires extrude"));
+                }
+                sketch.require_solution()?;
+                sketch
+                    .region()?
+                    .build(|op, inputs| self.op(op.clone(), inputs, 0))
+                    .map(|shape| PlanarRegion(shape, sketch.frame))
+            };
+            return build().map_err(|e| e.at(c.line, "sketch"));
+        }
         let point = |v: &Value| -> Result<Point3> {
             let mut p = super::point(v)?;
             if workplane {
@@ -47,7 +63,11 @@ impl<K: Kernel> Builder<'_, K> {
             Ok(p)
         };
         let (p, segs) = match c.name.as_str() {
-            "circle" => return self.op(Op::Circle(radius(c)?), &[], 0).map(PlanarRegion),
+            "circle" => {
+                return self
+                    .op(Op::Circle(radius(c)?), &[], 0)
+                    .map(|shape| PlanarRegion(shape, None));
+            }
             "rect" => {
                 let w = c.positive("w")? / 2.;
                 let l = c.positive("l")? / 2.;
@@ -79,6 +99,7 @@ impl<K: Kernel> Builder<'_, K> {
             }
             _ => return Err(invalid("expected closed profile")),
         };
-        self.op(Op::Profile(p, segs), &[], 0).map(PlanarRegion)
+        self.op(Op::Profile(p, segs), &[], 0)
+            .map(|shape| PlanarRegion(shape, None))
     }
 }

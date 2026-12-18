@@ -16,7 +16,7 @@
 
 `eval` 的 `code` 和 `file` 互斥，每次表示完整设计。`set` 可以与二者之一合用，也能单独修改当前设计。`part` 只限定几何导出和预览，`.iforge` 始终保存全部源文件。当前加载的源文件路径不接受覆盖。`export` 每个目标单独用同目录临时文件替换。版本变化后，原有导出会在 `stale` 里提示，直至对应路径重新生成或会话重置。
 
-`inspect` 单独使用 `topic` 可在设计加载前查询文档，主题有 `core`、`features`、`profiles`、`selectors`、`patterns`、`parameters`、`validation`、`export`。省略查询可获得参数、尺寸、包围盒、体积、面积、质心和拓扑数量。`lint=true` 加入自交检查。`query` 支持下面三种形式。
+`inspect` 单独使用 `topic` 可在设计加载前查询文档，主题有 `core`、`features`、`profiles`、`sketches`、`selectors`、`patterns`、`parameters`、`validation`、`export`。省略查询可获得参数、尺寸、包围盒、体积、面积、质心和拓扑数量。`lint=true` 加入自交检查。除下述草图查询外，`query` 还支持以下三种形式。
 
 ```jsonl
 {"part":"p","query":{"kind":"edges"}}
@@ -25,6 +25,27 @@
 ```
 
 截面返回边数和总长度。最小距离使用两个命名零件。对选边问题请指定单一零件查看 `tags` 和当前边候选。`tx` 支持 `checkpoint`、`rollback`、`undo` 和 `reset`。成功回滚和撤销各自增加修订号，重置清除设计、检查点、撤销历史和导出跟踪。退出进程会丢失会话，请及时导出设计源。
+
+## 只读草图查询
+
+以下请求依次检查一份独立草稿和当前修订中名为 `outline` 的草图。`query` 内的 `code` 和 `file` 互斥，省略两者时读取已提交的源。查询可在第一次 `eval` 前执行，不改变当前设计、检查点、撤销历史和导出状态。请单独使用，省略 `part`、`lint` 和 `topic`。
+
+```jsonl
+{"name":"inspect","arguments":{"query":{"kind":"sketch","name":"s","code":"let s=sketch([pt(a,0,0),pt(b,6,1)],[segment(ab,a,b)],[fix(a,0,0),horizontal(a,b)])"}}}
+{"name":"inspect","arguments":{"query":{"kind":"sketch","name":"outline"}}}
+```
+
+CLI 使用位置参数提供文件。PowerShell 7.3 及以上可直接传递 JSON 字符串。
+
+```powershell
+induforge inspect examples/sketch-bracket.iforge --query '{"kind":"sketch","name":"outline"}' --json
+```
+
+- `ready` 表示已求得确定的有效单闭环。`closed` 表示候选轮廓通过几何检查。`chains` 列出各链的曲线名和闭合情况，`profile_error` 指出轮廓问题。
+- `status` 取值为 `fully_constrained`、`underconstrained`、`conflict`、`singular` 或 `not_converged`。`dof` 由当前雅可比矩阵的数值秩 `rank` 估计。奇异检测通过扰动比较秩，无法证明解的全局唯一性。未收敛时仅报告本次尝试的结果。
+- `points` 包含局部 `xy`、草图坐标系下的 `world` 和两个坐标是否可移动的 `free`。`movable` 汇总仍可变的点和圆半径。`curves` 包含曲线类型和半径，`references` 列出只读距离。
+- `equations` 的行号从 1 开始，标量方程索引从 0 开始。`dependent` 列出当前局部线性相关的方程，`redundant` 仅在收敛且未判奇异时标记局部冗余，`conflict` 列出发现的第一组矛盾所涉及的方程，可能包含辅助方程。`max_residual_mm` 和 `max_residual_rad` 分别报告两种单位的最大绝对残差。
+- 成功分析未完成的草图也会返回检查结果。请读取 `ready` 和 `diagnostic`。语法错误、未知图元、无法计算导数的初值和超限输入会直接产生 `error`。正式建模失败时检查 `E_SKETCH_DOF`、`E_SKETCH_CONFLICT`、`E_SKETCH_SINGULAR`、`E_SKETCH_CONVERGENCE`、`E_SKETCH_OPEN`、`E_SKETCH_DEGENERATE` 和 `E_SKETCH`，必要时携带失败的完整源文本重做只读查询。
 
 ## CLI
 

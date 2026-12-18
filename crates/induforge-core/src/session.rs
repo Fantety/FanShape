@@ -14,6 +14,10 @@ use std::{
 pub enum Request {
     Probe,
     Build(String),
+    Sketch {
+        source: String,
+        name: String,
+    },
     Clear,
     Inspect {
         part: Option<String>,
@@ -35,6 +39,9 @@ impl<K: Kernel> Backend for Engine<K> {
         match r {
             Request::Probe => self.probe(),
             Request::Build(s) => self.rebuild(s),
+            Request::Sketch { source, name } => {
+                crate::sketch::inspect(&self.kernel, &source, &name)
+            }
             Request::Clear => {
                 self.parts.clear();
                 Ok(json!({}))
@@ -90,6 +97,19 @@ fn ext(p: &Path) -> String {
         .and_then(|x| x.to_str())
         .unwrap_or("")
         .to_ascii_lowercase()
+}
+fn load_source(p: &Path) -> Result<(String, Option<PathBuf>)> {
+    if ext(p) != "iforge" {
+        return Err(invalid("expected .iforge file"));
+    }
+    let p = p.canonicalize().map_err(|e| invalid(e.to_string()))?;
+    if fs::metadata(&p).map_err(|e| invalid(e.to_string()))?.len() > 1048576 {
+        return Err(invalid("source larger than 1 MiB"));
+    }
+    Ok((
+        fs::read_to_string(&p).map_err(|e| invalid(e.to_string()))?,
+        Some(p),
+    ))
 }
 impl<B: Backend> Session<B> {
     pub fn new(backend: B) -> Self {
@@ -166,19 +186,7 @@ impl<B: Backend> Session<B> {
                         return Err(invalid("code and file are mutually exclusive"));
                     }
                     (Some(code), None) => (code.clone(), None),
-                    (None, Some(p)) => {
-                        if ext(p) != "iforge" {
-                            return Err(invalid("expected .iforge file"));
-                        }
-                        let p = p.canonicalize().map_err(|e| invalid(e.to_string()))?;
-                        if fs::metadata(&p).map_err(|e| invalid(e.to_string()))?.len() > 1048576 {
-                            return Err(invalid("source larger than 1 MiB"));
-                        }
-                        (
-                            fs::read_to_string(&p).map_err(|e| invalid(e.to_string()))?,
-                            Some(p),
-                        )
-                    }
+                    (None, Some(p)) => load_source(p)?,
                     (None, None) => {
                         let cur = self
                             .current
@@ -232,6 +240,38 @@ impl<B: Backend> Session<B> {
                     return Ok(
                         json!({"spec":spec(&t).ok_or_else(||invalid("unknown spec topic"))?}),
                     );
+                }
+                if let Some(q) = a.query.as_ref().filter(|q| q["kind"] == "sketch") {
+                    if a.lint
+                        || a.part.is_some()
+                        || q.as_object()
+                            .unwrap()
+                            .keys()
+                            .any(|k| !matches!(k.as_str(), "kind" | "name" | "code" | "file"))
+                    {
+                        return Err(invalid(
+                            "use sketch query with name and optional code or file",
+                        ));
+                    }
+                    let name = q["name"]
+                        .as_str()
+                        .ok_or_else(|| invalid("expected sketch name"))?
+                        .to_owned();
+                    let source = match (q.get("code"), q.get("file")) {
+                        (Some(Json::String(s)), None) => s.clone(),
+                        (None, Some(Json::String(path))) => load_source(Path::new(path))?.0,
+                        (None, None) => self
+                            .current
+                            .as_ref()
+                            .ok_or_else(|| invalid("no active design, supply code or file"))?
+                            .source
+                            .to_string(),
+                        _ => return Err(invalid("expected either code or file")),
+                    };
+                    if source.len() > 1048576 {
+                        return Err(invalid("source larger than 1 MiB"));
+                    }
+                    return self.backend.request(Request::Sketch { source, name });
                 }
                 if self.current.is_none() {
                     return Err(invalid("no active design"));

@@ -20,6 +20,14 @@ pub struct Error {
 impl Error {
     pub fn new(code: &str, reason: impl Into<String>) -> Self {
         let suggestion = match code {
+            "E_SKETCH" | "E_SKETCH_OPEN" | "E_SKETCH_DEGENERATE" => {
+                "inspect the sketch, check endpoints, radii and frame"
+            }
+            "E_SKETCH_DOF" => "constrain the movable coordinates reported by inspect kind=sketch",
+            "E_SKETCH_CONFLICT" => "remove or correct the conflicting dimensions",
+            "E_SKETCH_SINGULAR" | "E_SKETCH_CONVERGENCE" => {
+                "check initial positions, tangency branches and dimensions"
+            }
             "E_SELECTION" => "inspect edges and refine the selector",
             "E_BOOLEAN_FAILED" => "check tool position, overlap and coincident faces",
             "E_FILLET_FAILED" | "E_CHAMFER_FAILED" => {
@@ -296,7 +304,8 @@ impl Graph<'_> {
                 (
                     Kind::Name(sym),
                     "tag" | "from" | "axis" | "face" | "side" | "type" | "rim" | "normal"
-                    | "adjacent" | "unique",
+                    | "adjacent" | "unique" | "id" | "a" | "b" | "center" | "construction"
+                    | "clockwise" | "internal",
                 ) => Value::Symbol(sym.clone()),
                 _ => self.eval(expr)?,
             };
@@ -310,6 +319,24 @@ impl Graph<'_> {
             input,
         })))
     }
+}
+/// Resolve only the requested draft. No part or committed design is needed.
+pub fn sketch_draft(source: &str, name: &str) -> Result<Value> {
+    let defs = parser::parse(source)?;
+    if !defs.get(name).is_some_and(|d| d.decl == "let") {
+        return Err(invalid(format!("expected let {name} = sketch(...)")));
+    }
+    let mut graph = Graph {
+        defs: &defs,
+        active: HashSet::new(),
+        done: BTreeMap::new(),
+        depth: 0,
+    };
+    let value = graph.resolve(name)?;
+    if value.call()?.name != "sketch" {
+        return Err(invalid("expected a sketch"));
+    }
+    Ok(value)
 }
 pub fn compile(source: String) -> Result<Design> {
     let defs = parser::parse(&source)?;
@@ -371,6 +398,42 @@ mod tests {
             "part bad=box(1,2,3)|rotate(bogus,90)",
         ] {
             assert!(compile(s.into()).is_err(), "{s}")
+        }
+    }
+}
+
+#[cfg(test)]
+mod sketch_tests {
+    use super::*;
+    #[test]
+    fn local_names_and_draft_resolution() {
+        let s = "param o=12; let s=sketch([pt(o,1,2)],[scircle(c,o,3)],[fix(o,0,0),radius(c,o)])";
+        let v = sketch_draft(s, "s").unwrap();
+        let sketch = v.call().unwrap();
+        let r = sketch.arg("constraints").unwrap().list().unwrap()[1]
+            .call()
+            .unwrap();
+        assert_eq!(r.num("value").unwrap(), 12.);
+        assert_eq!(r.symbol("id", "").unwrap(), "c");
+        assert!(compile(s.into()).is_err());
+        assert!(compile(format!("{s}; part p=extrude(s,4)")).is_ok());
+        assert!(
+            spec("sketches")
+                .unwrap()
+                .contains("sarc(id,a,b,center,clockwise?,construction?)")
+        );
+        for invalid in [
+            "pt(p,0)",
+            "scircle(c,o,2,construction=yes)",
+            "segment(l,1,2)",
+            "sketch([],1)",
+            "direction(a,b)",
+            "fix(a,0,0,x=1)",
+        ] {
+            assert!(
+                compile(format!("let s={invalid}; part p=box(1,2,3)")).is_err(),
+                "{invalid}"
+            );
         }
     }
 }

@@ -11,7 +11,7 @@ unary       = ("+" | "-"), unary | power ;
 power       = atom, [ "^", unary ] ;
 atom        = number | name | call | "(", [ items ], ")" | "[", [ items ], "]" ;
 items       = expression, { ",", expression }, [ "," ] ;
-call        = name, "(", [ argument, { ",", argument }, [ "," ] ], ")" ;
+call        = (name | sketch_op | constraint_op), "(", [ argument, { ",", argument }, [ "," ] ], ")" ;
 argument    = [ name, comparison ], expression ;
 comparison  = "=" | "<" | ">" | "<=" | ">=" ;
 number      = (digits, [ ".", [ digits ] ] | ".", digits),
@@ -21,7 +21,26 @@ name        = letter, { letter | digit } ;
 letter      = "_" | ? ASCII letter ? ;
 digit       = ? ASCII digit ? ;
 comment     = "#", { ? any UTF-8 character except LF ? } ;
-(* At least one part is required. A single item in parentheses is grouped.
+(* A sketch inspection resolves a named let in a draft without requiring
+   a part. Normal eval requires a part. Sketches use the call and list
+   grammar above, including named arguments and let references. The
+   following operations are identifiers, not reserved words. Signatures
+   below apply after positional argument binding. *)
+sketch_op   = "sketch" | "pt" | "segment" | "sarc" | "scircle" ;
+constraint_op = "fix" | "coincident" | "horizontal" | "vertical"
+              | "dx" | "dy" | "distance" | "direction" | "radius"
+              | "tangent" | "reference" ;
+(* sketch(points, geometry, [constraints], [origin], [u], [v])
+   pt(id,x,y), segment(id,a,b,[construction]), scircle(id,center,initial,[construction]),
+   sarc(id,a,b,center,[clockwise],[construction]). Names id, a, b, center are
+   sketch-local symbols. Boolean flags default to false. Orthogonal axes u,v
+   define a frame with origin for extrude without axis. No implicit closing.
+   fix(a,x,y), coincident(a,b), horizontal(a,b), vertical(a,b), dx(a,b,value),
+   dy(a,b,value), distance(a,b,value), direction(a,b,angle), radius(id,value),
+   tangent(a,b,[side],[internal]), reference(a,b). side is left or right.
+   Only fully constrained single regions can be used as solid profiles. *)
+
+(* At least one part is required for a build. A single item in parentheses is grouped.
    Two or more items make a tuple. Keyword arguments follow positional ones.
    Inequalities apply only to numeric properties in edges(...).
    Parameter and operation types are checked by induforge-lang. *)
