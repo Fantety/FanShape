@@ -1,0 +1,57 @@
+# InduForge 0.1.0
+
+InduForge 在 Windows x64 上将 UTF-8 ForgeScript 源文件重建为精确机械实体。Rust 管理参数、特征、事务和 Agent 接口，通过 C++17 C ABI 动态调用 Open CASCADE Technology 8.0.2。建模、检查和导出均可在无桌面环境离线进行，无需安装 FreeCAD、Python 或 OCCT SDK。
+
+## 从便携包开始
+
+解压整个 ZIP，在 `induforge.exe` 所在目录打开 PowerShell。保留旁边的运行库和 `runtime` 目录。
+
+```powershell
+.\induforge.exe doctor --json
+.\induforge.exe eval examples\plate.iforge --out plate.step --out plate.png
+.\induforge.exe eval examples\plate.iforge --set width=160 --save plate-v2.iforge --out plate-v2.step
+.\induforge.exe inspect plate-v2.iforge --json
+.\induforge.exe lint plate-v2.iforge
+.\induforge.exe spec --topic features
+```
+
+`doctor` 在隔离的几何进程中做精确差集，用解析公式校验体积、尺寸和实体数，再分别写出和读回 STEP、BREP。可用 `./verify.ps1` 校验包内文件和示例工作流，结果保存在独立临时目录。运行可执行程序本身无需 PowerShell。
+
+## 编写模型
+
+```text
+param width = 120
+param length = 80
+param thickness = 10
+param margin = 12
+param hole_d = 6.5
+let dx = width - 2 * margin
+let dy = length - 2 * margin
+part plate = box(width, length, thickness)
+  | fillet(vertical, 5)
+  | hole(d=hole_d, depth=through, at=grid(2, 2, dx, dy), tag=mounts)
+  | chamfer(top_outer, 1)
+```
+
+单位为毫米和度，Z 轴向上。`.iforge` 保存可重建的完整设计，STEP 和 BREP 直接来自精确实体。STL 和 PNG 由独立三角化副本生成。每个 `part` 要求一个有效封闭实体，多个 `part` 可以共同导出。示例包括 [底板](examples/plate.iforge)、[法兰](examples/flange.iforge)、[支架](examples/bracket.iforge)、[阶梯轴](examples/shaft.iforge) 和 [壳体](examples/enclosure.iforge)。
+
+## 接入 Agent
+
+把 [MCP 配置示例](mcp-config.example.json) 中的路径改成解压后的绝对路径。进程以 `induforge.exe mcp` 启动，每个 stdio 连接持有独立的修订历史。相对文件名按进程工作目录解析，建议 Agent 使用绝对路径。四个工具共用 CLI 的建模语义。
+
+| 工具 | 常用参数 | 结果 |
+|---|---|---|
+| `eval` | `code` 或 `file`，可附加 `set`、`out`、`view`、`size` | 校验设计，成功后提交。仅传 `set` 可修改当前参数 |
+| `inspect` | `part`、`lint`、`query` 或单独 `topic` | 精确测量、拓扑候选、深度检查或语法说明 |
+| `tx` | `action`、`tag` | 检查点、回滚、撤销、重置 |
+| `export` | `paths`、`part`、`view`、`size` | 保存文件。成功的 PNG 同时作为内联图片返回 |
+
+`structuredContent` 保留完整测量精度，文本摘要供快速审阅。几何失败会保留上次有效模型。导出失败独立报告，请检查 `state_changed`、`failures` 和 `stale`。显式指定的输出会替换同名文件，当前加载的源路径受保护。MCP 进程使用调用方的本地文件权限，请限制为受信任的工作目录和客户端。
+
+- [ForgeScript 手册](docs/ForgeScript.md) 和 [形式语法](grammar/ForgeScript.ebnf)
+- [Agent 调用与错误处理](docs/Agent.md) 和 [英文 Skill](skills/induforge/SKILL.md)
+- [开发、测试与打包](docs/Build.md) 和 [第三方材料](licenses/README.md)
+
+## 适用范围
+
+首版覆盖机械零件的精确实体、参数化迭代和工程交换。工作面限于六个轴向平面。语义选边会在重建时重新求值，特征标签只追踪仍可识别的后继边。当前没有永久拓扑命名、装配约束、草图求解器、FCStd、GUI 或通用外部模型编辑。深度检查覆盖几何有效性和自交，制造可行性和机械强度需要另行评估。

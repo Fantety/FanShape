@@ -1,0 +1,22 @@
+[package]
+name="induforge-cli"
+version.workspace=true
+edition.workspace=true
+
+[dependencies]
+induforge-kernel.workspace=true
+induforge-occt.workspace=true
+induforge-core.workspace=true
+induforge-lang.workspace=true
+induforge-mcp.workspace=true
+serde.workspace=true
+serde_json.workspace=true
+clap={version="4",features=["derive"]}
+windows-sys={version="0.61",features=["Win32_System_Pipes","Win32_Security","Win32_System_IO","Win32_Storage_FileSystem","Win32_System_Threading"]}
+
+[[bin]]
+name="induforge"
+path="src/main.rs"
+
+[dev-dependencies]
+tempfile = "3"

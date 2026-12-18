@@ -1,0 +1,89 @@
+{
+  "version": "induforge 0.1.0",
+  "archive_sha256": "3541583899240b5f88b629169994264d3bedfbee24159a0dcc9f05f4e6bb4b7a",
+  "cpu": "Intel(R) Core(TM) Ultra 9 185H",
+  "os": "Microsoft Windows NT 10.0.26300.0",
+  "bytes": {
+    "sdk": 983647674.0,
+    "zip": 30438733,
+    "unpacked": 75835455.0
+  },
+  "working_set_bytes": {
+    "workerInitial": 23420928,
+    "workerEnd": 30183424,
+    "workerPeak": 52080640,
+    "serverPeak": 6496256
+  },
+  "ms": {
+    "firstEval": {
+      "n": 1,
+      "median": 149.458,
+      "p95": 149.458
+    },
+    "cliNewProcess": {
+      "n": 7,
+      "median": 158.529,
+      "p95": 167.458
+    },
+    "fullBuild": {
+      "n": 7,
+      "median": 94.451,
+      "p95": 104.585
+    },
+    "edit": {
+      "n": 7,
+      "median": 48.983,
+      "p95": 50.786
+    },
+    "invalid": {
+      "n": 7,
+      "median": 0.26,
+      "p95": 0.322
+    },
+    "stepExport": {
+      "n": 7,
+      "median": 13.038,
+      "p95": 20.171
+    },
+    "pngQuadInline": {
+      "n": 7,
+      "median": 105.262,
+      "p95": 110.935
+    },
+    "booleanModel": {
+      "n": 7,
+      "median": 4.579,
+      "p95": 4.855
+    },
+    "filletModel": {
+      "n": 7,
+      "median": 4.087,
+      "p95": 5.561
+    },
+    "arrayModel": {
+      "n": 7,
+      "median": 116.953,
+      "p95": 140.911
+    },
+    "warmEdit": {
+      "n": 32,
+      "median": 47.668,
+      "p95": 50.604
+    }
+  },
+  "messages_utf8_bytes": {
+    "tools": 2064,
+    "firstEval": 100,
+    "edit": 93,
+    "invalid": 139
+  },
+  "messages_o200k_base": {
+    "tools": 583,
+    "firstEval": 43,
+    "edit": 42,
+    "invalid": 31
+  },
+  "requests": 99,
+  "expected_rejections": 7,
+  "unexpected_errors": 0
+}

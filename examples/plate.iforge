@@ -1,0 +1,12 @@
+# Installation plate, dimensions in mm
+param width = 120
+param length = 80
+param thickness = 10
+param margin = 12
+param hole_d = 6.5
+let dx = width - 2 * margin
+let dy = length - 2 * margin
+part plate = box(width, length, thickness)
+  | fillet(vertical, 5)
+  | hole(d=hole_d, depth=through, at=grid(2, 2, dx, dy), tag=mounts)
+  | chamfer(top_outer, 1)

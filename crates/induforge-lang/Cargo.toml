@@ -1,0 +1,10 @@
+[package]
+name="induforge-lang"
+version.workspace=true
+edition.workspace=true
+
+[dependencies]
+induforge-kernel.workspace=true
+serde.workspace=true
+serde_json.workspace=true
+

@@ -1,0 +1,8 @@
+param w = 90
+param l = 60
+param t = 3
+param h = 35
+part enclosure = box(w,l,h)
+  | fillet(vertical, 6)
+  | cut(box(w-2*t,l-2*t,h) | fillet(vertical, 3) | move(0,0,t))
+  | slot(25,6,face=front, depth=t+1)

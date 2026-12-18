@@ -1,0 +1,110 @@
+#Requires -Version 7.2
+param([ValidateRange(3,100)][int]$Samples = 7)
+$ErrorActionPreference = 'Stop'
+$root = Split-Path $PSScriptRoot
+$work = (New-Item -Type Directory -Force -Path "$root/target/bench").FullName
+$exe = "$root/target/release/induforge.exe"
+$archive = Get-Item -Path "$root/target/dist/InduForge-*-windows-x64.zip" | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+if (!$archive -or !(Test-Path -LiteralPath $exe)) { throw 'Run scripts/package.ps1 first' }
+$zip = [IO.Compression.ZipFile]::OpenRead($archive.FullName)
+try { $unpacked = ($zip.Entries | Measure-Object -Property Length -Sum).Sum } finally { $zip.Dispose() }
+$sdk = if ($env:INDUFORGE_OCCT_DIR) { $env:INDUFORGE_OCCT_DIR } else { "$root/target/occt" }
+$bytes = (Get-ChildItem $sdk -Recurse -File | Where-Object Extension -NE '.zip' | Measure-Object -Property Length -Sum).Sum
+$plate = Get-Content -Raw -Encoding UTF8 "$root/examples/plate.iforge"
+$scene = $plate + "`n" + (Get-Content -Raw -Encoding UTF8 "$root/examples/enclosure.iforge")
+$timings = [ordered]@{}
+$messages = [ordered]@{}
+$stats = @{ id=0; expectedFailures=0 }
+function Add-Timing([string]$Label, [double]$Milliseconds) {
+    if (!$timings.Contains($Label)) { $timings[$Label] = @() }
+    $timings[$Label] += [math]::Round($Milliseconds,3)
+}
+function Invoke-Protocol([string]$Method, [hashtable]$Parameters, [string]$Label) {
+    $stats.id++
+    $request = @{jsonrpc='2.0';id=$stats.id;method=$Method;params=$Parameters} | ConvertTo-Json -Depth 12 -Compress
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    $client.StandardInput.WriteLine($request)
+    $response = $client.StandardOutput.ReadLine()
+    $timer.Stop()
+    if ($Label) { Add-Timing $Label $timer.Elapsed.TotalMilliseconds }
+    $data = $response | ConvertFrom-Json -AsHashtable -Depth 20
+    if (!$data -or $data.id -ne $stats.id -or $data.error) { throw "MCP transport failure $response" }
+    if ($Label -eq 'invalid') {
+        if (!$data.result.isError -or $data.result.structuredContent.state_changed) { throw 'invalid design committed' }
+        $stats.expectedFailures++
+    } elseif ($data.result.isError) { throw $data.result.content[0].text }
+    if ($Label -in 'firstEval','edit','invalid' -and !$messages.Contains($Label)) { $messages[$Label] = $data.result.content[0].text }
+    return $data.result
+}
+function Invoke-Tool([string]$Name,[hashtable]$Arguments,[string]$Label) {
+    $result = Invoke-Protocol 'tools/call' @{name=$Name;arguments=$Arguments} $Label
+    return $result.structuredContent
+}
+$start = [Diagnostics.ProcessStartInfo]::new($exe,'mcp')
+$start.UseShellExecute = $false
+$start.CreateNoWindow = $true
+$start.WorkingDirectory = $work
+$start.RedirectStandardInput = $true
+$start.RedirectStandardOutput = $true
+$start.StandardInputEncoding = [Text.UTF8Encoding]::new($false)
+$start.StandardOutputEncoding = [Text.UTF8Encoding]::new($false)
+$client = [Diagnostics.Process]::Start($start)
+try {
+    $null = Invoke-Protocol 'initialize' @{protocolVersion='2025-11-25';capabilities=@{};clientInfo=@{name='bench';version='1'}} ''
+    $client.StandardInput.WriteLine('{"jsonrpc":"2.0","method":"notifications/initialized"}')
+    $tools = Invoke-Protocol 'tools/list' @{} ''
+    $messages.tools = ConvertTo-Json -InputObject $tools.tools -Depth 20 -Compress
+    $null = Invoke-Tool eval @{code=$scene} firstEval
+    $workerInfo = Get-CimInstance Win32_Process -Filter "ParentProcessId = $($client.Id) AND Name = 'induforge.exe'"
+    $worker = Get-Process -Id $workerInfo.ProcessId
+    $initialMemory = $worker.WorkingSet64
+    for ($i=0; $i -lt $Samples; $i++) {
+        $t = [Diagnostics.Stopwatch]::StartNew()
+        $null = & $exe eval --code $scene --json
+        if ($LASTEXITCODE) { throw 'CLI eval failed' }
+        Add-Timing 'cliNewProcess' $t.Elapsed.TotalMilliseconds
+        $null = Invoke-Tool tx @{action='reset'} ''
+        $null = Invoke-Tool eval @{code=$scene} fullBuild
+        $change = Invoke-Tool eval @{set=@{width=160}} edit
+        if ($change.parts.Count -ne 1 -or $change.parts.plate.size[0] -ne 160) { throw 'unexpected rebuild set' }
+        $null = Invoke-Tool eval @{set=@{width=-1}} invalid
+        $null = Invoke-Tool export @{paths=@('scene.step')} stepExport
+        $null = Invoke-Tool export @{paths=@('scene.png');size=1024;view='quad'} pngQuadInline
+        $null = Invoke-Tool eval @{code='part solid=box(90,60,10)|cut(cyl(6,12))'} booleanModel
+        $null = Invoke-Tool eval @{code='part solid=box(90,60,10)|fillet(vertical,4)'} filletModel
+        $null = Invoke-Tool eval @{code='part solid=box(90,60,10)|hole(d=5,at=grid(4,3,70,40))'} arrayModel
+    }
+    $null = Invoke-Tool eval @{code=$scene} ''
+    for($i=0; $i -lt 32; $i++){ $null = Invoke-Tool eval @{set=@{width=140+($i%2)}} warmEdit }
+    $client.Refresh()
+    $worker.Refresh()
+    $memory = [ordered]@{workerInitial=$initialMemory; workerEnd=$worker.WorkingSet64; workerPeak=$worker.PeakWorkingSet64; serverPeak=$client.PeakWorkingSet64}
+} finally {
+    $client.StandardInput.Close()
+    if (!$client.WaitForExit(4000)) { $client.Kill($true) }
+    $client.Dispose()
+}
+$metrics = [ordered]@{}
+foreach ($label in $timings.Keys) {
+    $values = @($timings[$label] | Sort-Object)
+    $metrics[$label] = [ordered]@{n=$values.Count;median=$values[[math]::Ceiling($values.Count/2)-1];p95=$values[[math]::Ceiling(0.95*$values.Count)-1]}
+}
+$messages | ConvertTo-Json -Depth 4 | Set-Content -Encoding UTF8 "$work/messages.json"
+$lengths = [ordered]@{}
+foreach ($label in $messages.Keys) { $lengths[$label] = [Text.Encoding]::UTF8.GetByteCount($messages[$label]) }
+$tokens = $null
+if ((Test-Path -LiteralPath "$work/node_modules/gpt-tokenizer") -and (Get-Command node.exe -ErrorAction SilentlyContinue)) {
+    Push-Location -LiteralPath $work
+    try {
+        $tokens = node.exe -e 'const {encode}=require("gpt-tokenizer/encoding/o200k_base"); const messages=require("./messages.json"); console.log(JSON.stringify(Object.fromEntries(Object.entries(messages).map(([k,v])=>[k,encode(v).length]))))' | ConvertFrom-Json
+        if ($LASTEXITCODE) { throw 'Token measurement failed' }
+    } finally { Pop-Location }
+}
+$report = [ordered]@{
+    version=(& $exe --version); archive_sha256=(Get-FileHash -LiteralPath $archive.FullName).Hash.ToLowerInvariant()
+    cpu=(Get-CimInstance Win32_Processor | Select-Object -First 1 -ExpandProperty Name); os=[Environment]::OSVersion.VersionString
+    bytes=[ordered]@{sdk=$bytes; zip=$archive.Length;unpacked=$unpacked}; working_set_bytes=$memory
+    ms=$metrics; messages_utf8_bytes=$lengths; messages_o200k_base=$tokens
+    requests=$stats.id;expected_rejections=$stats.expectedFailures;unexpected_errors=0
+}
+$report | ConvertTo-Json -Depth 6 | Tee-Object -FilePath "$work/report.json" -Encoding UTF8

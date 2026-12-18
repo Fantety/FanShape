@@ -1,0 +1,106 @@
+//! All coordinates are in millimetres. No backend representation crosses this API.
+use serde::{Deserialize, Serialize};
+use std::path::Path;
+pub type Point2 = [f64; 2];
+pub type Point3 = [f64; 3];
+pub type Vector3 = Point3;
+#[derive(Debug, Clone, Copy)]
+pub struct Plane {
+    pub point: Point3,
+    pub normal: Vector3,
+}
+pub type EdgeId = u32;
+pub type FeatureId = u32;
+pub type Triangle = [Point3; 3];
+pub type TriangleMesh = Vec<Triangle>;
+pub const DESIGN_TOL: f64 = 1e-6;
+pub const MESH_TOL: f64 = 0.05;
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct ShapeSummary {
+    pub solids: u32,
+    pub volume: f64,
+    pub area: f64,
+    pub bbox: [Point3; 2],
+    pub size: Vector3,
+    pub centroid: Point3,
+    pub faces: u32,
+    pub edges: u32,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub enum GeometryKind {
+    Line,
+    Circle,
+    Other,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Edge {
+    pub id: EdgeId,
+    pub kind: GeometryKind,
+    pub length: f64,
+    pub radius: f64,
+    pub axis: Vector3,
+    pub center: Point3,
+    /// +top/-bottom; 1 outer, 2 inner, 0 neither.
+    pub rim: i32,
+    pub planar: bool,
+    pub cylindrical: bool,
+    /// Every axis parallel to a normal of any adjacent plane (x, y, z).
+    pub planar_axes: [bool; 3],
+    pub normal: Vector3,
+    pub origin: FeatureId,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum Segment {
+    Line(Point3),
+    Arc(Point3, Point3),
+}
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+pub enum Boolean {
+    Add,
+    Cut,
+    Intersect,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum Op {
+    Box(Vector3),
+    Cylinder(f64, f64),
+    Cone(f64, f64, f64),
+    Sphere(f64),
+    Torus(f64, f64),
+    Circle(f64),
+    Profile(Point3, Vec<Segment>),
+    Extrude(Vector3),
+    Revolve(Vector3, f64),
+    Move(Vector3),
+    Rotate(Vector3, f64),
+    Mirror(Vector3),
+    Boolean(Boolean),
+    Compound,
+    Fillet(f64, Vec<EdgeId>),
+    Chamfer(f64, Vec<EdgeId>),
+}
+#[derive(Debug, Clone, Copy)]
+pub enum Format {
+    Step,
+    Brep,
+}
+pub type Result<T> = std::result::Result<T, String>;
+/// Opaque shapes are immutable and owned by a single session. Angles in degrees.
+pub trait Kernel {
+    type Shape: Clone;
+    fn make(&self, op: &Op, inputs: &[&Self::Shape], origin: FeatureId) -> Result<Self::Shape>;
+    fn analyze(&self, s: &Self::Shape, deep: bool) -> Result<ShapeSummary>;
+    fn edges(&self, s: &Self::Shape) -> Result<Vec<Edge>>;
+    fn distance(&self, a: &Self::Shape, b: &Self::Shape) -> Result<f64>;
+    fn section(&self, s: &Self::Shape, point: Point3, normal: Vector3) -> Result<(usize, f64)>;
+    /// Full section area of a tool and area covered by the stock on this plane.
+    fn footprint(
+        &self,
+        tool: &Self::Shape,
+        stock: &Self::Shape,
+        plane: Plane,
+    ) -> Result<(f64, f64)>;
+    fn mesh(&self, s: &Self::Shape, deflection: f64) -> Result<TriangleMesh>;
+    fn write(&self, s: &Self::Shape, path: &Path, format: Format) -> Result<()>;
+    fn read(&self, path: &Path, format: Format) -> Result<Self::Shape>;
+}

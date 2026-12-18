@@ -1,0 +1,8 @@
+[package]
+name="induforge-inspect"
+version.workspace=true
+edition.workspace=true
+
+[dependencies]
+induforge-kernel.workspace=true
+

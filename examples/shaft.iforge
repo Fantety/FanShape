@@ -1,0 +1,6 @@
+param r = 10
+param length = 90
+let section = polygon([(0,0),(r,0),(r,20),(r+5,20),(r+5,55),(r,55),(r,length),(0,length)])
+part shaft = revolve(section,axis=x)
+  | hole(d=8,face=right,depth=18)
+  | move(-length/2,0,0)

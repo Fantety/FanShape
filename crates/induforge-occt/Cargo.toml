@@ -1,0 +1,8 @@
+[package]
+name="induforge-occt"
+version.workspace=true
+edition.workspace=true
+
+[dependencies]
+induforge-kernel.workspace=true
+windows-sys = {version="0.61",features=["Win32_System_LibraryLoader"]}

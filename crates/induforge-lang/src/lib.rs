@@ -1,0 +1,370 @@
+mod parser;
+mod registry;
+use parser::{Def, Expr, Kind};
+pub use registry::spec;
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{BTreeMap, HashSet},
+    sync::Arc,
+};
+pub type Params = BTreeMap<String, f64>;
+pub type Result<T> = std::result::Result<T, Error>;
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Error {
+    pub code: String,
+    pub line: usize,
+    pub feature: String,
+    pub reason: String,
+    pub suggestion: String,
+}
+impl Error {
+    pub fn new(code: &str, reason: impl Into<String>) -> Self {
+        let suggestion = match code {
+            "E_SELECTION" => "inspect edges and refine the selector",
+            "E_BOOLEAN_FAILED" => "check tool position, overlap and coincident faces",
+            "E_FILLET_FAILED" | "E_CHAMFER_FAILED" => {
+                "reduce the size or narrow the edge selection"
+            }
+            "E_EXPORT" => "check output path, extension and permissions",
+            "E_DEPENDENCY" => "check names and remove cycles",
+            _ => "check dimensions and inspect the operation spec",
+        };
+        Self {
+            code: code.into(),
+            line: 0,
+            feature: String::new(),
+            reason: reason.into(),
+            suggestion: suggestion.into(),
+        }
+    }
+    fn parse(line: usize, s: impl Into<String>) -> Self {
+        Self::new("E_PARSE", s).at(line, "")
+    }
+    pub fn at(mut self, line: usize, feature: &str) -> Self {
+        if self.line == 0 {
+            self.line = line;
+            self.feature = feature.chars().take(180).collect()
+        }
+        self
+    }
+}
+pub fn invalid(s: impl Into<String>) -> Error {
+    Error::new("E_TYPE", s)
+}
+#[derive(Debug, Clone, PartialEq)]
+pub enum Value {
+    Num(f64),
+    Symbol(String),
+    List(Arc<Vec<Value>>),
+    Call(Arc<Call>),
+}
+#[derive(Debug, PartialEq)]
+pub struct Call {
+    pub name: String,
+    pub line: usize,
+    pub args: BTreeMap<String, Value>,
+    pub input: Option<Value>,
+}
+impl Value {
+    fn is_solid(&self) -> bool {
+        matches!(self,Self::Call(c) if registry::pipe(&c.name) || matches!(c.name.as_str(),"box"|"cyl"|"cone"|"sphere"|"torus"|"pipe"|"extrude"|"revolve"))
+    }
+    pub fn num(&self) -> Result<f64> {
+        if let Self::Num(n) = self {
+            Ok(*n)
+        } else {
+            Err(invalid("expected a number"))
+        }
+    }
+    pub fn symbol(&self) -> Result<&str> {
+        if let Self::Symbol(n) = self {
+            Ok(n)
+        } else {
+            Err(invalid("expected a symbol"))
+        }
+    }
+    pub fn list(&self) -> Result<&[Self]> {
+        if let Self::List(v) = self {
+            Ok(v)
+        } else {
+            Err(invalid("expected a list or tuple"))
+        }
+    }
+    pub fn call(&self) -> Result<&Call> {
+        if let Self::Call(c) = self {
+            Ok(c)
+        } else {
+            Err(invalid("expected a geometry operation"))
+        }
+    }
+}
+impl Call {
+    pub fn arg(&self, n: &str) -> Result<&Value> {
+        self.args
+            .get(n)
+            .ok_or_else(|| invalid(format!("{} requires {n}", self.name)))
+    }
+    pub fn num(&self, n: &str) -> Result<f64> {
+        self.arg(n)?.num()
+    }
+    pub fn positive(&self, n: &str) -> Result<f64> {
+        let x = self.num(n)?;
+        if x > 0. {
+            Ok(x)
+        } else {
+            Err(invalid(format!("{n} must be positive")))
+        }
+    }
+    pub fn default_num(&self, n: &str, d: f64) -> Result<f64> {
+        self.args.get(n).map(Value::num).unwrap_or(Ok(d))
+    }
+    pub fn symbol<'a>(&'a self, n: &str, d: &'a str) -> Result<&'a str> {
+        self.args.get(n).map(Value::symbol).unwrap_or(Ok(d))
+    }
+}
+pub struct Design {
+    pub source: String,
+    pub params: Params,
+    pub parts: BTreeMap<String, Value>,
+}
+pub fn set(source: &str, changes: &Params) -> Result<String> {
+    let defs = parser::parse(source)?;
+    let mut edits = vec![];
+    for (key, val) in changes {
+        let def = defs
+            .get(key)
+            .filter(|d| d.decl == "param")
+            .ok_or_else(|| invalid(format!("not a parameter: {key}")))?;
+        if !val.is_finite() {
+            return Err(invalid("non-finite parameter"));
+        }
+        edits.push((def.expr.span.clone(), val.to_string()));
+    }
+    edits.sort_by_key(|e| e.0.start);
+    let mut text = source.to_string();
+    for (span, value) in edits.into_iter().rev() {
+        text.replace_range(span, &value)
+    }
+    Ok(text)
+}
+struct Graph<'a> {
+    defs: &'a BTreeMap<String, Def>,
+    active: HashSet<String>,
+    done: BTreeMap<String, Value>,
+    depth: usize,
+}
+fn finite(n: f64) -> Result<Value> {
+    if n.is_finite() {
+        Ok(Value::Num(n))
+    } else {
+        Err(invalid("non-finite result or division by zero"))
+    }
+}
+impl Graph<'_> {
+    fn resolve(&mut self, key: &str) -> Result<Value> {
+        if let Some(v) = self.done.get(key) {
+            return Ok(v.clone());
+        }
+        let Some(def) = self.defs.get(key) else {
+            return match key {
+                "pi" => Ok(Value::Num(std::f64::consts::PI)),
+                "x" | "y" | "z" | "top" | "bottom" | "left" | "right" | "back" | "front"
+                | "through" | "horizontal" | "vertical" | "top_outer" | "top_inner"
+                | "bottom_inner" | "bottom_outer" | "all" | "center" | "max" | "min" | "line"
+                | "circle" | "plane" | "cylinder" | "true" | "false" => {
+                    Ok(Value::Symbol(key.into()))
+                }
+                _ => Err(Error::new("E_DEPENDENCY", format!("undefined name: {key}"))),
+            };
+        };
+        if !self.active.insert(key.into()) {
+            return Err(Error::new(
+                "E_DEPENDENCY",
+                format!("circular dependency: {key}"),
+            ));
+        }
+        let v = self.eval(&def.expr)?;
+        self.active.remove(key);
+        self.done.insert(key.into(), v.clone());
+        Ok(v)
+    }
+    fn eval(&mut self, e: &Expr) -> Result<Value> {
+        self.depth += 1;
+        if self.depth > 128 {
+            return Err(invalid("dependency depth limit"));
+        }
+        let r = self.eval_inner(e).map_err(|err| err.at(e.line, ""));
+        self.depth -= 1;
+        r
+    }
+    fn eval_inner(&mut self, e: &Expr) -> Result<Value> {
+        match &e.kind {
+            Kind::Name(s) => self.resolve(s),
+            Kind::Number(n) => finite(*n),
+            Kind::List(v) => Ok(Value::List(Arc::new(
+                v.iter().map(|x| self.eval(x)).collect::<Result<_>>()?,
+            ))),
+            Kind::Binary('|', a, b) => {
+                let input = self.eval(a)?;
+                if let Kind::Call(n, args) = &b.kind {
+                    self.call(n, args, b.line, Some(input))
+                        .map_err(|err| err.at(b.line, n))
+                } else {
+                    Err(invalid("expected operation after |"))
+                }
+            }
+            Kind::Binary(op, a, b) => {
+                let a = self.eval(a)?.num()?;
+                let b = self.eval(b)?.num()?;
+                finite(match op {
+                    '+' => a + b,
+                    '-' => a - b,
+                    '*' => a * b,
+                    '/' => a / b,
+                    '^' => a.powf(b),
+                    _ => unreachable!(),
+                })
+            }
+            Kind::Call(n, args) => self.call(n, args, e.line, None),
+        }
+    }
+    fn call(
+        &mut self,
+        n: &str,
+        args: &[(String, Expr)],
+        line: usize,
+        input: Option<Value>,
+    ) -> Result<Value> {
+        if matches!(n, "sin" | "cos" | "tan" | "abs" | "min" | "max" | "sqrt") {
+            if input.is_some() || args.iter().any(|(k, _)| !k.is_empty()) {
+                return Err(invalid("positional math arguments only"));
+            }
+            let v = args
+                .iter()
+                .map(|(_, a)| self.eval(a)?.num())
+                .collect::<Result<Vec<_>>>()?;
+            return finite(match (n, v.as_slice()) {
+                ("sin", [x]) => x.to_radians().sin(),
+                ("cos", [x]) => x.to_radians().cos(),
+                ("tan", [x]) => x.to_radians().tan(),
+                ("abs", [x]) => x.abs(),
+                ("sqrt", [x]) => x.sqrt(),
+                ("min", [x, y]) => x.min(*y),
+                ("max", [x, y]) => x.max(*y),
+                _ => return Err(invalid("invalid math argument count")),
+            });
+        }
+        let (_, _, sig) = registry::OPS
+            .iter()
+            .find(|(_, op, _)| *op == n)
+            .ok_or_else(|| invalid(format!("unknown operation: {n}")))?;
+        if registry::pipe(n) != input.is_some() || input.as_ref().is_some_and(|v| !v.is_solid()) {
+            return Err(invalid(format!("{n}: incorrect use of solid pipeline")));
+        }
+        let mut mapped = BTreeMap::new();
+        let mut kw = false;
+        for (i, (key, expr)) in args.iter().enumerate() {
+            let k = if key.is_empty() {
+                if kw {
+                    return Err(invalid("positional argument after keyword"));
+                }
+                sig.split_whitespace()
+                    .nth(i)
+                    .ok_or_else(|| invalid("too many arguments"))?
+            } else {
+                kw = true;
+                key
+            };
+            let arg = if n == "edges" {
+                k.trim_end_matches(['<', '>', '='])
+            } else {
+                k
+            };
+            if arg != k && !matches!(arg, "length" | "radius" | "x" | "y" | "z") {
+                return Err(invalid("comparison requires a numeric edge property"));
+            }
+            if !sig.split_whitespace().any(|x| x == arg) || mapped.contains_key(k) {
+                return Err(invalid(format!("{n}: invalid or duplicate argument {k}")));
+            }
+            let v = match (&expr.kind, k) {
+                (
+                    Kind::Name(sym),
+                    "tag" | "from" | "axis" | "face" | "side" | "type" | "rim" | "normal"
+                    | "adjacent" | "unique",
+                ) => Value::Symbol(sym.clone()),
+                _ => self.eval(expr)?,
+            };
+            mapped.insert(k.into(), v);
+        }
+        registry::check(n, sig, &mapped)?;
+        Ok(Value::Call(Arc::new(Call {
+            name: n.into(),
+            line,
+            args: mapped,
+            input,
+        })))
+    }
+}
+pub fn compile(source: String) -> Result<Design> {
+    let defs = parser::parse(&source)?;
+    let mut g = Graph {
+        defs: &defs,
+        active: HashSet::new(),
+        done: BTreeMap::new(),
+        depth: 0,
+    };
+    let mut params = Params::new();
+    let mut parts = BTreeMap::new();
+    for (key, d) in &defs {
+        let v = g.resolve(key)?;
+        match d.decl.as_str() {
+            "param" => {
+                params.insert(key.clone(), v.num().map_err(|e| e.at(d.expr.line, key))?);
+            }
+            "part" => {
+                if !v.is_solid() {
+                    return Err(invalid("part requires a solid").at(d.expr.line, key));
+                }
+                parts.insert(key.clone(), v);
+            }
+            _ => (),
+        }
+    }
+    if parts.is_empty() {
+        return Err(invalid("declare at least one part"));
+    }
+    Ok(Design {
+        source,
+        params,
+        parts,
+    })
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn changes() {
+        let s = "# 尺寸\nparam t = 3 # mm\nparam b=2^3+sin(90)+t\npart a=box(2, b,t)";
+        let updated = set(s, &Params::from([("t".into(), 4.)])).unwrap();
+        assert_eq!(updated, s.replace("3 #", "4 #"));
+        assert_eq!(compile(updated).unwrap().params["b"], 13.)
+    }
+    #[test]
+    fn errors() {
+        for s in [
+            "part a=box(b,1,2)\nlet b=a",
+            "param t=NaN; part a=box(1,1,1)",
+            "part x=box(foo,1,1)",
+            "part x=exec(hi)",
+            "part a=box(1/0,2,3)",
+            "part x=box(",
+            "part bad=linear(2,(1,2))",
+            "let bad=cyl(d=2); part ok=box(1,2,3)",
+            "part bad=extrude(box(3,3,3),1)",
+            "part bad=box(1,2,3)|add(rect(1,1))",
+            "part bad=box(1,2,3)|rotate(bogus,90)",
+        ] {
+            assert!(compile(s.into()).is_err(), "{s}")
+        }
+    }
+}

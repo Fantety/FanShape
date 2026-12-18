@@ -1,0 +1,27 @@
+(* ForgeScript v0.1. UTF-8, ASCII names, case sensitive. Whitespace and
+   comments separate tokens. A newline is required between consecutive
+   declarations unless a semicolon is present. Expressions may span lines. *)
+source      = declaration, { separator, declaration }, [ ";" ] ;
+separator   = ";" | ? a line break between complete declarations ? ;
+declaration = ("param" | "let" | "part"), name, "=", expression ;
+expression  = sum, { "|", call } ;
+sum         = product, { ("+" | "-"), product } ;
+product     = unary, { ("*" | "/"), unary } ;
+unary       = ("+" | "-"), unary | power ;
+power       = atom, [ "^", unary ] ;
+atom        = number | name | call | "(", [ items ], ")" | "[", [ items ], "]" ;
+items       = expression, { ",", expression }, [ "," ] ;
+call        = name, "(", [ argument, { ",", argument }, [ "," ] ], ")" ;
+argument    = [ name, comparison ], expression ;
+comparison  = "=" | "<" | ">" | "<=" | ">=" ;
+number      = (digits, [ ".", [ digits ] ] | ".", digits),
+              [ ("e" | "E"), [ "+" | "-" ], digits ] ;
+digits      = digit, { digit } ;
+name        = letter, { letter | digit } ;
+letter      = "_" | ? ASCII letter ? ;
+digit       = ? ASCII digit ? ;
+comment     = "#", { ? any UTF-8 character except LF ? } ;
+(* At least one part is required. A single item in parentheses is grouped.
+   Two or more items make a tuple. Keyword arguments follow positional ones.
+   Inequalities apply only to numeric properties in edges(...).
+   Parameter and operation types are checked by induforge-lang. *)

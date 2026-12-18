@@ -1,0 +1,9 @@
+param od = 100
+param id = 40
+param t = 12
+param pcd = 76
+param count = 6
+part flange = cyl(d=od, h=t)
+  | hole(d=id, depth=through)
+  | hole(d=8, at=radial(count, r=pcd/2), tag=bolts)
+  | chamfer(top_outer, 1)

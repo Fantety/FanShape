@@ -1,0 +1,348 @@
+//! Exercise the distributed binary, including its real child, pipe and OCCT DLLs.
+use induforge_kernel::{Format, Kernel};
+use induforge_occt::OcctKernel;
+use serde_json::{Value as Json, json};
+use std::{
+    fs,
+    io::{BufRead, BufReader, Write},
+    path::Path,
+    process::{Child, ChildStdout, Command, Stdio},
+};
+const EXE: &str = env!("CARGO_BIN_EXE_induforge");
+const SOURCE: &str = "# 参数保留\r\nparam t = 2*3 # mm\r\nlet h=t+1\r\npart a=box(32,20,h) | hole(d=5)\r\npart b=cyl(4,5,at=(50,0,0))\r\n";
+struct Mcp {
+    child: Child,
+    reader: BufReader<ChildStdout>,
+    id: u32,
+}
+impl Mcp {
+    fn new(cwd: &Path) -> Self {
+        Self::with_timeout(cwd, 60_000)
+    }
+    fn with_timeout(cwd: &Path, milliseconds: u64) -> Self {
+        let mut child = Command::new(EXE)
+            .env("INDUFORGE_TIMEOUT_MS", milliseconds.to_string())
+            .arg("mcp")
+            .current_dir(cwd)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let reader = BufReader::new(child.stdout.take().unwrap());
+        let mut server = Self {
+            child,
+            reader,
+            id: 0,
+        };
+        let init=server.rpc("initialize",json!({"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"1"}}));
+        assert_eq!(init["serverInfo"]["name"], "induforge");
+        writeln!(
+            server.child.stdin.as_mut().unwrap(),
+            "{}",
+            json!({"jsonrpc":"2.0","method":"notifications/initialized"})
+        )
+        .unwrap();
+        server
+    }
+    fn rpc(&mut self, method: &str, params: Json) -> Json {
+        self.id += 1;
+        writeln!(
+            self.child.stdin.as_mut().unwrap(),
+            "{}",
+            json!({"jsonrpc":"2.0","id":self.id,"method":method,"params":params})
+        )
+        .unwrap();
+        let mut line = String::new();
+        self.reader.read_line(&mut line).unwrap();
+        let r: Json = serde_json::from_str(&line)
+            .unwrap_or_else(|e| panic!("stdout is not JSON: {e} {line}"));
+        assert_eq!(r["id"], self.id, "{r}");
+        assert!(r.get("error").is_none(), "{r}");
+        r["result"].clone()
+    }
+    fn call(&mut self, name: &str, args: Json) -> Json {
+        let r = self.rpc("tools/call", json!({"name":name,"arguments":args}));
+        let data = &r["structuredContent"];
+        assert_eq!(r["isError"], data.get("error").is_some());
+        data.clone()
+    }
+}
+impl Drop for Mcp {
+    fn drop(&mut self) {
+        self.child.stdin.take();
+        let _ = self.child.wait();
+    }
+}
+#[test]
+fn end_to_end_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let mut m = Mcp::new(root);
+    let list = m.rpc("tools/list", json!({}));
+    assert_eq!(
+        list["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["eval", "inspect", "tx", "export"]
+    );
+    for topic in [
+        "features",
+        "parameters",
+        "core",
+        "profiles",
+        "patterns",
+        "selectors",
+        "validation",
+        "export",
+    ] {
+        assert!(m.call("inspect", json!({"topic":topic}))["spec"].is_string());
+    }
+    let r=m.rpc("tools/call",json!({"name":"eval","arguments":{"code":SOURCE,"size":256,"part":"a","out":["图纸.iforge","a.step","a.brep","a.stl","a.png"]}}));
+    assert_eq!(r["isError"], false, "{}", r["structuredContent"]);
+    let first = &r["structuredContent"];
+    assert_eq!(first["revision"], 1);
+    assert_eq!(first["exports"].as_array().unwrap().len(), 5);
+    assert!(
+        r["content"][1]["data"]
+            .as_str()
+            .unwrap()
+            .starts_with("iVBOR")
+    );
+    let png = fs::read(root.join("a.png")).unwrap();
+    assert_eq!(&png[16..24], &[0, 0, 1, 0, 0, 0, 1, 0]);
+    let stl = fs::read(root.join("a.stl")).unwrap();
+    assert_eq!(
+        stl.len(),
+        84 + 50 * u32::from_le_bytes(stl[80..84].try_into().unwrap()) as usize
+    );
+    let k = OcctKernel::new().unwrap();
+    for (path, format) in [("a.step", Format::Step), ("a.brep", Format::Brep)] {
+        let s = k.read(&root.join(path), format).unwrap();
+        let info = k.analyze(&s, true).unwrap();
+        assert_eq!(info.solids, 1);
+        assert!((info.volume - (32. * 20. - 6.25 * std::f64::consts::PI) * 7.).abs() < 1e-6);
+    }
+    assert_eq!(
+        m.call("inspect", json!({"lint":true}))["parts"],
+        first["parts"]
+    );
+    assert_eq!(
+        m.call(
+            "inspect",
+            json!({"query":{"kind":"distance","a":"a","b":"b"}})
+        )["distance"],
+        30.
+    );
+    assert_eq!(
+        m.call("tx", json!({"action":"checkpoint","tag":"good"}))["checkpoint"],
+        "good"
+    );
+    let d = m.call("eval", json!({"set":{"t":10}}));
+    assert_eq!(d["revision"], 2);
+    assert_eq!(d["changed"]["t"], json!([6., 10.]));
+    assert_eq!(d["stale"].as_array().unwrap().len(), 5);
+    assert!(d["parts"].get("b").is_none());
+    assert_eq!(d["parts"]["a"]["size"][2], 11.);
+    for args in [
+        json!({"set":{"t":-1}}),
+        json!({"code":"part t=box(2,3,4) | fillet(vertical,10)"}),
+        json!({"code":"let a=b;let b=a"}),
+        json!({"paths":["ignored.png"]}),
+        json!({"code":SOURCE,"file":"x.iforge"}),
+    ] {
+        let bad = m.call("eval", args);
+        assert_eq!(bad["state_changed"], false, "{bad}");
+        assert_eq!(bad["revision"], 2);
+    }
+    assert_eq!(m.call("inspect", json!({}))["params"]["t"], 10.);
+    let r = m.call(
+        "export",
+        json!({"paths":["图纸.iforge","bad.xyz","nonexistent/x.step"]}),
+    );
+    assert_eq!(r["error"]["code"], "E_EXPORT");
+    assert_eq!(r["exports"], json!(["图纸.iforge"]));
+    assert_eq!(r["failures"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        fs::read_to_string(root.join("图纸.iforge")).unwrap(),
+        SOURCE.replace("2*3", "10")
+    );
+    assert_eq!(
+        m.call("tx", json!({"action":"rollback","tag":"good"}))["revision"],
+        3
+    );
+    assert_eq!(m.call("inspect", json!({}))["parts"], first["parts"]);
+    assert_eq!(m.call("tx", json!({"action":"undo"}))["revision"], 4);
+    assert_eq!(m.call("inspect", json!({}))["params"]["t"], 10.);
+    let r = m.call(
+        "eval",
+        json!({"file":"图纸.iforge","set":{"t":12},"out":["图纸.iforge","again.step"]}),
+    );
+    assert_eq!(r["state_changed"], true);
+    assert_eq!(r["exports"], json!(["again.step"]));
+    assert_eq!(r["error"]["code"], "E_EXPORT");
+    assert_eq!(
+        fs::read_to_string(root.join("图纸.iforge")).unwrap(),
+        SOURCE.replace("2*3", "10")
+    );
+    assert_eq!(m.call("inspect", json!({}))["params"]["t"], 12.);
+    assert_eq!(m.call("tx", json!({"action":"reset"}))["active"], false);
+    assert!(m.call("inspect", json!({})).get("error").is_some());
+    assert!(fs::read_dir(root).unwrap().all(|e| {
+        !e.unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with(".ifg-")
+    }));
+}
+#[test]
+fn worker_loss_does_not_replay_candidate() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut a = Mcp::new(dir.path());
+    let mut b = Mcp::new(dir.path());
+    assert_eq!(a.call("eval", json!({"code":SOURCE}))["revision"], 1);
+    assert_eq!(
+        b.call("eval", json!({"code":SOURCE,"set":{"t":8}}))["revision"],
+        1
+    );
+    // Target only this test's child worker, not other InduForge processes.
+    let kill = format!(
+        r#"$w=@(Get-CimInstance Win32_Process -Filter "ParentProcessId = {} AND Name = 'induforge.exe'"); if($w.Count -ne 1 -or $w[0].CommandLine -notmatch '__worker'){{exit 1}}; Stop-Process -Id $w[0].ProcessId -Force -ErrorAction Stop"#,
+        a.child.id()
+    );
+    assert!(
+        Command::new("pwsh")
+            .args(["-NoProfile", "-Command", &kill])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let fail = a.call("eval", json!({"set":{"t":12}}));
+    assert_eq!(fail["error"]["code"], "E_KERNEL");
+    assert_eq!(fail["state_changed"], false);
+    assert_eq!(a.call("inspect", json!({}))["params"]["t"], 6.);
+    assert_eq!(a.call("inspect", json!({}))["parts"]["a"]["size"][2], 7.);
+    assert_eq!(b.call("inspect", json!({}))["params"]["t"], 8.);
+    assert_eq!(a.call("eval", json!({"set":{"t":9}}))["revision"], 2);
+}
+#[test]
+fn cli_stdin_unicode_and_exit_codes() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("设计 文件");
+    fs::create_dir(&root).unwrap();
+    let mut p = Command::new(EXE)
+        .current_dir(&root)
+        .args([
+            "eval",
+            "-",
+            "--json",
+            "--out",
+            "零件.step",
+            "--out",
+            "零件.brep",
+            "--save",
+            "源.iforge",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    p.stdin
+        .take()
+        .unwrap()
+        .write_all(SOURCE.as_bytes())
+        .unwrap();
+    let out = p.wait_with_output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    for (args, code) in [
+        (vec!["eval", "--code", "part a=("], 2),
+        (
+            vec!["eval", "--code", "part a=box(4,4,4)|fillet(vertical,20)"],
+            3,
+        ),
+        (vec!["eval", "源.iforge", "--out", "a.xyz"], 5),
+        (vec!["lint", "源.iforge"], 0),
+    ] {
+        let r = Command::new(EXE)
+            .current_dir(&root)
+            .args(&args)
+            .arg("--json")
+            .output()
+            .unwrap();
+        assert_eq!(
+            r.status.code(),
+            Some(code),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&r.stdout)
+        );
+        assert!(serde_json::from_slice::<Json>(&r.stdout).is_ok());
+    }
+    let r = Command::new(EXE)
+        .env("INDUFORGE_TIMEOUT_MS", "0")
+        .args(["doctor", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(r.status.code(), Some(4));
+}
+#[test]
+fn portable_probe_checks_exchange() {
+    let out = Command::new(EXE)
+        .args(["doctor", "--json"])
+        .output()
+        .unwrap();
+    let r: Json = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(out.status.success(), "{r}");
+    assert_eq!(r["roundtrip"], json!(["step", "brep"]));
+}
+#[test]
+fn argument_errors_are_machine_readable() {
+    for args in [
+        vec!["eval", "--set", "bad"],
+        vec!["eval", "file.iforge", "--code", "part test=box(1,1,1)"],
+        vec!["inspect", "file.iforge", "--query", "{bad"],
+    ] {
+        let r = Command::new(EXE)
+            .args(&args)
+            .arg("--json")
+            .output()
+            .unwrap();
+        assert_eq!(r.status.code(), Some(2));
+        let v: Json = serde_json::from_slice(&r.stdout).unwrap();
+        assert_eq!(v["error"]["code"], "E_TYPE");
+        assert_eq!(v["state_changed"], false);
+    }
+}
+
+#[test]
+fn deadline_replays_last_commit_and_accepts_next_edit() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut m = Mcp::with_timeout(dir.path(), 1500);
+    let first = m.call("eval", json!({"code":SOURCE}));
+    assert_eq!(first["revision"], 1, "{first}");
+    // This design takes substantially longer than a second to rebuild. The
+    // previous design remains cheap to replay under the same deadline.
+    let result = m.call(
+        "eval",
+        json!({"code":"part heavy=box(500,500,5) | hole(d=2,at=grid(32,32,450,450))"}),
+    );
+    assert_eq!(result["error"]["code"], "E_KERNEL", "{result}");
+    assert!(
+        result["error"]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("timeout")
+    );
+    assert_eq!(result["state_changed"], false);
+    let recovered = m.call("inspect", json!({"lint":true}));
+    assert_eq!(recovered["revision"], 1);
+    assert_eq!(recovered["parts"], first["parts"]);
+    let edited = m.call("eval", json!({"set":{"t":11}}));
+    assert_eq!(edited["revision"], 2);
+    assert_eq!(edited["parts"]["a"]["size"][2], 12.);
+}

@@ -1,0 +1,8 @@
+[package]
+name="induforge-render"
+version.workspace=true
+edition.workspace=true
+
+[dependencies]
+induforge-kernel.workspace=true
+png="0.17"

@@ -1,0 +1,43 @@
+# Cargo build output, local OCCT SDK and packaging output
+/target/
+
+# Other local build, runtime and distribution directories
+/build/
+/dist/
+/out/
+/artifacts/
+/runtime/
+
+# Local OCCT SDK installations (the default target/occt is ignored above)
+/occt/
+/.occt/
+/occt-*/
+/opencascade-*/
+/3rdparty/
+/3rdparty-*/
+/sdk/
+
+# Local native binaries and build intermediates
+*.dll
+*.exe
+*.pdb
+*.lib
+*.exp
+*.obj
+*.ilk
+*.idb
+*.opensdf
+*.sdf
+
+# Release archives and checksums
+*.zip
+*.zip.sha256
+*.7z
+*.tar.gz
+*.tgz
+
+# Generated geometry exports (keep the authoritative .iforge sources)
+*.step
+*.stp
+*.brep
+*.stl

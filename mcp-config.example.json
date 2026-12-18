@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "induforge": {
+      "command": "C:/path/to/InduForge-0.1.0-windows-x64/induforge.exe",
+      "args": ["mcp"],
+      "env": {}
+    }
+  }
+}

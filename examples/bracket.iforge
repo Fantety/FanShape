@@ -1,0 +1,7 @@
+param t = 6
+let outline = polygon([(0,0),(60,0),(60,t),(t,t),(t,50),(0,50)])
+part bracket = extrude(outline,40,axis=y)
+  | mirror(z) | move(-30,-20,0)
+  | cut(cyl(4,t+2,at=(12,0,t/2)))
+  | hole(d=8,face=left,at=(30,0))
+

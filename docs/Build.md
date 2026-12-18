@@ -1,0 +1,50 @@
+# 开发与发布
+
+## 构建
+
+源码构建目标是 Windows x64 MSVC。准备 Rust 2024 Edition 工具链、Visual Studio C++ x64 工具、CMake 3.24 或以上、PowerShell 7.2 或以上。`runtime.ps1` 用 `vswhere` 和 `dumpbin` 查找传递依赖。首次联网可在项目根目录运行下列命令。
+
+```powershell
+.\scripts\setup-occt.ps1
+cargo fetch --locked --target x86_64-pc-windows-msvc
+cargo build --locked --offline
+.\target\debug\induforge.exe doctor --json
+```
+
+下载清单为 `scripts/occt.json`。默认缓存位于 `target/occt`。离线准备可用 `./scripts/setup-occt.ps1 -Archive D:\cache\occt-combined-release-no-pch.zip`，会核对 ZIP 的 SHA-256 并解开嵌套包。也可设置 `$env:INDUFORGE_OCCT_DIR = 'D:\sdk\occt-combined'` 指向已核验的解压根目录，包含 `opencascade-8.0.2-vc14-64` 与 `3rdparty-vc14-64` 两个子目录。外部目录由提供者保证来源，编译时另外检查 OCCT 版本。离线构建还需要本地 Cargo 缓存。
+
+## 分层及执行
+
+`induforge-lang` 将声明解析成带位置的表达式，按命名引用递归求值并缓存，当前求值栈用于发现循环。操作注册表管理位置参数、必要参数、类型与按需文档。`induforge-core` 用已求值的表达式比较各个命名零件，重建变化项。`induforge-inspect` 负责设计校验，`induforge-render` 负责 CPU 光栅化及 STL。
+
+`induforge-kernel` 以一个 `Kernel` trait、关联句柄类型及 `Op` 枚举定义几何边界。`induforge-occt` 通过绝对路径加载 `forge_occt.dll`，拥有本会话的句柄，跨会话传递会失败。`native/occt-bridge` 内部持有 OCCT 对象，负责 C++ 异常转换、原生内存回收与 B-Rep 运算。精确测量关闭三角网格路径。渲染网格的线性偏差设为 0.05 mm。选择器数值相等使用 10⁻⁶ 的绝对容差。回归比较基础尺寸的绝对误差 0.001 mm 和面积、体积的相对误差 10⁻⁶。
+
+CLI 和 MCP 共用 `Session`。主进程保存源文件和修订，在同一可执行程序的隐藏子进程内运行建模。双方通过已连接的本地 Windows 命名管道传递长度前缀 JSON 帧。每次请求默认限时 60 秒，可用环境变量 `INDUFORGE_TIMEOUT_MS` 调整。子进程异常或超时会触发恢复，重放最后提交的源。失败请求交由调用方处理。进程隔离用于故障恢复，文件访问仍使用当前 Windows 账户。
+
+## 回归与打包
+
+```powershell
+cargo fmt --all -- --check
+cargo clippy --locked --offline --workspace --all-targets -- -D warnings
+cargo test --locked --offline --workspace
+.\scripts\package.ps1
+.\scripts\benchmark.ps1 -Samples 7
+```
+
+`crates/induforge-occt/tests/geometry.rs` 验证解析体积、面积、尺寸、精确交换与三角化隔离。`crates/induforge-core/tests/designs.rs` 覆盖工作面、剖切、阵列、机械特征、异常几何和缓存。`crates/induforge-cli/tests/workflow.rs` 启动真实进程，使用本机 CIM 查询该测试创建的子进程并定向结束它，以验证故障恢复。基准方法见源码仓库 `benchmarks/README.md`。
+
+打包脚本先测试和构建 release，再从 `runtime/dlls.txt` 复制依赖，添加 Rust 依赖许可证、逐文件 SHA-256 和版本信息。`induforge.exe` 直接导入的 CRT 在程序旁也保留一份。发行物为 `target/dist/InduForge-0.1.0-windows-x64.zip` 和同名 `.zip.sha256`。压缩后从新目录解压，清除 SDK 环境变量并缩减 PATH，用 `tests/verify.ps1` 在独立工作目录运行测试。验收模型保存在 `target/acceptance`。
+
+## 独立 Windows 离线验收
+
+准备没有开发工具、CAD 和 Python 的全新 Windows x64 主机，断开网络，仅复制 ZIP 和校验文件。用系统 PowerShell 在包含这两个文件的目录执行以下命令。
+
+```powershell
+$zip = 'InduForge-0.1.0-windows-x64.zip'
+$expected = ((Get-Content -Encoding UTF8 "$zip.sha256" -Raw) -split '\s+')[0]
+if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $expected) { throw 'SHA-256 mismatch' }
+Expand-Archive -LiteralPath $zip -DestinationPath .\check
+.\check\InduForge-0.1.0-windows-x64\verify.ps1
+```
+
+记录系统版本、程序返回码和所有 `PASS` 输出。开发机解压测试仍可访问系统文件和已安装的系统运行库，干净主机验收需要单独记录。

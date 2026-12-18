@@ -1,0 +1,23 @@
+[workspace]
+members = ["crates/*"]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+
+[workspace.dependencies]
+induforge-cli = {path="crates/induforge-cli"}
+induforge-lang = {path="crates/induforge-lang"}
+induforge-inspect = {path="crates/induforge-inspect"}
+induforge-core = {path="crates/induforge-core"}
+induforge-mcp = {path="crates/induforge-mcp"}
+induforge-render = {path="crates/induforge-render"}
+serde = { version = "1", features = ["derive", "rc"] }
+serde_json = {version="1", features=["float_roundtrip"]}
+induforge-kernel = {path="crates/induforge-kernel"}
+induforge-occt = {path="crates/induforge-occt"}
+
+[profile.release]
+strip = true
+

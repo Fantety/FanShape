@@ -1,0 +1,270 @@
+//! Bounded Pratt parser. Keep byte offsets for non-destructive parameter edits.
+use super::*;
+use std::ops::Range;
+#[derive(Clone, Debug)]
+pub struct Expr {
+    pub line: usize,
+    pub span: Range<usize>,
+    pub kind: Kind,
+}
+#[derive(Clone, Debug)]
+pub enum Kind {
+    Number(f64),
+    Name(String),
+    List(Vec<Expr>),
+    Binary(char, Box<Expr>, Box<Expr>),
+    Call(String, Vec<(String, Expr)>),
+}
+pub struct Def {
+    pub decl: String,
+    pub expr: Expr,
+}
+#[derive(Clone)]
+struct Token<'a> {
+    s: &'a str,
+    line: usize,
+    start: usize,
+}
+struct Parser<'a> {
+    tokens: Vec<Token<'a>>,
+    i: usize,
+    depth: usize,
+}
+fn lex(s: &str) -> Result<Vec<Token<'_>>> {
+    let mut i = 0;
+    let mut line = 1;
+    let mut out = vec![];
+    let b = s.as_bytes();
+    while i < b.len() {
+        let start = i;
+        let c = b[i];
+        i += 1;
+        match c {
+            b'\n' => {
+                line += 1;
+                continue;
+            }
+            b' ' | b'\r' | b'\t' => continue,
+            b'#' => {
+                while i < b.len() && b[i] != b'\n' {
+                    i += 1
+                }
+                continue;
+            }
+            b'a'..=b'z' | b'A'..=b'Z' | b'_' => {
+                while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_') {
+                    i += 1
+                }
+            }
+            b'0'..=b'9' | b'.' => {
+                while i < b.len() && (b[i].is_ascii_digit() || b[i] == b'.') {
+                    i += 1
+                }
+                if matches!(b.get(i), Some(b'e' | b'E')) {
+                    i += 1;
+                    if matches!(b.get(i), Some(b'-' | b'+')) {
+                        i += 1
+                    }
+                    while i < b.len() && b[i].is_ascii_digit() {
+                        i += 1
+                    }
+                }
+            }
+            b'<' | b'>' => {
+                if b.get(i) == Some(&b'=') {
+                    i += 1
+                }
+            }
+            _ if b"=|+-*/^()[],;".contains(&c) => (),
+            _ => return Err(Error::parse(line, "unexpected character")),
+        };
+        out.push(Token {
+            s: &s[start..i],
+            line,
+            start,
+        });
+        if out.len() > 32768 {
+            return Err(Error::parse(line, "token limit exceeded"));
+        }
+    }
+    out.push(Token {
+        s: "",
+        line,
+        start: s.len(),
+    });
+    Ok(out)
+}
+fn ident(s: &str) -> bool {
+    s.as_bytes()
+        .first()
+        .is_some_and(|c| c.is_ascii_alphabetic() || *c == b'_')
+}
+impl<'a> Parser<'a> {
+    fn token(&self) -> &Token<'a> {
+        &self.tokens[self.i]
+    }
+    fn peek(&self) -> &'a str {
+        self.token().s
+    }
+    fn eat(&mut self, s: &str) -> bool {
+        if self.peek() == s {
+            self.i += 1;
+            true
+        } else {
+            false
+        }
+    }
+    fn need(&mut self, s: &str) -> Result<()> {
+        if self.eat(s) {
+            Ok(())
+        } else {
+            Err(Error::parse(
+                self.token().line,
+                format!("expected {s}, got '{}'", self.peek()),
+            ))
+        }
+    }
+    fn name(&mut self) -> Result<String> {
+        let t = self.peek();
+        if !ident(t) {
+            return Err(Error::parse(self.token().line, "expected identifier"));
+        }
+        self.i += 1;
+        Ok(t.into())
+    }
+    fn end(&self) -> usize {
+        let t = &self.tokens[self.i - 1];
+        t.start + t.s.len()
+    }
+    fn expr(&mut self, min: u8) -> Result<Expr> {
+        self.depth += 1;
+        let Token { s, line, start } = self.token().clone();
+        if self.depth > 64 || s.is_empty() {
+            return Err(Error::parse(
+                line,
+                "expected expression or too deeply nested",
+            ));
+        }
+        self.i += 1;
+        let kind = match s {
+            "(" | "[" => {
+                let close = if s == "(" { ")" } else { "]" };
+                let mut a = vec![];
+                while self.peek() != close {
+                    a.push(self.expr(0)?);
+                    if !self.eat(",") {
+                        break;
+                    }
+                }
+                self.need(close)?;
+                if s == "(" && a.len() == 1 {
+                    a.remove(0).kind
+                } else {
+                    Kind::List(a)
+                }
+            }
+            "-" | "+" => Kind::Binary(
+                s.chars().next().unwrap(),
+                Box::new(Expr {
+                    line,
+                    span: start..start,
+                    kind: Kind::Number(0.),
+                }),
+                Box::new(self.expr(6)?),
+            ),
+            _ if ident(s) => {
+                if self.eat("(") {
+                    let mut args = vec![];
+                    while self.peek() != ")" {
+                        let mut key = String::new();
+                        if ident(self.peek())
+                            && matches!(self.tokens[self.i + 1].s, "=" | "<" | ">" | "<=" | ">=")
+                        {
+                            key = self.name()?;
+                            let cmp = self.peek();
+                            if cmp != "=" {
+                                key.push_str(cmp)
+                            }
+                            self.i += 1;
+                        }
+                        args.push((key, self.expr(0)?));
+                        if !self.eat(",") {
+                            break;
+                        }
+                    }
+                    self.need(")")?;
+                    Kind::Call(s.into(), args)
+                } else {
+                    Kind::Name(s.into())
+                }
+            }
+            _ => Kind::Number(
+                s.parse()
+                    .map_err(|_| Error::parse(line, format!("unexpected token {s}")))?,
+            ),
+        };
+        let mut left = Expr {
+            line,
+            span: start..self.end(),
+            kind,
+        };
+        let mut ops = 0;
+        loop {
+            let (l, r) = match self.peek() {
+                "|" => (1, 2),
+                "+" | "-" => (2, 3),
+                "*" | "/" => (4, 5),
+                "^" => (7, 7),
+                _ => break,
+            };
+            if l < min {
+                break;
+            }
+            ops += 1;
+            if ops > 128 {
+                return Err(Error::parse(line, "expression too long"));
+            }
+            let c = self.peek().chars().next().unwrap();
+            self.i += 1;
+            let right = self.expr(r)?;
+            left = Expr {
+                line,
+                span: start..self.end(),
+                kind: Kind::Binary(c, Box::new(left), Box::new(right)),
+            };
+        }
+        self.depth -= 1;
+        Ok(left)
+    }
+}
+pub fn parse(s: &str) -> Result<BTreeMap<String, Def>> {
+    if s.len() > 1024 * 1024 {
+        return Err(Error::parse(1, "source larger than 1 MiB"));
+    }
+    let mut p = Parser {
+        tokens: lex(s)?,
+        i: 0,
+        depth: 0,
+    };
+    let mut defs = BTreeMap::new();
+    while !p.peek().is_empty() {
+        let line = p.token().line;
+        let decl = p.name()?;
+        if !matches!(decl.as_str(), "param" | "let" | "part") {
+            return Err(Error::parse(line, "expected param, let or part"));
+        }
+        let name = p.name()?;
+        p.need("=")?;
+        let expr = p.expr(0)?;
+        if defs.insert(name.clone(), Def { decl, expr }).is_some() {
+            return Err(Error::parse(line, format!("duplicate name: {name}")));
+        }
+        if !p.eat(";") && !p.peek().is_empty() && p.token().line == p.tokens[p.i - 1].line {
+            return Err(Error::parse(
+                line,
+                "separate declarations with newline or ;",
+            ));
+        }
+    }
+    Ok(defs)
+}
