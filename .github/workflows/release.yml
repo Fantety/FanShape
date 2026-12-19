@@ -2,6 +2,12 @@ name: Release
 on:
   push:
     tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      source_run:
+        description: 'GitHub Release only: original tag-push Release run ID with four successful builds'
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -11,23 +17,88 @@ concurrency:
 
 jobs:
   version:
+    if: github.event_name == 'push' || github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     runs-on: ubuntu-22.04
+    permissions:
+      contents: read
+      actions: read
     outputs:
       version: ${{ steps.tag.outputs.version }}
+      sha: ${{ steps.tag.outputs.sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
       - id: tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_RUN: ${{ inputs.source_run }}
         run: |
+          tag=$GITHUB_REF_NAME
+          if [[ $GITHUB_EVENT_NAME == workflow_dispatch ]]; then
+            [[ $SOURCE_RUN =~ ^[1-9][0-9]*$ ]]
+            api="repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN"
+            gh api "$api" > "$RUNNER_TEMP/source.json"
+            tag=$(jq -er --arg repo "$GITHUB_REPOSITORY" '
+              select(.event == "push" and .status == "completed" and .path == ".github/workflows/release.yml"
+                and .repository.full_name == $repo and .head_repository.full_name == $repo) | .head_branch
+            ' "$RUNNER_TEMP/source.json")
+            [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+            sha=$(git rev-parse "refs/tags/$tag^{commit}")
+            [[ $sha == "$(jq -er .head_sha "$RUNNER_TEMP/source.json")" ]]
+            git merge-base --is-ancestor "$sha" HEAD
+            gh api "$api/jobs?per_page=100" | jq -e --arg sha "$sha" '
+              [.jobs[] | select(.head_sha == $sha and .conclusion == "success") | .name] as $passed |
+              (["version", "build / Build and verify windows-x64", "build / Build and verify linux-x64",
+                "build / Build and verify macos-arm64", "build / Build and verify macos-x64"] - $passed) == []'
+            git checkout --detach "$sha"
+          fi
           version=$(cargo metadata --no-deps --locked --offline --format-version 1 | jq -er '.packages[] | select(.name == "induforge-cli") | .version')
-          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$GITHUB_REF_NAME" == "v$version" ]] || { echo 'Tag must match Cargo version vX.Y.Z'; exit 1; }
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$tag" == "v$version" ]] || { echo 'Tag must match Cargo version vX.Y.Z'; exit 1; }
           echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
   build:
+    if: github.event_name == 'push'
     needs: version
     uses: ./.github/workflows/ci.yml
-  npm:
+  collect:
     needs: [version, build]
+    if: >-
+      !cancelled() && needs.version.result == 'success' &&
+      (needs.build.result == 'success' || (github.event_name == 'workflow_dispatch' && needs.build.result == 'skipped'))
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.version.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: native-*
+          path: target/artifacts
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.source_run || github.run_id }}
+          digest-mismatch: error
+      - name: Verify bundles and generate SHA256SUMS
+        run: node scripts/release.mjs collect "${{ needs.version.outputs.version }}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-files
+          path: target/release-files/
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+  npm:
+    needs: [version, github]
+    if: github.event_name == 'push' && vars.SKIP_NPM != 'true'
     runs-on: ubuntu-22.04
     permissions:
       contents: read
@@ -44,6 +115,7 @@ jobs:
         with:
           pattern: native-*
           path: target/artifacts
+          digest-mismatch: error
       - name: Verify all bundles before publishing any package
         run: |
           npm_version=$(npm --version)
@@ -61,13 +133,6 @@ jobs:
             unset NODE_AUTH_TOKEN
           fi
           node scripts/release.mjs publish "${{ needs.version.outputs.version }}"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: release-files
-          path: target/release-files/
-          if-no-files-found: error
-          compression-level: 0
-          overwrite: true
   registry:
     needs: [version, npm]
     strategy:
@@ -85,7 +150,8 @@ jobs:
           package-manager-cache: false
       - run: node tests/npm-smoke.mjs --registry "${{ needs.version.outputs.version }}"
   github:
-    needs: registry
+    needs: [version, collect]
+    if: "!cancelled() && needs.collect.result == 'success' && needs.version.result == 'success'"
     runs-on: ubuntu-22.04
     permissions:
       contents: write
@@ -99,15 +165,31 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          TAG: v${{ needs.version.outputs.version }}
+          SHA: ${{ needs.version.outputs.sha }}
         run: |
+          set -euo pipefail
           sha256sum -c SHA256SUMS
-          if state=$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft); then
-            if [[ "$state" == false ]]; then
-              gh release download "$GITHUB_REF_NAME" -p SHA256SUMS -O - | cmp - SHA256SUMS
-              exit 0
-            fi
-          else
-            gh release create "$GITHUB_REF_NAME" --verify-tag --draft --generate-notes --title "InduForge $GITHUB_REF_NAME"
+          [[ $(gh api "repos/$GH_REPO/commits/$TAG" --jq .sha) == "$SHA" ]]
+          if ! gh release view "$TAG" --json isDraft >/dev/null; then
+            gh release create "$TAG" --verify-tag --target "$SHA" --draft --generate-notes --title "InduForge $TAG"
           fi
-          gh release upload "$GITHUB_REF_NAME" ./* --clobber
-          gh release edit "$GITHUB_REF_NAME" --draft=false
+          id=$(gh release view "$TAG" --json databaseId --jq .databaseId)
+          api="repos/$GH_REPO/releases/$id"
+          gh api "$api" > "$RUNNER_TEMP/release.json"
+          if jq -e '.draft' "$RUNNER_TEMP/release.json" >/dev/null; then
+            missing=()
+            for file in *; do
+              if ! jq -e --arg name "$file" 'any(.assets[]; .name == $name)' "$RUNNER_TEMP/release.json" >/dev/null; then
+                missing+=("$file")
+              fi
+            done
+            if (( ${#missing[@]} )); then gh release upload "$TAG" "${missing[@]}"; fi
+          fi
+          sha256sum * | sort > "$RUNNER_TEMP/expected"
+          gh api "$api" | jq -er '.assets[] | select(.state == "uploaded") | "\(.digest | ltrimstr("sha256:"))  \(.name)"' | sort > "$RUNNER_TEMP/uploaded"
+          diff -u "$RUNNER_TEMP/expected" "$RUNNER_TEMP/uploaded"
+          if jq -e '.draft' "$RUNNER_TEMP/release.json" >/dev/null; then
+            [[ $(gh api "repos/$GH_REPO/commits/$TAG" --jq .sha) == "$SHA" ]]
+            gh release edit "$TAG" --draft=false
+          fi

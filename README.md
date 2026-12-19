@@ -14,6 +14,8 @@
 
 发布目标为 **Windows x64、Linux x64（glibc）、macOS Apple Silicon 和 Intel**。推荐使用完整 Agent Skill 包，让能够读写本地文件、执行命令的 Agent 负责建模；你只需要安装一次，然后描述需求、查看结果和提出修改。
 
+> **v0.1.0 请从 [GitHub Release](https://github.com/Fantety/InduForge/releases/tag/v0.1.0) 下载。** 当前 npm 平台包和启动器尚未发布。使用 MCP 时请直接运行便携包中的原生程序，无需 Node.js 或 npm。
+
 ### 1. 安装完整 Skill
 
 1. 在 [GitHub Releases](https://github.com/Fantety/InduForge/releases) 选择与平台匹配的 `-skill` 包，核对 `SHA256SUMS`，解压得到 `induforge/` 文件夹。
@@ -27,7 +29,7 @@
 | macOS Apple Silicon | `macos-arm64-skill.tar.gz` | `induforge-mcp-darwin-arm64` |
 | macOS Intel | `macos-x64-skill.tar.gz` | `induforge-mcp-darwin-x64` |
 
-也可以在解压后的父目录运行 `npx skills add ./induforge`。如果通过 npm 安装 Skill，在项目中运行 `npm install <上表对应的平台包名>`，然后 `npx skills sync`，需要独立副本时加 `--copy`。不要将其他系统的原生包同步到本机。macOS 包采用本地 ad-hoc 签名，没有 Apple 公证；浏览器下载的文件可能触发系统安全提示。
+也可以在解压后的父目录运行 `npx skills add ./induforge`。上表中的 npm 平台包发布后，才可在项目中运行 `npm install <上表对应的平台包名>`，然后 `npx skills sync`，需要独立副本时加 `--copy`。不要将其他系统的原生包同步到本机。macOS 包采用本地 ad-hoc 签名，没有 Apple 公证；浏览器下载的文件可能触发系统安全提示。
 
 Skill 自带 CLI、OCCT 运行库、手册和示例，不需要另外安装 CAD 软件、配置 PATH 或接入 MCP。模型和导出文件应保存在你指定的可写工作目录，而不是 Skill 安装目录。
 
@@ -64,22 +66,20 @@ Agent 负责将需求转成参数化设计、调用内核建模、检查几何�
 
 如果希望 Agent 使用持续的建模会话、检查点和回滚，可以接入 MCP。完整 Skill 不要求配置 MCP，两种方式按需选择。
 
-使用 Node.js 22.20+（推荐 24）和 npm，执行 `npx -y induforge-mcp` 启动 stdio 服务。首次运行需要访问 npm，保留 optional dependencies。支持 `mcpServers` 的客户端配置如下：
+下载并完整解压不带 `-skill` 的便携包，或复用完整 Skill。参考包内 `mcp-config.example.json`，将 `command` 设置为 `manifest.json` 所列 `cli` 的绝对路径，`args` 设为 `["mcp"]`。保留旁边的运行库和 `runtime/`。以下示例中的路径请按实际位置替换，Windows 可写成 `C:/Tools/InduForge/induforge.exe`。
 
 ```json
 {
   "mcpServers": {
     "induforge": {
-      "command": "npx",
-      "args": ["-y", "induforge-mcp"]
+      "command": "/absolute/path/to/induforge",
+      "args": ["mcp"]
     }
   }
 }
 ```
 
-需要固定版本时使用 `induforge-mcp@0.1.0` 等已发布版本。Windows 客户端如无法直接调用 `npx`，可改用 `"command": "cmd"` 和 `"args": ["/c", "npx", "-y", "induforge-mcp"]`。
-
-**离线或不使用 Node.js**：下载并完整解压不带 `-skill` 的便携包，或复用 Skill。将 `command` 改为包内 `manifest.json` 所列 `cli` 的绝对路径，`args` 改为 `["mcp"]`，保留旁边的运行库和 `runtime/`。各离线包也包含对应的 `mcp-config.example.json`。
+**npm 入口发布后**，也可以使用 Node.js 22.20+（推荐 24）和 npm，将 `command` 改为 `npx`，`args` 改为 `["-y", "induforge-mcp"]`。首次运行需要访问 npm，保留 optional dependencies。
 
 连接后仍然直接向 Agent 描述建模需求，它会调用建模、检查、事务和导出工具。首次使用时可让 Agent 先读取 [Skill 指南](skills/induforge/SKILL.md)；其中包含建模规则和检查流程，接口细节见 [Agent 参考](docs/Agent.md)。MCP 服务拥有本地文件访问权限，仅向受信任的客户端开放。
 

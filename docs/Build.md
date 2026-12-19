@@ -72,10 +72,12 @@ cargo test --locked --offline --workspace
 ### GitHub Actions 发布
 
 1. PR、推送 `master` 和手动运行 **Native CI** 都会并行构建四个平台，不发布。可下载 `native-<平台>` 的 Actions artifact 验收。SDK 缓存键包含目标、编译器、OCCT 固定信息和 CMake 配置。
-2. 首发之前在 GitHub Actions Secrets 中配置短期、允许创建公开包和自动发布的 npm granular token `NPM_TOKEN`。勿写入仓库。确认 npm 包名可用、第三方材料和分发权限；即使 GitHub 仓库私有，npm 产物也将公开。
+2. 仅发布 GitHub 安装包时，将仓库 Actions 变量 `SKIP_NPM` 设为 `true`，无需 npm 凭据。若启用 npm，首发之前在 GitHub Actions Secrets 中配置短期、允许创建公开包和自动发布的 npm granular token `NPM_TOKEN`。勿写入仓库。确认 npm 包名可用、第三方材料和分发权限；即使 GitHub 仓库私有，npm 产物也将公开。
 3. 在工作区根 `Cargo.toml` 更新版本并同步 `Cargo.lock`。合入并验证后推送对应 `vX.Y.Z` 标签，例如 `git tag v0.1.0`、`git push origin v0.1.0`。建议通过仓库规则限制版本标签的创建与修改。只有匹配 Cargo 版本的标签能发布。
-4. `release.yml` 复用 CI，汇总并校验所有文件。按顺序发布 `induforge-occt-source`、四个平台包（见 `npm/platforms.json`） 和 `induforge-mcp`。所有包使用同一个项目版本。四台新 Runner 通过 `npx -y induforge-mcp@<版本>` 后才公开 GitHub Release 和 `SHA256SUMS`。npm 不支持跨包原子发布；发布中断时优先在原 Actions 运行中选择 **Re-run failed jobs**，复用相同构建产物。已存在的版本必须与本地 SHA-512 integrity 一致，冲突时停止，不能覆盖或盲目重打标签。
+4. `release.yml` 等待四端 CI 通过，汇总并校验所有文件。先上传 GitHub Release 草稿，比对远端资产与本地 SHA-256，完全一致才公开。之后若启用 npm，按顺序发布 `induforge-occt-source`、四个平台包（见 `npm/platforms.json`）和 `induforge-mcp`，由四台新 Runner 验证 `npx -y induforge-mcp@<版本>`。npm 失败不会撤回 GitHub Release。npm 不支持跨包原子发布；发布中断时优先在原运行中选择 **Re-run failed jobs**，复用相同产物。已存在的版本必须与本地 SHA-512 integrity 一致，冲突时停止，不能覆盖或盲目重打标签。
 5. 首发成功后分别在六个 npm 包的 Trusted Publisher 中选择 GitHub Actions，设置组织或用户 `Fantety`、仓库 `InduForge`、工作流 `release.yml`、允许直接 publish，不指定 Environment。移除 GitHub Secret 并在 npm 撤销临时令牌。之后由发布任务使用 OIDC，只有公开仓库启用 provenance。详见 [npm 可信发布](https://docs.npmjs.com/trusted-publishers/)。
+
+**仅补发 GitHub Release**：如果原标签已通过全部构建但未公开安装包，在默认分支执行 `gh workflow run release.yml --ref master -f source_run=<原发布运行数字 ID>`。只接受本仓库已结束的 `release.yml` 标签推送，核对原任务、标签 SHA、默认分支历史和 Cargo 版本，使用未过期的四份原始 `native-*` artifact，不重编、不改标签、不发布 npm。已有同名资产若校验不一致会停止。
 
 **发布后暂时查不到版本**：`npm publish` 成功返回后，[npm 发布前扫描](https://github.blog/changelog/2026-07-28-npm-publish-time-malware-scanning-and-dual-use-metadata/) 可能仍未完成。脚本对每个已上传的包最多等待 20 分钟，只重试读取，不重试上传。重跑时如果目标版本暂时返回 404，但 npm 的 `latest` 仍是首发占位版本 `0.0.0-stage` 或已指向目标版本，也会等待。只有目标版本的 `dist.integrity` 与原始 `.tgz` 的 SHA-512 一致才继续。
 
