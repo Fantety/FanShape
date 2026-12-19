@@ -13,6 +13,7 @@
 - 在 `arrayModel` 上分别测量首次 `featuresCold`、同修订重复 `featuresWarm` 和单孔壁面 `adjacency`。再独立导出 STEP，用一次 `externalFeatures` 只读调用识别矩形孔组并校验数量、修订。前三者不读文件，最后一项包含读取、校验及识别。`structured_utf8_bytes` 为首次采样的 `structuredContent` 紧凑重序列化大小，不包含 MCP 外层。对比文本大小、Token、耗时和工作集时须使用相同模型与过滤器。
 
 - `sketchDraft` 在活动零件不变时只读检查 `examples/sketch-sector.iforge`，校验刚性组、弧长、自由度和修订。随后构建扇形板，`sectorEdit` 同时将起始角改为 −35°、弧长改为 104 mm，核对体积 `(半径 × 弧长 / 2 − 孔面积) × 厚度`。这两项分别记录精简文本和完整结构化数据的大小。
+- `shellModel` 和 `loftPassages` 各测一次含校验的完整建模请求（不含导出）。前者以两层圆角矩形柱的体积差校验 `shell-tray`，后者以外锥台减去两条锥形孔道的体积校验 `twin-reducer`。两项都记录 MCP 文本及结构化字节数。
 
 测量结果用于同机、同模型的版本对比。改变硬件、后端版本、负载或设计后需重新测量。
 

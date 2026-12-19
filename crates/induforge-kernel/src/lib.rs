@@ -173,6 +173,16 @@ pub enum Op {
     Member(u32),
     Fillet(f64, Vec<EdgeId>),
     Chamfer(f64, Vec<EdgeId>),
+    /// Signed offset in mm (negative = inward), face IDs local to the input.
+    Shell {
+        offset: f64,
+        openings: Vec<u32>,
+    },
+    /// Section-major single-loop faces: outer, then corresponding holes.
+    LoftRegions {
+        ruled: bool,
+        loops: usize,
+    },
 }
 #[derive(Debug, Clone, Copy)]
 pub enum Format {

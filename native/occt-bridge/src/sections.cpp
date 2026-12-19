@@ -12,6 +12,8 @@
 #include <BRepOffsetAPI_MakePipe.hxx>
 #include <BRepOffsetAPI_ThruSections.hxx>
 #include <BRepTools.hxx>
+#include <BRep_Builder.hxx>
+#include <TopoDS_Compound.hxx>
 #include <GC_MakeArcOfCircle.hxx>
 #include <GProp_GProps.hxx>
 #include <NCollection_List.hxx>
@@ -118,8 +120,12 @@ TopoDS_Face perforate(const std::vector<TopoDS_Face> &faces, const Policy &p) {
   return TopoDS::Face(result(1));
 }
 
-TopoDS_Shape loftSolid(const std::vector<TopoDS_Face> &faces, bool ruled,
-                       const Policy &p) {
+struct LoftBoundary {
+  TopoDS_Compound walls;
+  TopoDS_Shape first, last;
+};
+static TopoDS_Shape makeLoft(const std::vector<TopoDS_Face> &faces, bool ruled,
+                             const Policy &p, LoftBoundary *boundary) {
   check(faces.size() >= 2 && faces.size() <= 32, Status::Feature,
         "loft needs 2..32 sections");
   BRepOffsetAPI_ThruSections loft(true, ruled, p.fuzzy);
@@ -137,7 +143,95 @@ TopoDS_Shape loftSolid(const std::vector<TopoDS_Face> &faces, bool ruled,
   }
   loft.Build();
   check(loft.IsDone(), Status::Feature, "loft failed");
+  if (boundary) {
+    auto &[walls, first, last] = *boundary;
+    BRep_Builder builder;
+    builder.MakeCompound(walls);
+    first = loft.FirstShape();
+    last = loft.LastShape();
+    const auto all = indexOf(loft.Shape(), TopAbs_FACE);
+    check(all.Contains(first) && all.Contains(last) && !first.IsSame(last),
+          Status::Feature, "cannot identify loft end caps");
+    for (int i = 1; i <= all.Extent(); ++i)
+      if (!all(i).IsSame(first) && !all(i).IsSame(last))
+        builder.Add(walls, all(i));
+  }
   return loft.Shape();
+}
+
+TopoDS_Shape loftSolid(const std::vector<TopoDS_Face> &faces, bool ruled,
+                       const Policy &p) {
+  return makeLoft(faces, ruled, p, nullptr);
+}
+
+// The caller supplies the correspondence while sketch-local IDs still exist.
+// Never infer it from the enumeration of wires after a boolean or transform.
+TopoDS_Shape loftRegions(const std::vector<TopoDS_Face> &faces, bool ruled,
+                         double loops, const Policy &p) {
+  check(loops >= 2 && loops <= 64 && std::floor(loops) == loops &&
+            faces.size() % size_t(loops) == 0 && faces.size() / loops >= 2 &&
+            faces.size() / loops <= 32,
+        Status::Feature, "invalid loft section matrix");
+  const auto width = size_t(loops);
+  auto track = [&](size_t j, LoftBoundary *boundary) {
+    std::vector<TopoDS_Face> column;
+    for (size_t i = j; i < faces.size(); i += width)
+      column.push_back(faces[i]);
+    return makeLoft(column, ruled, p, boundary);
+  };
+  auto volume = [&](const TopoDS_Shape &body) {
+    const auto info = summary(body, true, p, true);
+    check(info[0] == 1, Status::Topology, "loft requires one solid per track");
+    return info[1];
+  };
+  LoftBoundary boundary;
+  const auto body = track(0, &boundary);
+  const double stockVolume = volume(body);
+  double removed = 0;
+  NCollection_List<TopoDS_Shape> stock, tools;
+  stock.Append(body);
+  for (size_t j = 1; j < width; ++j) {
+    const auto hole = track(j, nullptr);
+    removed += volume(hole);
+    // End caps are deliberately coplanar. Check separation over the *whole*
+    // transition, not just the sections, including tangent or crossing tracks.
+    auto clear = [&](const TopoDS_Shape &other) {
+      BRepExtrema_DistShapeShape gap(hole, other);
+      return gap.IsDone() && gap.Value() > p.length;
+    };
+    if (!clear(boundary.walls))
+      throw BridgeError(Status::Feature, "hole track " + std::to_string(j) +
+                                             " touches the outer loft wall");
+    size_t k = 0;
+    for (const auto &other : tools) {
+      ++k;
+      if (!clear(other))
+        throw BridgeError(Status::Feature, "hole tracks " + std::to_string(k) +
+                                               " and " + std::to_string(j) +
+                                               " touch or cross; check holes order");
+    }
+    tools.Append(hole);
+  }
+  BRepAlgoAPI_Cut cut;
+  cut.SetArguments(stock);
+  cut.SetTools(tools);
+  cut.SetNonDestructive(true);
+  cut.SetFuzzyValue(p.fuzzy);
+  cut.Build();
+  requireBoolean(cut);
+  const auto result = cut.Shape();
+  for (const auto &cap : {boundary.first, boundary.last}) {
+    const auto &rim = cut.Modified(cap);
+    check(rim.Extent() == 1 && rim.First().ShapeType() == TopAbs_FACE &&
+              indexOf(rim.First(), TopAbs_WIRE).Extent() == int(width),
+          Status::Feature, "loft end cap is missing an opening");
+  }
+  const double actual = stockVolume - volume(result);
+  check(actual > p.volume &&
+            std::abs(removed - actual) <=
+                p.volume + p.relative * removed + p.integration * stockVolume,
+        Status::Measurement, "loft holes not contained; volume mismatch");
+  return result;
 }
 
 // Input: optional local X (zero = deterministic default), start, line/arc

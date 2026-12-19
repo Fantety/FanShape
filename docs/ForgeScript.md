@@ -31,7 +31,7 @@ part plate = box(100, 60, 10)
   | hole(d=6.5, depth=through, at=grid(2, 2, 76, 36))
 ```
 
-`add`、`cut`、`intersect`、`move`、`rotate`、`mirror`、`align`、`hole`、`slot`、`pocket`、`fillet`、`chamfer` 是管道特征。基础实体和 `extrude`、`revolve`、`sweep`、`loft` 可以作为管道输入或独立表达式。
+`add`、`cut`、`intersect`、`move`、`rotate`、`mirror`、`align`、`hole`、`slot`、`pocket`、`shell`、`fillet`、`chamfer` 是管道特征。基础实体和 `extrude`、`revolve`、`sweep`、`loft` 可以作为管道输入或独立表达式。
 
 ## 基础实体和轮廓
 
@@ -111,7 +111,7 @@ part sector = extrude(outline,5)
 
 ### 轮廓和坐标系
 
-- `extrude`、`revolve`、`pocket` 和 `sweep` 每次使用一个完全约束的材料区域，可带孔；`loft` 要求每个截面不带孔。约束重复但相容时可继续。草图内所有未知量都参与自由度检查，包括辅助点和构造几何。
+- `extrude`、`revolve`、`pocket` 和 `sweep` 每次使用一个完全约束的材料区域，可带孔；`loft` 的每个截面同样选一个材料区域，各截面孔数须一致。约束重复但相容时可继续。草图内所有未知量都参与自由度检查，包括辅助点和构造几何。
 - 线段和圆弧按端点连接，允许重排与反向遍历。端点距离阈值为 10⁻⁷ mm。开放链、分叉、重复边、退化几何不能直接成体。`profile` 和 `polygon` 保留原来的自动封口规则。
 - 最多 64 个闭环。两个环的边界间距必须大于 10⁻⁶ mm；相交、重合或相切均失败。按包含层数决定材料，和输入顺序及绕向无关。最外层深度为 0，偶数层是材料，直接内层是孔，孔内的岛是另一材料区域。
 - 只有一个材料区域时默认使用它。多个区域时用 `region(s,id)` 选择外边界上任一曲线名，不用序号，也不能选孔边。每个零件仍只能保留一个实体。下面的两个零件来自同一张草图。
@@ -141,9 +141,40 @@ part transition = loft([section(circle(10)),section(circle(5),upper)],ruled=true
 
 - `path(points)` 以起点开始，跟 1 至 128 段直线或三点圆弧；裸点等价于 `line(end)`。支持空间路径。路径保持开放，不自动封口；不接受零长度、重复顶点或尖角。相邻段必须切向同向连续（G1）。
 - `sweep(profile,path,xdir=...,at=...,z0=...)` 将局部 XY 截面原点放在路径起点，局部 +Z 对齐起始切向。初始 +X 取 `xdir` 在法平面的投影，不能传零向量或与切向平行的向量。缺省参考为世界 +X；当单位切向的 X 分量绝对值 ≥ 0.99 时用 +Y。非对称截面建议显式指定。截面形状固定，不能指定额外草图坐标系。见[带孔弯管](../examples/elbow.iforge)。
-- `section(profile,frame=...,origin=...,u=...,v=...)` 将局部 XY 轮廓放在指定基准。缺省为世界 XY。也可直接把已有坐标系的草图或选区传入放样列表，不再套 `section`。
-- `loft(sections,ruled=false,at=...,z0=...)` 按列表顺序通过 2 至 32 个单环截面。默认尝试光顺过渡，`ruled=true` 在相邻截面间做直纹过渡。相邻截面不得相交或重合。当前自动匹配轮廓方向和起点，不支持手动对应点、导轨、扭转控制或带孔放样。见[锥台](../examples/reducer.iforge)。
-- 二者均生成精确实体并通过既有提交校验。`at` 和 `z0` 只能指定一种。`induforge spec --topic profiles` 可查看签名。
+- `section(profile,frame=...,origin=...,u=...,v=...,holes=...)` 将局部 XY 轮廓放在指定基准。缺省为世界 XY。已有坐标系的草图或选区可以直接传入列表，或用 `section(s,holes=[...])` 指定对应关系，不可再叠加第二个坐标系。
+- `loft(sections,ruled=false,at=...,z0=...)` 按列表顺序通过 2 至 32 个截面。默认尝试光顺过渡，`ruled=true` 在相邻截面间做直纹过渡。相邻截面不得相交或重合。轮廓方向和起点自动调整；暂不支持手动对应顶点、导轨和扭转控制。见[锥台](../examples/reducer.iforge)。
+- 扫掠与放样均生成精确实体并通过既有提交校验。`at` 和 `z0` 只能指定一种。`induforge spec --topic profiles` 可查看签名。
+
+### 带孔放样
+
+每个截面选定一个外环及其直接包含的所有孔。外环之间放样，孔环分别形成贯穿孔道。截面之间不能新增、消失或合并孔道。
+
+- 一个孔时自动对应。多个孔默认按**每个孔环的局部曲线 ID 集合**匹配，忽略声明顺序、遍历方向和临时拓扑编号。若各截面命名不一致，必须显式匹配，不按最近孔心猜测。
+- 显式匹配时，每个 `section` 都要给出 `holes=[...]`。每孔指定该环上任一条曲线的局部 ID，列表的第 n 项与其他截面的第 n 项相连。两个 ID 来自同一孔环、使用外环 ID、遗漏孔、混用显式和隐式匹配都会失败。多区域先用 `region(s,outerId)` 选区。
+- 按空间顺序给出截面，反向放样时将整个截面列表反转，保留各自的 `holes`。环对应不代表不会相交。内核检查孔道间及孔道与外壁的间隙、两端开口数、自交和扣除体积。光顺过渡可能超出各截面的外包尺寸，请复核最终包围盒。
+
+[双通道变径件](../examples/twin-reducer.iforge)中两张草图的孔名和声明顺序不同：
+
+```text
+let lower = section(base,holes=[feed,ret])
+let upper = section(end,origin=(0,0,height),holes=[left_out,right_out])
+part reducer = loft([lower,upper],ruled=true)
+```
+
+## 等厚抽壳
+
+```text
+param wall = 2
+part tray = box(80,50,26) | fillet(vertical,7) | shell(wall)
+part duct = cyl(12,30,at=(70,0,0)) | shell(wall,open=[top,bottom],side=outward)
+```
+
+`shell(t,open=top,side=inward,tag=...)` 在单一实体上按毫米等厚偏置。`t` 必须大于 10⁻⁶ mm。`inward` 保留原外壁并向内挖空；`outward` 以原表面为内壁向外增厚，结果不含原实心材料。相邻偏置面延伸求交，不自动倒圆。开口面由口沿替代，输出仍须为一个有效、封闭、正体积实体。见[按净空定义的托盘](../examples/shell-tray.iforge)。
+
+- `open` 接受一个语义选择器或非空列表。`top/bottom/front/back/left/right` 分别查找世界 +Z/−Z/−Y/+Y/−X/+X 极值平面上外法向一致的唯一平面。倾斜开口可用 `faces(normal=(sin(30),0,cos(30)))`。
+- `faces(normal=...,axis=...,type=...,radius=...,area=...,wires=...,x=...,y=...,z=...,unique=true)` 与 `inspect` 面查询共享等值过滤。`normal` 是平面的有向外法向，`axis` 是无向轴，二者互斥；方向用 `x/y/z` 或非零三元向量。`x/y/z` 筛选面积质心坐标，`wires` 为边界环数。`faces` 与 `edges` 不可互换。
+- 与只读查询不同，抽壳的每个选择器默认要求唯一。用 `open=faces(axis=z,type=plane,unique=false)` 才会取所有匹配面。零匹配、重复选择、全部移除都不允许。每次重建重新选择，不接受面编号。
+- 厚度过大、圆角收缩消失、开口不成立、自交、壁面缺失、无法确认材料所在侧等情况拒绝提交。复杂相交曲面的偏置不保证成功。可减小 `t`、放大原圆角或简化开口后重试。
 
 ## 机械特征
 
@@ -180,7 +211,7 @@ chamfer(edges(type=circle,radius=5,unique=true), 0.5)
 chamfer(edges(from=mounts,rim=top_inner), 0.5)
 ```
 
-命名选择器有 `vertical`、`horizontal`、`top`、`bottom`、`top_outer`、`top_inner`、`bottom_outer`、`bottom_inner`、`all`。过滤器支持方向、类型、长度、半径、坐标、法向、相邻面类别、轮廓和特征 tag。`normal=x` 匹配任意相邻平面的法向平行于 X 的边。`unique=true` 要求只匹配一个对象；零匹配或多匹配返回 `E_SELECTION` 和候选信息，不擅自选择。
+命名选边器有 `vertical`、`horizontal`、`top`、`bottom`、`top_outer`、`top_inner`、`bottom_outer`、`bottom_inner`、`all`。过滤器支持方向、类型、长度、半径、坐标、法向、相邻面类别、轮廓和特征 tag。`normal=x` 匹配任意相邻平面的法向平行于 X 的边。`unique=true` 要求只匹配一个对象；零匹配或多匹配返回 `E_SELECTION` 和候选信息，不擅自选择。
 
 `edges(from=tag)` 匹配该标签仍能追踪到的后继边。一条边可以保留多个来源。用 `inspect` 指定 `part` 和 `query.kind=edges` 可查看每条边的 `origins`、标签映射和 `history.deleted`。删除列表仅表示没有后继边的标签。特征重建时重新计算引用，无法保证永久命名。需要单一候选时加 `unique=true`。
 

@@ -1,0 +1,20 @@
+# Two separate tapered passages. Local names and declaration order differ.
+param height = 36
+param pitch = 18
+param inlet = 6
+param outlet = 4
+param base_r = 24
+param end_r = 18
+let base = sketch(
+  [pt(o,0,0),pt(a,-pitch/2,0),pt(b,pitch/2,0)],
+  [scircle(rim,o,base_r),scircle(feed,a,inlet),scircle(ret,b,inlet)],
+  [fix(o,0,0),fix(a,-pitch/2,0),fix(b,pitch/2,0),
+   radius(rim,base_r),radius(feed,inlet),radius(ret,inlet)])
+let end = sketch(
+  [pt(o,0,0),pt(a,-pitch/2,0),pt(b,pitch/2,0)],
+  [scircle(right_out,b,outlet),scircle(rim,o,end_r),scircle(left_out,a,outlet)],
+  [fix(o,0,0),fix(a,-pitch/2,0),fix(b,pitch/2,0),
+   radius(rim,end_r),radius(right_out,outlet),radius(left_out,outlet)])
+let lower = section(base,holes=[feed,ret])
+let upper = section(end,origin=(0,0,height),holes=[left_out,right_out])
+part reducer = loft([lower,upper],ruled=true)

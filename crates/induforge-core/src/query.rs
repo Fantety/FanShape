@@ -176,7 +176,54 @@ pub(super) enum ShapeReport {
     },
 }
 impl FaceQuery {
-    fn select(self, mut faces: Vec<Face>) -> Result<ShapeReport> {
+    /// Bind ForgeScript face criteria to the same typed filters as inspect.
+    pub(crate) fn opening(c: &induforge_lang::Call) -> Result<Self> {
+        use induforge_lang::Value;
+        let number = |name| c.args.get(name).map(Value::num).transpose();
+        let direction = |name| -> Result<Option<Direction>> {
+            let Some(value) = c.args.get(name) else {
+                return Ok(None);
+            };
+            let v = match value {
+                Value::Symbol(s) => induforge_inspect::axis(s).map_err(invalid)?,
+                _ => {
+                    let [x, y, z] = value.list()? else {
+                        return Err(invalid("expected a 3D direction"));
+                    };
+                    [x.num()?, y.num()?, z.num()?]
+                }
+            };
+            Ok(Some(Direction::Vector(v)))
+        };
+        let surface = c
+            .args
+            .get("type")
+            .map(|v| {
+                serde_json::from_value(json!(v.symbol()?)).map_err(|_| invalid("unknown face type"))
+            })
+            .transpose()?;
+        let wires = number("wires")?
+            .map(|n| {
+                if n.fract() != 0. || !(1.0..=u32::MAX as f64).contains(&n) {
+                    return Err(invalid("expected positive integer wire count"));
+                }
+                Ok(n as u32)
+            })
+            .transpose()?;
+        Ok(Self {
+            surface,
+            wires,
+            normal: direction("normal")?,
+            axis: direction("axis")?,
+            radius: number("radius")?,
+            area: number("area")?,
+            x: number("x")?,
+            y: number("y")?,
+            z: number("z")?,
+            unique: c.symbol("unique", "true")? == "true",
+        })
+    }
+    pub(crate) fn matching<'a>(self, faces: &'a [Face], path: &str) -> Result<Vec<&'a Face>> {
         if self.axis.is_some() && self.normal.is_some() {
             return Err(invalid("use axis or normal"));
         }
@@ -186,34 +233,41 @@ impl FaceQuery {
         let normal = self.normal.map(Direction::unit).transpose()?;
         let axis = self.axis.map(Direction::unit).transpose()?;
         let near = |v: f64, target: f64| (v - target).abs() <= TOL.position(target);
-        faces.retain(|f| {
-            self.surface.is_none_or(|kind| kind == f.kind)
-                && self
-                    .radius
-                    .is_none_or(|r| f.radius > 0. && near(f.radius, r))
-                && self
-                    .area
-                    .is_none_or(|a| (f.area - a).abs() <= TOL.area + TOL.relative * a)
-                && self.wires.is_none_or(|n| f.wires == n)
-                && [self.x, self.y, self.z]
-                    .into_iter()
-                    .zip(f.centroid)
-                    .all(|(filter, x)| filter.is_none_or(|t| near(x, t)))
-                && normal.is_none_or(|n| {
-                    f.kind == SurfaceKind::Plane
-                        && dot(n, f.axis) > 0.
-                        && TOL.parallel(dot(n, f.axis))
-                })
-                && axis.is_none_or(|d| TOL.parallel(dot(d, f.axis)))
-        });
-        if self.unique && faces.len() != 1 {
+        let matches: Vec<_> = faces
+            .iter()
+            .filter(|f| {
+                self.surface.is_none_or(|kind| kind == f.kind)
+                    && self
+                        .radius
+                        .is_none_or(|r| f.radius > 0. && near(f.radius, r))
+                    && self
+                        .area
+                        .is_none_or(|a| (f.area - a).abs() <= TOL.area + TOL.relative * a)
+                    && self.wires.is_none_or(|n| f.wires == n)
+                    && [self.x, self.y, self.z]
+                        .into_iter()
+                        .zip(f.centroid)
+                        .all(|(filter, x)| filter.is_none_or(|t| near(x, t)))
+                    && normal.is_none_or(|n| {
+                        f.kind == SurfaceKind::Plane
+                            && dot(n, f.axis) > 0.
+                            && TOL.parallel(dot(n, f.axis))
+                    })
+                    && axis.is_none_or(|d| TOL.parallel(dot(d, f.axis)))
+            })
+            .collect();
+        if self.unique && matches.len() != 1 {
             return Err(Error::selection(
-                "faces",
-                faces.len(),
-                faces.iter().map(|f| format!("face/{}", f.id)),
+                path,
+                matches.len(),
+                matches.iter().map(|f| format!("face/{}", f.id)),
                 "inspect faces without unique; refine normal, position, radius or area",
             ));
         }
+        Ok(matches)
+    }
+    fn select(self, faces: Vec<Face>) -> Result<ShapeReport> {
+        let faces = self.matching(&faces, "faces")?;
         Ok(ShapeReport::Faces {
             count: faces.len(),
             faces: faces

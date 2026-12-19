@@ -13,6 +13,7 @@ add_library(forge_occt SHARED
   src/topology.cpp
   src/overlay.cpp
   src/sections.cpp
+  src/shell.cpp
 )
 target_compile_features(forge_occt PRIVATE cxx_std_17)
 target_compile_options(forge_occt PRIVATE /EHsc /utf-8 /bigobj)

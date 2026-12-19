@@ -154,3 +154,80 @@ fn trimmed_solid_roundtrips_without_losing_support_or_mass() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn thick_solid_offsets_are_signed_and_leave_input_immutable() -> Result<()> {
+    let k = OcctKernel::new()?;
+    for (primitive, inward, outward) in [
+        (
+            Op::Box([20., 16., 10.]),
+            3200. - 16. * 12. * 8.,
+            24. * 20. * 12. - 3200.,
+        ),
+        (
+            Op::Cylinder(10., 10.),
+            PI * (1000. - 64. * 8.),
+            PI * (144. * 12. - 1000.),
+        ),
+    ] {
+        let src = k.make(&primitive, &[], 0)?;
+        let before = k.analyze(&src, true)?;
+        let id = k
+            .faces(&src)?
+            .iter()
+            .find(|f| f.kind == SurfaceKind::Plane && f.axis[2] > 0.99)
+            .unwrap()
+            .id;
+        for (offset, expected) in [(-2., inward), (2., outward)] {
+            let s = k.make(
+                &Op::Shell {
+                    offset,
+                    openings: vec![id],
+                },
+                &[&src],
+                1,
+            )?;
+            close(k.analyze(&s, true)?.volume, expected);
+            assert!(k.history(&s)?.origins.values().any(|ids| ids.contains(&1)));
+        }
+        for openings in [vec![], vec![0], vec![id, id], vec![u32::MAX]] {
+            assert!(
+                k.make(
+                    &Op::Shell {
+                        offset: -1.,
+                        openings
+                    },
+                    &[&src],
+                    0
+                )
+                .is_err()
+            );
+        }
+        assert_eq!(before, k.analyze(&src, true)?);
+    }
+    Ok(())
+}
+
+#[test]
+fn perforated_loft_validates_all_tracks() -> Result<()> {
+    let k = OcctKernel::new()?;
+    let a = k.make(&Op::Circle(10.), &[], 0)?;
+    let b = k.make(&Op::Circle(5.), &[], 0)?;
+    let c = k.make(&Op::Move([0., 0., 12.]), &[&a], 0)?;
+    let d = k.make(&Op::Move([0., 0., 12.]), &[&b], 0)?;
+    let loft = Op::LoftRegions {
+        loops: 2,
+        ruled: true,
+    };
+    let result = k.make(&loft, &[&a, &b, &c, &d], 0)?;
+    close(k.analyze(&result, true)?.volume, 900. * PI);
+    for bad in [
+        vec![&a, &b, &c],
+        vec![&a, &a, &c, &d],
+        vec![&a, &b, &c, &c],
+        vec![&b, &a, &d, &c],
+    ] {
+        assert!(k.make(&loft, &bad, 0).is_err());
+    }
+    Ok(())
+}

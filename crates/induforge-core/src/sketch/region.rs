@@ -197,7 +197,7 @@ impl<S: Clone> Contours<'_, S> {
                 .collect(),
         )
     }
-    pub fn select(&self, id: Option<&str>, make: impl FnOnce(Op, &[&S]) -> Result<S>) -> Result<S> {
+    pub fn boundaries(&self, id: Option<&str>) -> Result<Boundaries<S>> {
         let mut candidates = self
             .materials()
             .filter(|&i| id.is_none_or(|name| self.names[i].contains(&name)));
@@ -216,13 +216,34 @@ impl<S: Clone> Contours<'_, S> {
                 "multiple material regions; select region(sketch, outerCurveId)",
             ));
         }
-        let mut inputs = vec![&self.shapes[i]];
-        inputs.extend(self.holes(i).map(|j| &self.shapes[j]));
-        if inputs.len() == 1 {
-            Ok(self.shapes[i].clone())
-        } else {
-            make(Op::Perforate, &inputs)
+        Ok(Boundaries {
+            outer: self.shapes[i].clone(),
+            holes: self
+                .holes(i)
+                .map(|j| {
+                    (
+                        self.names[j].iter().map(|s| s.to_string()).collect(),
+                        self.shapes[j].clone(),
+                    )
+                })
+                .collect(),
+        })
+    }
+}
+
+/// Preserve provenance before any planar boolean can reorder the wires.
+pub(crate) struct Boundaries<S> {
+    pub outer: S,
+    pub holes: Vec<(Vec<String>, S)>,
+}
+impl<S> Boundaries<S> {
+    pub fn into_face(self, make: impl FnOnce(Op, &[&S]) -> Result<S>) -> Result<S> {
+        if self.holes.is_empty() {
+            return Ok(self.outer);
         }
+        let mut inputs = vec![&self.outer];
+        inputs.extend(self.holes.iter().map(|(_, s)| s));
+        make(Op::Perforate, &inputs)
     }
 }
 

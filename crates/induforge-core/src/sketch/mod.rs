@@ -4,6 +4,7 @@ mod frame;
 mod report;
 pub(crate) use report::inspect;
 mod region;
+pub(crate) use region::Boundaries;
 mod rigid;
 mod solver;
 pub(crate) use frame::read as read_frame;

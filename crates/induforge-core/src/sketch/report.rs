@@ -114,9 +114,9 @@ pub(crate) fn inspect<K: Kernel>(kernel: &K, source: &str, name: &str) -> Result
     }
     let region = contours.and_then(|contours| {
         out["regions"] = contours.report();
-        contours.select(id, |op, inputs| {
-            kernel.make(&op, inputs, 0).map_err(|e| error(e.message))
-        })
+        contours
+            .boundaries(id)?
+            .into_face(|op, inputs| kernel.make(&op, inputs, 0).map_err(|e| error(e.message)))
     });
     let problem = sketch
         .require_solution()

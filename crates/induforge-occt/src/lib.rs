@@ -19,6 +19,15 @@ impl Kernel for OcctKernel {
             Op::Circle(r) => (Operation::Circle, vec![*r]),
             Op::Perforate => (Operation::Perforate, vec![]),
             Op::Loft { ruled } => (Operation::Loft, vec![*ruled as u8 as f64]),
+            Op::LoftRegions { ruled, loops } => (
+                Operation::LoftRegions,
+                vec![*ruled as u8 as f64, *loops as f64],
+            ),
+            Op::Shell { offset, openings } => {
+                let mut v = vec![*offset];
+                v.extend(openings.iter().map(|&id| f64::from(id)));
+                (Operation::Shell, v)
+            }
             Op::Profile(p, segs)
             | Op::Sweep {
                 start: p,

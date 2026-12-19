@@ -45,15 +45,39 @@ static Bnd_Box bounds(const TopoDS_Shape &s, const Policy &policy) {
           (sign < 0 ? boundary.CornerMin() : boundary.CornerMax()).Coord(i);
       if (std::abs(candidate - witness) <= policy.length)
         continue;
-      auto offset = center.Translated(axis * (span * sign));
-      auto plane = BRepBuilderAPI_MakeFace(gp_Pln(offset, gp_Dir(axis)), -span,
-                                           span, -span, span)
-                       .Face();
-      BRepExtrema_DistShapeShape d(s, plane);
-      check(d.IsDone(), Status::Measurement, "support plane distance failed");
-      double support = offset.Coord(i) - sign * d.Value();
-      check(std::isfinite(support) &&
-                sign * (support - witness) >= -policy.length &&
+      auto planeSupport = [&](double distance) {
+        const auto offset = center.Translated(axis * (distance * sign));
+        const auto plane = BRepBuilderAPI_MakeFace(gp_Pln(offset, gp_Dir(axis)),
+                                                   -distance, distance,
+                                                   -distance, distance).Face();
+        BRepExtrema_DistShapeShape d(s, plane);
+        check(d.IsDone() && d.NbSolution() > 0, Status::Measurement,
+              "support plane distance failed");
+        const double value = offset.Coord(i) - sign * d.Value();
+        check(std::isfinite(value), Status::Measurement, "nonfinite support");
+        // Extrema can report multiple near-minima in any order. Check all
+        // returned points if we need evidence outside the optimal bound.
+        for (int j = 1; j <= d.NbSolution(); ++j)
+          if (std::abs(value - d.PointOnShape1(j).Coord(i)) <= policy.length)
+            return std::make_pair(value, true);
+        return std::make_pair(value, false);
+      };
+      const auto [support, witnessed] = planeSupport(span);
+      if (sign * (candidate - support) < -policy.length) {
+        // AddOptimal can undershoot an interior B-spline extremum on smooth
+        // lofts. Require a conservative non-mesh enclosure AND a coincident
+        // witness from a second, more distant plane before accepting it.
+        Bnd_Box envelope;
+        BRepBndLib::Add(s, envelope, false);
+        const auto low = envelope.CornerMin(), high = envelope.CornerMax();
+        candidate = (sign < 0 ? low : high).Coord(i);
+        const double reach = 2. * std::max(span, low.Distance(high));
+        const auto [second, confirmed] = planeSupport(reach);
+        check(witnessed && confirmed &&
+                  std::abs(second - support) <= policy.length,
+              Status::Measurement, "inconsistent support plane witnesses");
+      }
+      check(sign * (support - witness) >= -policy.length &&
                 sign * (candidate - support) >= -policy.length,
             Status::Measurement, "inconsistent support extremum");
       (sign < 0 ? lo : hi).SetCoord(i, support);

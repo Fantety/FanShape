@@ -84,6 +84,19 @@ induforge inspect supplier.step --member 1 --sha256 $digest --query '{"kind":"fa
 
 **按测量值创建配套零件。** 对 [法兰](../examples/flange.iforge) 的 STEP 查询 `type=pattern`，可读到 `count=6`、`diameter=8`、`pcd=76`。核对中心、方向和相位后，按[配套板](../examples/mating-plate.iforge)编写独立参数化设计。对于任意转角或倾斜面，先用 `dot(center-origin,u)` 和 `dot(center-origin,v)` 转到安装面局部坐标，再指定孔位；不要直接沿用世界 XY。生成后复查孔中心、直径和深度。重建时无需外部原件。
 
+## 等厚壳与多孔截面
+
+- 设计外壳时先确定控制内尺寸还是外尺寸。给定外形时用 `| shell(t,open=top)`，给定内部净空可用 `| shell(t,side=outward)`。需要两个端口时用 `open=[top,bottom]`。倾斜开口先查 `kind=faces`，然后写入有向 `faces(normal=(...),area=...)`，不要固化面编号。每个开口默认要求唯一；`unique=false` 表示全部匹配。见 `topic=features`、`topic=selectors`。
+- 复核[托盘](../examples/shell-tray.iforge)时，可在源文件末尾加 `part device=box(66,40,20,z0=wall+2)`，查询 `{"kind":"interference","a":"tray","b":"device"}`；预期最小间隙 2 mm、共同体积 0。改变 `wall` 后再次核对。这不是运动过程的碰撞证明。
+- 多孔放样可用 `inspect` 的草图查询读取 `regions[].holes`。如果不同截面给孔使用了不同的名称，在每个 `section` 上按相同通道次序列出 `holes=[...]`，每孔取一条边界曲线 ID。`E_SELECTION` 先查漏选、重选和混用隐式/显式匹配；孔道相交则检查对应次序、截面位置和过渡方式，不要靠交换拓扑编号修复。
+
+```jsonl
+{"name":"eval","arguments":{"file":"examples/twin-reducer.iforge","out":["adapter.step"]}}
+{"name":"inspect","arguments":{"file":"adapter.step","query":{"kind":"faces","type":"plane","axis":"z","wires":3}}}
+```
+
+此例应有两个端面，各含一个外环和两个孔环。端面环数不能单独证明孔道对应；建模时还检查孔道之间及与外侧壁的间隙。变径孔不属于 `features` 的标准直孔，不要以直孔数量代替开口检查。见 `topic=profiles`。
+
 ## 只读草图查询
 
 以下请求依次检查一份独立草稿和当前修订中名为 `outline` 的草图。`query` 内的 `code` 和 `file` 互斥，省略两者时读取已提交的源。查询可在第一次 `eval` 前执行，不改变当前设计、检查点、撤销历史和导出状态。请单独使用，省略 `part`、`lint` 和 `topic`。

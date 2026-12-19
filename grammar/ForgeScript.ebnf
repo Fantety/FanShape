@@ -11,7 +11,7 @@ unary       = ("+" | "-"), unary | power ;
 power       = atom, [ "^", unary ] ;
 atom        = number | name | call | "(", [ items ], ")" | "[", [ items ], "]" ;
 items       = expression, { ",", expression }, [ "," ] ;
-call        = (name | sketch_op | constraint_op | section_op), "(", [ argument, { ",", argument }, [ "," ] ], ")" ;
+call        = (name | sketch_op | constraint_op | section_op | shell_op), "(", [ argument, { ",", argument }, [ "," ] ], ")" ;
 argument    = [ name, comparison ], expression ;
 comparison  = "=" | "<" | ">" | "<=" | ">=" ;
 number      = (digits, [ ".", [ digits ] ] | ".", digits),
@@ -28,6 +28,7 @@ comment     = "#", { ? any UTF-8 character except LF ? } ;
    below apply after positional argument binding. *)
 sketch_op   = "sketch" | "pt" | "segment" | "sarc" | "scircle" | "region" ;
 section_op  = "datum" | "section" | "path" | "sweep" | "loft" ;
+shell_op    = "shell" | "faces" ;
 constraint_op = "fix" | "coincident" | "horizontal" | "vertical"
               | "dx" | "dy" | "distance" | "direction" | "radius"
               | "parallel" | "perpendicular" | "collinear" | "angle"
@@ -54,12 +55,25 @@ constraint_op = "fix" | "coincident" | "horizontal" | "vertical"
    Select one even-depth outer contour with region(sketch,id) if ambiguous;
    all directly enclosed holes are included. All unknowns must be constrained. *)
 
-(* datum(origin,[u],[v]), section(profile,[frame],[origin],[u],[v]);
+(* datum(origin,[u],[v]), section(profile,[frame],[origin],[u],[v],[holes]);
    frame is a datum, mutually exclusive with inline origin/u/v.
    path(points) has a start and 1..128 tangent line or three-point arc
    segments. It must be open. sweep(profile,path,[xdir],[at],[z0]).
-   loft(sections,[ruled],[at],[z0]) accepts 2..32 single-loop section,
-   sketch or region expressions. ruled defaults to false. *)
+   loft(sections,[ruled],[at],[z0]) accepts 2..32 section, sketch or
+   region expressions with the same hole count. ruled defaults to false.
+   Match a single hole implicitly or multiple holes by identical sets of
+   local curve names. Alternatively give holes=[curveID,...] on EVERY
+   section: one local literal per hole, in corresponding order. Do not
+   specify a second frame for an already positioned sketch. *)
+
+(* solid | shell(t,[open],[side],[tag]): positive thickness in mm.
+   side = inward (default) or outward. open = top (default), bottom,
+   left, right, front, back, faces(...) or a nonempty list of these.
+   faces([normal],[axis],[type],[radius],[area],[wires],[x],[y],[z],[unique])
+   uses equality filters as in inspect. Use either directed planar normal
+   or unsigned axis (x,y,z or a vector triple). Each selector must match
+   once unless unique=false explicitly requests all matching faces.
+   Openings must be distinct and leave at least one wall. *)
 
 (* At least one part is required for a build. A single item in parentheses is grouped.
    Two or more items make a tuple. Keyword arguments follow positional ones.

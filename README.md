@@ -62,7 +62,9 @@ part plate = box(width, length, thickness)
 .\induforge.exe eval examples\sketch-sector.iforge --set travel=104 --out sector.step
 ```
 
-## 扫掠、放样与检查
+## 抽壳、扫掠、放样与检查
+
+用 `box(80,50,26) | shell(2)` 创建顶面开口的等厚壳。见[圆角托盘](examples/shell-tray.iforge)和[双通道变径件](examples/twin-reducer.iforge)：`section(...,holes=[a,b])` 按局部曲线 ID 显式对应不同截面的孔。
 
 使用[带孔弯管](examples/elbow.iforge)和[锥台](examples/reducer.iforge)试验开放路径、命名基准和截面过渡。`inspect` 可直接只读检查 STEP/BREP，也可对设计执行[面筛选和静态干涉检查](docs/Agent.md#面查询和静态干涉)。
 
@@ -70,6 +72,8 @@ part plate = box(width, length, thickness)
 .\induforge.exe eval examples\elbow.iforge --set bend=16 --out elbow.step
 .\induforge.exe inspect elbow.step --json
 .\induforge.exe lint examples\reducer.iforge
+.\induforge.exe eval examples\shell-tray.iforge --set wall=3 --out tray.step
+.\induforge.exe eval examples\twin-reducer.iforge --set height=48 --out adapter.step
 ```
 
 ## 从现有 CAD 读取建模尺寸
@@ -102,4 +106,4 @@ Agent 可以直接读取用户指定的 STEP/BREP，或在当前设计中查询�
 
 ## 适用范围
 
-首版覆盖机械零件的精确实体、参数化迭代和工程交换。机械加工工作面限于六个轴向平面。约束草图拉伸可指定任意正交坐标系，支持多闭环、嵌套孔及显式选区。固定截面扫掠需要开放相切路径，放样要求每个截面为单环。语义选边会在重建时重新求值，特征标签只追踪仍可识别的后继边。当前没有永久拓扑命名、装配约束、FCStd、GUI 或通用外部模型编辑。提交前检查几何有效性、拓扑、自交和测量一致性。`inspect` 的 `validation` 提供各零件的积分误差估计和内核警告。机械特征要求封闭入口，数值深度要求完整底面，开口加工使用 `cut`。制造可行性和机械强度需要另行评估。
+首版覆盖机械零件的精确实体、参数化迭代和工程交换。机械加工工作面限于六个轴向平面。约束草图拉伸可指定任意正交坐标系，支持多闭环、嵌套孔及显式选区。固定截面扫掠需要开放相切路径，放样要求各截面孔数相同、孔环一一对应。等厚抽壳支持多开口及向内、向外偏置。语义选面和选边会在重建时重新求值，特征标签只追踪仍可识别的后继边。当前没有永久拓扑命名、装配约束、FCStd、GUI 或通用外部模型编辑。提交前检查几何有效性、拓扑、自交和测量一致性。`inspect` 的 `validation` 提供各零件的积分误差估计和内核警告。孔、槽和型腔加工要求封闭入口，数值深度要求完整底面，开口加工使用 `cut`。制造可行性和机械强度需要另行评估。

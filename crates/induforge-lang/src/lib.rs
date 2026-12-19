@@ -335,7 +335,17 @@ impl Graph<'_> {
                 return Err(invalid(format!("{n}: duplicate argument {key}")));
             }
             let v = match &expr.kind {
-                Kind::Name(sym) if param.literal() => Value::Symbol(sym.clone()),
+                Kind::Name(sym) if param.literal(sym) => Value::Symbol(sym.clone()),
+                Kind::List(items) if param.opening_list() => {
+                    let openings = items
+                        .iter()
+                        .map(|item| match &item.kind {
+                            Kind::Name(sym) if param.literal(sym) => Ok(Value::Symbol(sym.clone())),
+                            _ => self.eval(item),
+                        })
+                        .collect::<Result<_>>()?;
+                    Value::List(Arc::new(openings))
+                }
                 Kind::List(items) if param.literal_list() => {
                     // Sketch IDs are local literals even when a parameter or let
                     // with the same spelling exists in the surrounding program.

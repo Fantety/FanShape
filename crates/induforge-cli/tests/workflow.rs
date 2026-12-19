@@ -816,3 +816,83 @@ fn external_members_are_scoped_and_never_require_an_active_design() {
     assert_eq!(holes, 1);
     assert!(reader.call("inspect", json!({}))["error"].is_object());
 }
+
+#[test]
+fn shells_and_lofted_passages_survive_exchange_and_failed_edits() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let mut m = Mcp::new(root);
+    for (topic, signature) in [
+        ("profiles", "holes?"),
+        ("features", "shell(t,open?,side?,tag?)"),
+        ("selectors", "faces(normal?"),
+    ] {
+        let help = m.call("inspect", json!({"topic":topic}));
+        assert!(help["spec"].as_str().unwrap().contains(signature), "{help}");
+    }
+    let tray = include_str!("../../../examples/shell-tray.iforge");
+    let twin = include_str!("../../../examples/twin-reducer.iforge");
+    let first = m.call("eval", json!({"code":tray,"out":["tray.step","tray.brep"]}));
+    assert_eq!(first["revision"], 1, "{first}");
+    m.call("tx", json!({"action":"checkpoint","tag":"housing"}));
+    let second = m.call("eval", json!({"code":twin}));
+    assert_eq!(second["revision"], 2, "{second}");
+    let edit=m.call("eval",json!({"set":{"height":48,"outlet":3.5,"pitch":20},"out":["adapter.step","adapter.brep","adapter.iforge"]}));
+    assert_eq!(edit["revision"], 3, "{edit}");
+    let volume = std::f64::consts::PI
+        * 16.
+        * (24. * 24. + 24. * 18. + 18. * 18. - 2. * (36. + 21. + 3.5 * 3.5));
+    let read = m.call("inspect", json!({"part":"reducer"}));
+    let reducer = &read["parts"]["reducer"];
+    assert!((reducer["volume"].as_f64().unwrap() / volume - 1.).abs() < 1e-6);
+    for (name, stock, wires, z) in [
+        ("tray", &first["parts"]["tray"], 2, 26.),
+        ("adapter", reducer, 3, 48.),
+    ] {
+        for ext in ["step", "brep"] {
+            let file = format!("{name}.{ext}");
+            let data=m.call("inspect",json!({"file":file,"query":{"kind":"faces","normal":"z","wires":wires,"z":z,"unique":true}}));
+            assert_eq!(data["count"], 1, "{data}");
+            assert_eq!(data["revision"], 3);
+            let summary = &data["members"][0]["summary"];
+            for key in ["volume", "area"] {
+                assert!(
+                    (summary[key].as_f64().unwrap() / stock[key].as_f64().unwrap() - 1.).abs()
+                        < 1e-6
+                );
+            }
+            for axis in 0..3 {
+                assert!(
+                    (summary["size"][axis].as_f64().unwrap()
+                        - stock["size"][axis].as_f64().unwrap())
+                    .abs()
+                        <= 0.001
+                );
+            }
+        }
+    }
+    let cli = Command::new(EXE)
+        .current_dir(root)
+        .args(["lint", "adapter.iforge", "--json"])
+        .output()
+        .unwrap();
+    assert!(cli.status.success());
+    let cli: Json = serde_json::from_slice(&cli.stdout).unwrap();
+    assert_eq!(cli["parts"]["reducer"], *reducer);
+    for bad in [
+        twin.replace("[left_out,right_out]", "[right_out,left_out]"),
+        "part p=box(24,16,20)|shell(9)".into(),
+    ] {
+        let result = m.call("eval", json!({"code":bad,"out":["failed.step"]}));
+        assert_eq!(result["state_changed"], false, "{result}");
+        assert_eq!(result["revision"], 3);
+        assert!(!root.join("failed.step").exists());
+    }
+    assert_eq!(m.call("tx", json!({"action":"undo"}))["revision"], 4);
+    assert_eq!(m.call("inspect", json!({}))["parts"], second["parts"]);
+    assert_eq!(
+        m.call("tx", json!({"action":"rollback","tag":"housing"}))["revision"],
+        5
+    );
+    assert_eq!(m.call("inspect", json!({}))["parts"], first["parts"]);
+}

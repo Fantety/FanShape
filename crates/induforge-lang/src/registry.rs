@@ -18,6 +18,7 @@ pub(super) enum Output {
     Constraint,
     Pattern,
     Selector,
+    FaceSelector,
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Input {
@@ -34,6 +35,8 @@ enum Input {
     Sketch,
     Path,
     Sections,
+    Openings,
+    Direction,
     Selector,
     Placement,
     Depth,
@@ -51,8 +54,18 @@ pub(super) struct Parameter {
     presence: Presence,
 }
 impl Parameter {
-    pub fn literal(&self) -> bool {
-        matches!(self.kind, Input::Symbol | Input::Axis | Input::Flag)
+    pub fn literal(&self, name: &str) -> bool {
+        match self.kind {
+            Input::Symbol | Input::Axis | Input::Flag => true,
+            Input::Direction => matches!(name, "x" | "y" | "z"),
+            Input::Openings => {
+                matches!(name, "top" | "bottom" | "front" | "back" | "left" | "right")
+            }
+            _ => false,
+        }
+    }
+    pub fn opening_list(&self) -> bool {
+        self.kind == Input::Openings
     }
     pub fn literal_list(&self) -> bool {
         self.kind == Input::Symbols
@@ -79,6 +92,18 @@ impl Parameter {
             Sketch => v.output() == Some(Output::Sketch),
             Sections => {
                 matches!(v,Value::List(items) if items.iter().all(|item|matches!(item.output(),Some(Output::Section|Output::Sketch|Output::Region))))
+            }
+            Direction => {
+                matches!(v, Value::Symbol(s) if matches!(s.as_str(),"x"|"y"|"z"))
+                    || matches!(v,Value::List(a) if a.len()==3 && a.iter().all(|x| matches!(x, Value::Num(_))))
+            }
+            Openings => {
+                let face = |v: &Value| {
+                    matches!(v, Value::Symbol(s) if self.literal(s))
+                        || v.output() == Some(Output::FaceSelector)
+                };
+                face(v)
+                    || matches!(v, Value::List(list) if !list.is_empty() && list.iter().all(face))
             }
             Selector => matches!(v, Value::Symbol(_)) || v.output() == Some(Output::Selector),
             Placement => matches!(v, Value::List(_)) || v.output() == Some(Output::Pattern),
@@ -206,7 +231,7 @@ const OPS: &[Operation] = &[
     op!(profiles, line => Segment; end: List),
     op!(profiles, datum => Datum; origin: List, u: List Optional, v: List Optional),
     op!(profiles, section => Section; profile: Profile, frame: Datum Optional,
-        origin: List Optional, u: List Optional, v: List Optional),
+        origin: List Optional, u: List Optional, v: List Optional, holes: Symbols Optional),
     op!(profiles, path => Path; points: List),
     op!(profiles, sweep => Solid; profile: Profile, path: Path, xdir: List Optional,
         at: Placement Optional, z0: Num Optional),
@@ -223,6 +248,8 @@ const OPS: &[Operation] = &[
         at: Placement Optional, face: Symbol Optional, tag: Symbol Optional),
     op!(features, pocket => Feature; profile: Profile, depth: Depth Optional,
         at: Placement Optional, face: Symbol Optional, tag: Symbol Optional),
+    op!(features, shell => Feature; t: Num, open: Openings Optional, side: Symbol Optional,
+        tag: Symbol Optional),
     op!(features, fillet => Feature; edges: Selector, r: Num, tag: Symbol Optional),
     op!(features, chamfer => Feature; edges: Selector, w: Num, tag: Symbol Optional),
     op!(patterns, move => Feature; x: Num, y: Num, z: Num),
@@ -232,6 +259,9 @@ const OPS: &[Operation] = &[
     op!(patterns, linear => Pattern; n: Num, step: List),
     op!(patterns, grid => Pattern; nx: Num, ny: Num, dx: Num, dy: Num),
     op!(patterns, radial => Pattern; n: Num, r: Num, angle: Num Optional),
+    op!(selectors, faces => FaceSelector; normal: Direction Optional, axis: Direction Optional,
+        type: Symbol Optional, radius: Num Optional, area: Num Optional, wires: Num Optional,
+        x: Num Optional, y: Num Optional, z: Num Optional, unique: Flag Optional),
     op!(selectors, edges => Selector; axis: Axis Optional, type: Symbol Optional,
         length: Comparable Optional, radius: Comparable Optional, x: Comparable Optional,
         y: Comparable Optional, z: Comparable Optional, normal: Axis Optional,
@@ -254,16 +284,16 @@ pub fn spec(topic: &str) -> Option<String> {
             "Local XY. let s=sketch([pt(o,0,0)],[scircle(c,o,4)],[fix(o,0,0),radius(c,5)]); part p=extrude(s,10). IDs are local. Initial values are seeds except rigid([a,b,curve]) preserves the initial shape, including listed circle radii. Needs two distinct positions; fix one point and drive direction to place. arc_length(id,value) drives positive mm along sarc a to b (CCW unless clockwise=true), including major arcs. Closed loops only, no auto-close. Even nesting depths are material. Use region(s,outerCurveId) for multiple regions. dx/dy are signed b-a. direction is degrees. tangent side=left|right for directed line, internal=true for circles. Flags true/false. parallel/perpendicular/collinear/equal_length take segments; angle is directed from a to b. concentric/equal_radius take circles or arcs. on_curve and midpoint take point,curve. symmetric uses a segment axis. Optional origin,u,v or frame=datum(...) defines placement. Inspect query {kind:sketch,name:s} for diagnostics."
         }
         "profiles" => {
-            "XY closed loops. circle requires r or d. profile([(0,0),line((5,0)),arc((6,2),(5,4)),(0,4)]). extrude(profile,h,axis=z) from 0. pocket and revolve require local z=0. revolve uses (radius,height), angle=360, axis=z. sweep(profile,path([start,line(end),arc(mid,end)])) uses an open tangent path. loft([section(circle(4)),section(circle(2),datum((0,0,8)))],ruled=true) uses single-loop sections."
+            "XY closed loops. circle requires r or d. profile([(0,0),line((5,0)),arc((6,2),(5,4)),(0,4)]). extrude(profile,h,axis=z) from 0. pocket and revolve require local z=0. revolve uses (radius,height), angle=360, axis=z. sweep(profile,path([start,line(end),arc(mid,end)])) uses an open tangent path. loft([section(circle(4)),section(circle(2),datum((0,0,8)))],ruled=true) uses 2..32 sections. Same hole count required. One hole is implicit; multiple holes match identical local curve ID sets or give section(s,holes=[a,b]) on every section, one curve per hole in matching order."
         }
         "features" => {
-            "Pipe onto solid. face=top|bottom|front|back|left|right. Keep entry strictly inside material, clear of edges and openings. depth=through or positive mm with intact floor. Pocket profiles use local z=0. Use cut for openings. hole: cbore and cbdepth for counterbore; csink and angle=90 for countersink with a straight bore below the cone. slot(length,width). pocket(rect(w,l),depth). tag=name for edge history."
+            "Pipe onto solid. face=top|bottom|front|back|left|right. Keep entry strictly inside material, clear of edges and openings. depth=through or positive mm with intact floor. Pocket profiles use local z=0. Use cut for openings. hole: cbore and cbdepth for counterbore; csink and angle=90 for countersink with a straight bore below the cone. slot(length,width). pocket(rect(w,l),depth). tag=name for edge history. shell(t,open=top,side=inward): positive wall, inward|outward, sharp joins. open accepts a face name, faces(normal=(0,0,-1)) or [top,bottom]."
         }
         "patterns" => {
             "at=point or list or pattern, 1..1024 distinct positions. Every tool must have an effect. linear starts at origin; grid spans dx,dy centered; radial angle=0 start. rotate(axis,degrees); mirror plane normal; align(axis,min|center|max,value)."
         }
         "selectors" => {
-            "vertical horizontal top_outer top_inner bottom_outer bottom_inner top bottom all. edges(axis=z,length>20); type=line|circle, adjacent=plane|cylinder, from=tag matches any retained origin, unique=true requires one match. Numeric filters support < <= > >= =. Read-only inspect query {kind:faces,type?,radius?,normal?,axis?,x?,y?,z?,area?,wires?,unique?}. Face IDs are revision-local."
+            "vertical horizontal top_outer top_inner bottom_outer bottom_inner top bottom all. edges(axis=z,length>20); type=line|circle, adjacent=plane|cylinder, from=tag matches any retained origin, unique=true requires one match. Numeric filters support < <= > >= =. shell openings: named extreme planes or faces(normal=z,area=120) with unique=true by default; use unique=false for all matches. normal is directed, axis unsigned; use x/y/z or a triple. Read-only inspect query {kind:faces,type?,radius?,normal?,axis?,x?,y?,z?,area?,wires?,unique?}. Face IDs are revision-local."
         }
         "parameters" => {
             "param name = number; let name = expression; part name = solid. # comments. + - * / ^ pi sqrt sin cos tan abs min max. set changes param only. Forward references OK, no cycles."
@@ -327,6 +357,9 @@ mod tests {
         for source in [
             "let c=symmetric(a,b,guide);part p=box(1,2,3)|rotate(angle=90)",
             "part p=cyl(d=2,h=3)|align(value=1)",
+            "param z=9; let caps=faces(axis=z,unique=false); part p=cyl(4,z)|shell(1,open=caps)",
+            "param top=7; let cap=faces(normal=(0,0,-1)); part p=box(5,6,top)|shell(1,open=[top,cap])",
+            "part p=box(5,6,7)|shell(1,open=[top,faces(normal=(0,-1,0))],side=outward)",
             "part p=box(1,2,3)|fillet(edges(length>1,length<4),0.1)",
         ] {
             assert!(crate::compile(source.into()).is_ok(), "{source}");
@@ -338,6 +371,15 @@ mod tests {
             "box(1,2,3)|rotate(axis=guide,angle=30)",
             "box(1,2,3)|align(axis=z)",
             "box(w>1,l=2,h=3)",
+            "box(5,6,7)|shell()",
+            "box(5,6,7)|shell(1,open=1)",
+            "box(5,6,7)|shell(1,open=[])",
+            "box(5,6,7)|shell(1,open=[top,edges(axis=x)])",
+            "box(5,6,7)|shell(1,open=faces(normal=(1,2)))",
+            "box(5,6,7)|shell(1,open=faces(unique=maybe))",
+            "box(5,6,7)|fillet(faces(axis=z),1)",
+            "loft([section(circle(2),holes=[1])])",
+            "loft([section(circle(2),holes=[])])",
         ] {
             assert!(
                 crate::compile(format!("part p={source}")).is_err(),

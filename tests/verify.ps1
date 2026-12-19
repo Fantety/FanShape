@@ -3,7 +3,8 @@ param([string]$Package = $PSScriptRoot, [string]$Output)
 $ErrorActionPreference = 'Stop'
 $Package = (Resolve-Path -LiteralPath $Package).Path
 $manifest = Get-Content -Raw -Encoding UTF8 -LiteralPath "$Package/manifest.json" | ConvertFrom-Json
-$required = @('SKILL.md','README.md','verify.ps1','examples/plate.iforge','docs/ForgeScript.md','docs/Agent.md',
+$required = @('SKILL.md','README.md','verify.ps1','examples/plate.iforge','examples/shell-tray.iforge','examples/twin-reducer.iforge',
+              'docs/ForgeScript.md','docs/Agent.md',
               'docs/Build.md','grammar/ForgeScript.ebnf','licenses/cargo.json','licenses/OCCT_LGPL_EXCEPTION.txt','mcp-config.example.json')
 switch ($manifest.kind) {
     'portable' { $prefix = '' }
@@ -94,9 +95,13 @@ try {
         '{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"inspect","arguments":{"file":"flange.step","query":{"kind":"features","type":"pattern","unique":true}}}}'
         '{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"inspect","arguments":{"part":"plate","query":{"kind":"adjacency","limit":1}}}}'
         '{"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"name":"inspect","arguments":{"query":{"kind":"sketch","name":"outline","file":"sketch-sector.iforge"}}}}'
+        '{"jsonrpc":"2.0","id":13,"method":"tools/call","params":{"name":"inspect","arguments":{"file":"shell-tray.step","query":{"kind":"faces","normal":"z","wires":2,"unique":true}}}}'
+        '{"jsonrpc":"2.0","id":14,"method":"tools/call","params":{"name":"inspect","arguments":{"file":"twin-reducer.step","query":{"kind":"faces","type":"plane","wires":3}}}}'
+        '{"jsonrpc":"2.0","id":15,"method":"tools/call","params":{"name":"inspect","arguments":{"file":"shell-tray.brep","query":{"kind":"faces","normal":"z","wires":2,"unique":true}}}}'
+        '{"jsonrpc":"2.0","id":16,"method":"tools/call","params":{"name":"inspect","arguments":{"file":"twin-reducer.brep","query":{"kind":"faces","type":"plane","wires":3}}}}'
     )
     $replies = @($messages | & $exe mcp | ForEach-Object { $_ | ConvertFrom-Json })
-    if ($LASTEXITCODE -or $replies.Count -ne 12) { throw 'MCP transport failure' }
+    if ($LASTEXITCODE -or $replies.Count -ne 16) { throw 'MCP transport failure' }
     for ($i=0; $i -lt $replies.Count; $i++) {
         $reply = $replies[$i]
         if ($reply.id -ne $i+1 -or $reply.error -or ($reply.result.isError -and $reply.id -ne 6)) { throw "MCP request $($i+1) failed" }
@@ -111,6 +116,11 @@ try {
     $draft = $replies[11].result.structuredContent
     if (!$draft.ready -or $draft.dof -ne 0 -or $draft.rigid_groups.Count -ne 1 -or $draft.revision -ne $graph.revision -or
         [math]::Abs($draft.curves.rim.length-48) -gt 1e-6) { throw 'Arc length or rigid sketch inspection failed' }
+    foreach ($i in 12,14) {
+        $rim = $replies[$i].result.structuredContent
+        $caps = $replies[$i+1].result.structuredContent
+        if ($rim.count -ne 1 -or $caps.count -ne 2 -or $caps.revision -ne $draft.revision) { throw 'Shell/loft exchange or revision mismatch' }
+    }
     Write-Host "PASS $($manifest.kind): $($manifest.files.Count) checksums, spec, doctor, $($examples.Count) examples, parameter replay, MCP. Output $work"
 } finally {
     foreach ($key in $oldEnvironment.Keys) { [Environment]::SetEnvironmentVariable($key, $oldEnvironment[$key]) }

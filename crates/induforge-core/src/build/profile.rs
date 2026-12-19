@@ -1,4 +1,5 @@
 use super::*;
+use crate::sketch::Boundaries;
 use induforge_kernel::geometry::Frame;
 
 fn segments(
@@ -51,33 +52,6 @@ impl<K: Kernel> Builder<'_, K> {
             0,
         )
     }
-    pub(super) fn loft(&self, c: &Call) -> Result<K::Shape> {
-        let sections = c.arg("sections")?.list()?;
-        if !(2..=32).contains(&sections.len()) {
-            return Err(invalid("loft requires 2..32 sections"));
-        }
-        self.charge(sections.len() * sections.len())?;
-        let mut faces = Vec::new();
-        for section in sections {
-            let call = section.call()?;
-            let PlanarRegion(shape, frame) = if call.name == "section" {
-                let face = self.profile(call.arg("profile")?, true)?;
-                PlanarRegion(
-                    face.0,
-                    crate::sketch::read_frame(call).map_err(|e| e.at(call.line, "section"))?,
-                )
-            } else {
-                self.profile(section, false)?
-            };
-            faces.push(if let Some(frame) = frame {
-                self.place(shape, frame)?
-            } else {
-                shape
-            });
-        }
-        let ruled = c.symbol("ruled", "false")? == "true";
-        self.op(Op::Loft { ruled }, &faces.iter().collect::<Vec<_>>(), 0)
-    }
     pub(super) fn extrude_region(
         &self,
         region: PlanarRegion<K::Shape>,
@@ -112,16 +86,26 @@ impl<K: Kernel> Builder<'_, K> {
 }
 impl<K: Kernel> Builder<'_, K> {
     pub(super) fn profile(&self, v: &Value, workplane: bool) -> Result<PlanarRegion<K::Shape>> {
+        let (loops, frame) = self.boundaries(v, workplane)?;
+        if workplane && frame.is_some() {
+            return Err(invalid("explicit sketch frame requires extrude or loft")
+                .at(v.call()?.line, "sketch"));
+        }
+        let face = loops.into_face(|op, inputs| self.op(op, inputs, 0))?;
+        Ok(PlanarRegion(face, frame))
+    }
+    pub(super) fn boundaries(
+        &self,
+        v: &Value,
+        workplane: bool,
+    ) -> Result<(Boundaries<K::Shape>, Option<Frame>)> {
         let c = v.call()?;
         if matches!(c.name.as_str(), "sketch" | "region") {
             let (c, id) = crate::sketch::profile_args(c)?;
-            let build = || {
+            let build = || -> Result<_> {
                 let points = c.arg("points")?.list()?.len();
                 self.charge(8 + points * points + c.arg("geometry")?.list()?.len())?;
                 let sketch = crate::sketch::Sketch::new(c)?;
-                if workplane && sketch.frame.is_some() {
-                    return Err(invalid("explicit sketch frame requires extrude or loft"));
-                }
                 sketch.require_solution()?;
                 let shape = sketch
                     .contours(
@@ -129,11 +113,20 @@ impl<K: Kernel> Builder<'_, K> {
                         |op, inputs| self.op(op.clone(), inputs, 0),
                         |amount| self.charge(amount),
                     )?
-                    .select(id, |op, inputs| self.op(op, inputs, 0))?;
-                Ok(PlanarRegion(shape, sketch.frame))
+                    .boundaries(id)?;
+                Ok((shape, sketch.frame))
             };
             return build().map_err(|e| e.at(c.line, "sketch"));
         }
+        let single = |outer| {
+            (
+                Boundaries {
+                    outer,
+                    holes: vec![],
+                },
+                None,
+            )
+        };
         let point = |v: &Value| -> Result<Point3> {
             let mut p = super::point(v)?;
             if workplane {
@@ -146,9 +139,7 @@ impl<K: Kernel> Builder<'_, K> {
         };
         let (p, segs) = match c.name.as_str() {
             "circle" => {
-                return self
-                    .op(Op::Circle(radius(c)?), &[], 0)
-                    .map(|shape| PlanarRegion(shape, None));
+                return self.op(Op::Circle(radius(c)?), &[], 0).map(single);
             }
             "rect" => {
                 let w = c.positive("w")? / 2.;
@@ -172,7 +163,6 @@ impl<K: Kernel> Builder<'_, K> {
             }
             _ => return Err(invalid("expected closed profile")),
         };
-        self.op(Op::Profile(p, segs), &[], 0)
-            .map(|shape| PlanarRegion(shape, None))
+        self.op(Op::Profile(p, segs), &[], 0).map(single)
     }
 }

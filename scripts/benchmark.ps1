@@ -13,6 +13,8 @@ $sdk = if ($env:INDUFORGE_OCCT_DIR) { $env:INDUFORGE_OCCT_DIR } else { "$root/ta
 $bytes = (Get-ChildItem $sdk -Recurse -File | Where-Object Extension -NE '.zip' | Measure-Object -Property Length -Sum).Sum
 $plate = Get-Content -Raw -Encoding UTF8 "$root/examples/plate.iforge"
 $sector = Get-Content -Raw -Encoding UTF8 "$root/examples/sketch-sector.iforge"
+$tray = Get-Content -Raw -Encoding UTF8 "$root/examples/shell-tray.iforge"
+$adapter = Get-Content -Raw -Encoding UTF8 "$root/examples/twin-reducer.iforge"
 $scene = $plate + "`n" + (Get-Content -Raw -Encoding UTF8 "$root/examples/enclosure.iforge")
 $timings = [ordered]@{}
 $messages = [ordered]@{}
@@ -36,7 +38,7 @@ function Invoke-Protocol([string]$Method, [hashtable]$Parameters, [string]$Label
         if (!$data.result.isError -or $data.result.structuredContent.state_changed) { throw 'invalid design committed' }
         $stats.expectedFailures++
     } elseif ($data.result.isError) { throw $data.result.content[0].text }
-    if ($Label -in 'firstEval','edit','invalid','featuresCold','featuresWarm','adjacency','externalFeatures','sketchDraft','sectorEdit' -and !$messages.Contains($Label)) {
+    if ($Label -in 'firstEval','edit','invalid','featuresCold','featuresWarm','adjacency','externalFeatures','sketchDraft','sectorEdit','shellModel','loftPassages' -and !$messages.Contains($Label)) {
         $messages[$Label] = $data.result.content[0].text
         $structured = ConvertTo-Json -InputObject $data.result.structuredContent -Depth 20 -Compress
         $structuredBytes[$Label] = [Text.Encoding]::UTF8.GetByteCount($structured)
@@ -95,6 +97,13 @@ try {
         $modified = Invoke-Tool eval @{set=@{bearing=-35;travel=104}} sectorEdit
         $volume = 5 * (24 * 104 / 2 - 4 * [math]::PI)
         if ([math]::Abs($modified.parts.sector.volume / $volume - 1) -gt 1e-6) { throw 'Sector edit volume mismatch' }
+        $housing = Invoke-Tool eval @{code=$tray} shellModel
+        $cornerLoss = 4 - [math]::PI
+        $net = (76*50 - $cornerLoss*49)*26 - (72*46 - $cornerLoss*25)*24
+        if ([math]::Abs($housing.parts.tray.volume / $net - 1) -gt 1e-6) { throw 'Shell volume mismatch' }
+        $body = Invoke-Tool eval @{code=$adapter} loftPassages
+        $net = [math]::PI * 36/3 * ((24*24 + 24*18 + 18*18) - 2*(6*6 + 6*4 + 4*4))
+        if ([math]::Abs($body.parts.reducer.volume / $net - 1) -gt 1e-6) { throw 'Loft volume mismatch' }
     }
     $null = Invoke-Tool eval @{code=$scene} ''
     for($i=0; $i -lt 32; $i++){ $null = Invoke-Tool eval @{set=@{width=140+($i%2)}} warmEdit }

@@ -1,10 +1,12 @@
 mod boolean;
 pub(crate) mod cache;
+mod loft;
 mod machining;
 mod pattern;
 mod primitive;
 mod profile;
 mod selection;
+mod shell;
 mod workplane;
 use crate::diagnostic::classified;
 use induforge_inspect as inspect;
@@ -99,6 +101,7 @@ impl<K: Kernel> Builder<'_, K> {
                     let i = dir.iter().position(|x| *x != 0.).unwrap();
                     self.aligned(&s, i, f, target)
                 }
+                "shell" => self.shell(c, &s, tag),
                 "fillet" | "chamfer" => {
                     let edges = self
                         .kernel

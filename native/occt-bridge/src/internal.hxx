@@ -70,6 +70,12 @@ indexOf(const TopoDS_Shape &s, TopAbs_ShapeEnum kind) {
 }
 
 class BRepAlgoAPI_Algo;
+class BRepBuilderAPI_MakeShape;
+Shape history(BRepBuilderAPI_MakeShape &, const Shape &, unsigned,
+              const Shape *tool = nullptr);
+Shape shellSolid(const Shape &, const Data &, unsigned, const Policy &);
+TopoDS_Shape loftRegions(const std::vector<TopoDS_Face> &, bool ruled,
+                         double loops, const Policy &);
 void requireBoolean(const BRepAlgoAPI_Algo &, Shape *result = nullptr);
 void validateTopology(const TopoDS_Shape &, int unique);
 Data summary(const TopoDS_Shape &, bool deep, const Policy &, bool detailed);

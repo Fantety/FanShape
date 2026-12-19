@@ -1,0 +1,9 @@
+# Open tray sized from the required free volume; preserve the inner corner radius.
+param inside_x = 72
+param inside_y = 46
+param inside_z = 24
+param corner = 5
+param wall = 2
+part tray = box(inside_x+2*wall,inside_y+2*wall,inside_z+wall,z0=0)
+  | fillet(vertical,corner+wall)
+  | shell(wall,open=top,tag=lining)
