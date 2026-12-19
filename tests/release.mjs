@@ -73,7 +73,61 @@ try {
   await publishVerified(version, get, upload);
   await publishVerified(version, get, upload);
   assert.deepEqual(uploaded, [source, ...native, entry]);
-  console.log('PASS release: inventory, tamper detection, conflict preflight, publish order and retry');
+
+  // Simulate npm acknowledging an upload minutes before its exact version appears.
+  let now = 0;
+  const clock = { now: () => now, sleep: async ms => { now += ms; } };
+  const missing = () => new Response(null, { status: 404 });
+  const clear = () => { registry.clear(); uploaded.length = 0; now = 0; };
+  clear();
+  let reads = 0;
+  await publishVerified(version, async url => {
+    if (uploaded.length === 1) {
+      assert(url.endsWith(`/${source}/${version}`));
+      if (++reads === 1) return new Response(null, { status: 429, headers: { 'retry-after': '45' } });
+      if (reads === 2) { assert.equal(now, 45000); throw new TypeError('fetch failed'); }
+      if (reads === 3) return new Response(null, { status: 503 });
+      if (reads === 4) return new Response(null, { status: 202 });
+      if (reads === 5) return { status: 200, json: async () => { throw new DOMException('body timeout', 'TimeoutError'); } };
+      if (now < 10 * 60000) return missing();
+    }
+    return get(url);
+  }, upload, clock);
+  assert(now >= 10 * 60000);
+  assert.deepEqual(uploaded, [source, ...native, entry]);
+
+  clear();
+  await assert.rejects(publishVerified(version, async () => missing(), upload, clock), /did not expose induforge-occt-source@1.2.3/);
+  assert.equal(now, 20 * 60000);
+  assert.deepEqual(uploaded, [source], 'do not upload twice or release dependent packages on timeout');
+  // Retry the workflow before the target version is visible. The temporary
+  // holding version must neither pass integrity checks nor trigger an upload.
+  now = 0;
+  await publishVerified(version, async url => {
+    if (url.endsWith(`/${source}`)) return Response.json({
+      'dist-tags': { latest: '0.0.0-stage' }, versions: { '0.0.0-stage': { stub: true } },
+    });
+    if (url.endsWith(`/${source}/${version}`) && now < 90000) return missing();
+    if (url.endsWith(`/${entry}`)) return Response.json({
+      'dist-tags': { latest: '1.2.2' }, versions: { '1.2.2': {} },
+    });
+    assert(now >= 90000, 'wait for the exact version before continuing');
+    return get(url);
+  }, upload, clock);
+  assert.deepEqual(uploaded, [source, ...native, entry]);
+
+  clear();
+  await assert.rejects(publishVerified(version, async url => url.endsWith(`/${source}`)
+    ? Response.json({ versions: { [version]: { dist: { integrity: 'conflict' } } } }) : missing(), upload, clock), /Refusing conflicting package/);
+  assert.equal(uploaded.length, 0, 'never ignore a conflict reported by package metadata');
+  await assert.rejects(publishVerified(version, async () => new Response(null, { status: 503 }), upload, clock), /could not check/);
+  assert.equal(uploaded.length, 0, 'preflight failure must not authorize an upload');
+  await assert.rejects(publishVerified(version, async () => new Response(null, { status: 403 }), upload, clock), /HTTP 403/);
+  assert.equal(uploaded.length, 0);
+  await assert.rejects(publishVerified(version, async () => uploaded.length
+    ? Response.json({ dist: { integrity: 'conflict' } }) : missing(), upload, clock), /Refusing conflicting package/);
+  assert.deepEqual(uploaded, [source]);
+  console.log('PASS release: inventory, tamper detection, publish order, delayed visibility, timeout and retry');
 } finally {
   process.chdir(root);
   if (resolve(work) !== root && basename(work).startsWith('induforge-release-')) rmSync(work, { recursive: true, force: true });

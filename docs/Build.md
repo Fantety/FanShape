@@ -77,4 +77,8 @@ cargo test --locked --offline --workspace
 4. `release.yml` 复用 CI，汇总并校验所有文件。按顺序发布 `induforge-occt-source`、四个平台包（见 `npm/platforms.json`） 和 `induforge-mcp`。所有包使用同一个项目版本。四台新 Runner 通过 `npx -y induforge-mcp@<版本>` 后才公开 GitHub Release 和 `SHA256SUMS`。npm 不支持跨包原子发布；发布中断时优先在原 Actions 运行中选择 **Re-run failed jobs**，复用相同构建产物。已存在的版本必须与本地 SHA-512 integrity 一致，冲突时停止，不能覆盖或盲目重打标签。
 5. 首发成功后分别在六个 npm 包的 Trusted Publisher 中选择 GitHub Actions，设置组织或用户 `Fantety`、仓库 `InduForge`、工作流 `release.yml`、允许直接 publish，不指定 Environment。移除 GitHub Secret 并在 npm 撤销临时令牌。之后由发布任务使用 OIDC，只有公开仓库启用 provenance。详见 [npm 可信发布](https://docs.npmjs.com/trusted-publishers/)。
 
+**发布后暂时查不到版本**：`npm publish` 成功返回后，[npm 发布前扫描](https://github.blog/changelog/2026-07-28-npm-publish-time-malware-scanning-and-dual-use-metadata/) 可能仍未完成。脚本对每个已上传的包最多等待 20 分钟，只重试读取，不重试上传。重跑时如果目标版本暂时返回 404，但 npm 的 `latest` 仍是首发占位版本 `0.0.0-stage` 或已指向目标版本，也会等待。只有目标版本的 `dist.integrity` 与原始 `.tgz` 的 SHA-512 一致才继续。
+
+若超时，请用 `npm view <包名>@<版本> dist.integrity --registry=https://registry.npmjs.org/` 对照原构建日志；若仍只有占位版本，检查 npm 的处理状态和通知。确认原包可见且校验一致后，在原运行中选择 **Re-run failed jobs**，不要重建或移动标签。[重跑使用原标签提交](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs)，不会应用之后修改的发布脚本。
+
 通过 `npm pack induforge-occt-source@<版本>` 可获取与平台包对应的 OCCT 源码和编译配置。InduForge 采用 MIT，OCCT 为 LGPL 2.1 加 Open CASCADE Exception；可替换 ABI 兼容的库，校验只在验收时进行。参见[第三方声明](../licenses/README.md)。

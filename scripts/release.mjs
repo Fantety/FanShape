@@ -73,28 +73,84 @@ function collect(version) {
     }
   }
 }
-async function published(get, name, version, integrity) {
-  const res = await get(`https://registry.npmjs.org/${name}/${version}`, { signal: AbortSignal.timeout(30000) });
-  if (res.status === 404) return false;
-  if (!res.ok) throw new Error(`npm registry: ${res.status} for ${name}`);
-  assert.equal((await res.json()).dist.integrity, integrity, `Refusing conflicting package: ${name}@${version}`);
+// npm scans uploads asynchronously. Only retry reads; a failed request must
+// never be interpreted as permission to upload a supposedly missing version.
+async function readRegistry(get, path, clock, waitForVersion = false) {
+  const id = path.replace('/', '@');
+  const budget = waitForVersion ? 20 * 60_000 : 60_000;
+  const deadline = clock.now() + budget;
+  let backoff = 5000;
+  let reason;
+  for (;;) {
+    const remaining = Math.ceil(deadline - clock.now());
+    if (remaining <= 0) break;
+    let res;
+    try {
+      res = await get(`https://registry.npmjs.org/${path}`, {
+        headers: { 'Cache-Control': 'no-cache' },
+        signal: AbortSignal.timeout(Math.min(30000, remaining)),
+      });
+      if (res.status === 200) {
+        const data = await res.json();
+        assert(data && typeof data === 'object' && !Array.isArray(data), `Invalid npm metadata for ${id}`);
+        return data;
+      }
+      await res.body?.cancel();
+      if (res.status === 404 && !waitForVersion) return null;
+      reason = `HTTP ${res.status}`;
+      if (![202, 404, 408, 429].includes(res.status) && res.status < 500) {
+        throw new Error(`npm registry: ${reason} for ${id}`);
+      }
+    } catch (err) {
+      if (!(err instanceof TypeError) && !['TimeoutError', 'AbortError'].includes(err.name)) throw err;
+      reason = err.message;
+    }
+    const retryAfter = Number(res?.headers?.get('retry-after')) * 1000 || 0;
+    const wait = Math.min(Math.max(backoff, retryAfter), deadline - clock.now());
+    if (wait <= 0) break;
+    console.log(`Waiting for npm ${id} (${reason}); checking again in ${Math.ceil(wait / 1000)}s`);
+    await clock.sleep(wait);
+    backoff = Math.min(backoff * 2, 30000);
+  }
+  const phase = waitForVersion ? 'did not expose' : 'could not check';
+  throw new Error(`npm ${phase} ${id} within ${budget / 60000} min (${reason}). ` +
+    `Check npm view ${id} dist.integrity --registry=https://registry.npmjs.org/ and npm processing status ` +
+    'before re-running only failed jobs with the original artifacts.');
+}
+async function published(get, name, version, integrity, clock, afterUpload = false) {
+  const path = `${name}/${version}`;
+  const conflict = `Refusing conflicting package: ${name}@${version}`;
+  let info = await readRegistry(get, path, clock, afterUpload);
+  if (info === null) {
+    // A rerun can see a 404 for the exact version while npm still serves a
+    // placeholder for the first release. Do not resubmit that package.
+    const pkg = await readRegistry(get, name, clock);
+    if (pkg === null) return false;
+    assert(pkg.versions && typeof pkg.versions === 'object' && !Array.isArray(pkg.versions), `Invalid npm versions for ${name}`);
+    if (Object.hasOwn(pkg.versions, version)) {
+      assert.equal(pkg.versions[version]?.dist?.integrity, integrity, conflict);
+    } else if (!['0.0.0-stage', version].includes(pkg['dist-tags']?.latest)) {
+      return false;
+    }
+    console.log(`npm already has metadata for ${name}; waiting for ${version} without uploading`);
+    info = await readRegistry(get, path, clock, true);
+  }
+  assert.equal(info.dist?.integrity, integrity, conflict);
   return true;
 }
-export async function publishVerified(version, get, upload) {
+export async function publishVerified(version, get, upload, clock = { now: () => performance.now(), sleep: delay }) {
   const pending = [];
   // Preflight all six immutable versions before making any changes.
   for (const name of packages) {
     const file = join(npm, archive(name, version));
     const integrity = `sha512-${hash(file, 'sha512', 'base64')}`;
-    if (await published(get, name, version, integrity)) console.log(`Already published and verified: ${name}@${version}`);
+    if (await published(get, name, version, integrity, clock)) console.log(`Already published and verified: ${name}@${version}`);
     else pending.push({ name, file, integrity });
   }
   for (const { name, file, integrity } of pending) {
-    upload(file);
-    for (let attempt = 0; !(await published(get, name, version, integrity)); attempt++) {
-      if (attempt === 12) throw new Error(`npm did not expose ${name}@${version} in time`);
-      await delay(5000);
-    }
+    await upload(file);
+    await published(get, name, version, integrity, clock, true);
+    console.log(`Published and verified: ${name}@${version}`);
   }
 }
 if (import.meta.main) {
