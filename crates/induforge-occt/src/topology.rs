@@ -12,6 +12,58 @@ fn count(n: f64) -> Result<usize> {
     Ok(n as usize)
 }
 
+pub(super) struct EllipseInfo {
+    pub center: Point3,
+    pub axis: Vector3,
+    pub length: f64,
+    pub geometry: EllipticEdge,
+}
+impl OcctKernel {
+    // Only called when an edge list actually contains a possible ellipse.
+    pub(super) fn ellipses(
+        &self,
+        s: &Shape,
+    ) -> Result<std::collections::BTreeMap<EdgeId, EllipseInfo>> {
+        let mut out = std::collections::BTreeMap::new();
+        for d in self
+            .data(Operation::EllipseInfo, &[s], &[])?
+            .as_chunks::<15>()
+            .0
+        {
+            let id = count(d[0])? as EdgeId;
+            let (axis, major_direction) = (point(&d[4..]), point(&d[7..]));
+            let sweep = d[13] - d[12];
+            if id == 0
+                || out.contains_key(&id)
+                || d[10] < d[11]
+                || d[11] <= 0.
+                || d[14] <= 0.
+                || sweep <= 0.
+                || sweep > std::f64::consts::TAU + TOL.direction
+                || geometry::Frame::new(point(&d[1..]), major_direction, axis).is_none()
+            {
+                return Err("invalid ellipse record".into());
+            }
+            out.insert(
+                id,
+                EllipseInfo {
+                    center: point(&d[1..]),
+                    axis,
+                    length: d[14],
+                    geometry: EllipticEdge {
+                        major_direction,
+                        major_radius: d[10],
+                        minor_radius: d[11],
+                        start_param_deg: d[12].to_degrees().rem_euclid(360.),
+                        sweep_param_deg: sweep.to_degrees(),
+                    },
+                },
+            );
+        }
+        Ok(out)
+    }
+}
+
 /// Keep the existing `faces` wire format intact; extra records use the same map order.
 pub(super) fn decode(info: Vec<Face>, mut data: &[f64]) -> Result<Topology> {
     let header = take(&mut data, 2)?;
@@ -118,6 +170,7 @@ pub(super) fn decode(info: Vec<Face>, mut data: &[f64]) -> Result<Topology> {
             )
             .then(|| point(&d[11..])),
             radius: (kind == CurveKind::Circle).then_some(d[14]),
+            ellipse: None,
             seam,
             degenerate,
             relation,

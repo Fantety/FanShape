@@ -4,6 +4,7 @@ $ErrorActionPreference = 'Stop'
 $Package = (Resolve-Path -LiteralPath $Package).Path
 $manifest = Get-Content -Raw -Encoding UTF8 -LiteralPath "$Package/manifest.json" | ConvertFrom-Json
 $required = @('SKILL.md','README.md','verify.ps1','examples/plate.iforge','examples/shell-tray.iforge','examples/twin-reducer.iforge','examples/fixture.iforge','examples/projected-cover.iforge',
+              'examples/elliptic-aperture.iforge','examples/elliptic-lug.iforge','examples/elliptic-fixture.iforge',
               'docs/ForgeScript.md','docs/Agent.md',
               'docs/Build.md','grammar/ForgeScript.ebnf','licenses/cargo.json','licenses/OCCT_LGPL_EXCEPTION.txt','mcp-config.example.json')
 switch ($manifest.kind) {
@@ -111,6 +112,11 @@ try {
         '{"jsonrpc":"2.0","id":26,"method":"tools/call","params":{"name":"eval","arguments":{"set":{"pitch":48,"outlet":14}}}}'
         '{"jsonrpc":"2.0","id":27,"method":"tools/call","params":{"name":"inspect","arguments":{"query":{"kind":"sketch","name":"profile"}}}}'
         '{"jsonrpc":"2.0","id":28,"method":"tools/call","params":{"name":"eval","arguments":{"set":{"gap":12}}}}'
+        '{"jsonrpc":"2.0","id":29,"method":"tools/call","params":{"name":"eval","arguments":{"file":"elliptic-aperture.iforge"}}}'
+        '{"jsonrpc":"2.0","id":30,"method":"tools/call","params":{"name":"eval","arguments":{"set":{"tilt":60,"bore":24,"height":7}}}}'
+        '{"jsonrpc":"2.0","id":31,"method":"tools/call","params":{"name":"inspect","arguments":{"query":{"kind":"sketch","name":"outline"}}}}'
+        '{"jsonrpc":"2.0","id":32,"method":"tools/call","params":{"name":"inspect","arguments":{"file":"elliptic-lug.step","query":{"kind":"adjacency"}}}}'
+        '{"jsonrpc":"2.0","id":33,"method":"tools/call","params":{"name":"inspect","arguments":{"file":"elliptic-lug.brep","query":{"kind":"edges"}}}}'
     )
     $replies = @($messages | & $exe mcp | ForEach-Object { $_ | ConvertFrom-Json })
     # notifications/initialized has no id and must not produce a reply.
@@ -169,6 +175,19 @@ try {
         [math]::Abs($profile.curves.flow.radius-7) -gt 0.001 -or [math]::Abs($profile.points.b.xy[0]-24) -gt 0.001 -or
         $moved.sketch_solve.cover.solved_components -ne 0 -or $moved.sketch_solve.cover.reused_components -lt 1) {
         throw 'Associative projection or sketch component reuse failed'
+    }
+    $aperture = $replies[29].result.structuredContent
+    $outline = $replies[30].result.structuredContent
+    $net = 7 * [math]::PI * (42*26 - 12*6 - 25)
+    if (!$outline.ready -or !$outline.curves.ref.projected -or $outline.revision -ne $aperture.revision -or
+        $outline.curves.ref.kind -ne 'ellipse' -or [math]::Abs($outline.curves.window.minor_radius-6) -gt 0.001 -or
+        [math]::Abs($aperture.parts.plate.volume/$net-1) -gt 1e-6) { throw 'Elliptic aperture edit failed' }
+    foreach ($i in 31,32) {
+        $lug = $replies[$i].result.structuredContent
+        $arcs = @($lug.edges | Where-Object { $_.kind -eq 'ellipse' -and
+            [math]::Abs($_.major_radius-28) -lt 0.001 -and [math]::Abs($_.minor_radius-18) -lt 0.001 -and
+            [math]::Abs($_.sweep_param_deg-180) -lt 1e-6 })
+        if ($arcs.Count -ne 2 -or $lug.revision -ne $aperture.revision) { throw 'Elliptic edge readback failed' }
     }
     Write-Host "PASS $($manifest.kind): $($manifest.files.Count) checksums, spec, doctor, $($examples.Count) examples, parameter replay, MCP. Output $work"
 } finally {

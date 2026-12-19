@@ -1,0 +1,14 @@
+# An aperture plate matching the orthogonal footprint of a tilted round rim.
+# The source ring is deliberately lifted clear of the plate for inspection.
+param tilt = 48
+param bore = 28
+param outer = 42
+param height = 5
+part ring = cyl(bore/2+3,4,z0=0) | hole(d=bore,tag=inside)
+  | rotate(x,tilt) | move(0,0,30)
+let outline = sketch([pt(o,0,0),pt(tip,40,0),pt(p,0,0),pt(q,14,0)],
+  [sellipse(flange,o,tip,25),sellipse(window,p,q,10)],
+  [fix(o,0,0),direction(o,tip,0),major_radius(flange,outer),minor_radius(flange,26),
+   concentric(window,ref),equal_axes(window,ref),direction(p,q,0)],
+  references=[project_edge(ref,ring,edges(type=circle,from=inside,z=30))])
+part plate = extrude(outline,height) | hole(d=5,at=grid(2,2,54,22))

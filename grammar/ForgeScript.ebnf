@@ -27,8 +27,9 @@ comment     = "#", { ? any UTF-8 character except LF ? } ;
    following operations are identifiers, not reserved words. Signatures
    below apply after positional argument binding. *)
 sketch_op   = "sketch" | "pt" | "segment" | "sarc" | "scircle" | "region"
+              | "sellipse" | "selliptic_arc"
               | "project" | "project_boundary" | "project_edge" ;
-section_op  = "datum" | "section" | "path" | "sweep" | "loft" ;
+section_op  = "ellipse" | "datum" | "section" | "path" | "sweep" | "loft" ;
 shell_op    = "shell" | "faces" ;
 assembly_op = "place" | "ground" | "mate_point" | "mate_plane" | "mate_axis"
             | "mate_parallel" | "mate_angle" | "mate_offset" ;
@@ -47,14 +48,25 @@ constraint_op = "fix" | "coincident" | "horizontal" | "vertical"
               | "parallel" | "perpendicular" | "collinear" | "angle"
               | "equal_length" | "equal_radius" | "concentric" | "diameter"
               | "midpoint" | "on_curve" | "signed_distance" | "symmetric"
+              | "major_radius" | "minor_radius" | "equal_axes"
               | "tangent" | "reference" | "arc_length" | "rigid" ;
 (* sketch(points, geometry, [constraints], [origin], [u], [v], [frame], [references])
    references is a list of read-only projections. project(id,source,member)
    maps a point or curve from another solved sketch. project_boundary(id,source,member)
    maps the loop containing member with id_ prefixed to its local names.
-   project_edge(id,source,selector) maps one straight or fully circular edge
+   project_edge(id,source,selector) maps one straight, circular or elliptic edge (including arcs)
    from a solid expression. source is a dependency, id and member are literal
-   local symbols. Round curves require parallel or antiparallel normals.
+   local symbols. Oblique circles project as ellipses; edge-on conics fail.
+   ellipse(major,minor,[angle]) is a centered profile; axis angle in degrees.
+   sellipse(id,center,axis,initial,[construction]),
+   selliptic_arc(id,a,b,center,axis,initial,[clockwise],[construction]).
+   center to axis is the directed major semi-axis; initial seeds the minor
+   semi-axis. Both radii in mm, major >= minor > tolerance. Arc endpoints
+   lie on the ellipse; the positive sense is CCW in sketch XY.
+   major_radius(id,value), minor_radius(id,value) drive elliptic semi-axes.
+   equal_axes(a,b) matches both radii, not orientation; a circle has two
+   equal semi-axes. concentric also accepts elliptical curves. Ellipses
+   support on_curve and line tangency, not circular arc_length.
    pt(id,x,y), segment(id,a,b,[construction]), scircle(id,center,initial,[construction]),
    sarc(id,a,b,center,[clockwise],[construction]). Names id, a, b, center are
    sketch-local symbols. Boolean flags default to false. Orthogonal axes u,v
@@ -64,11 +76,11 @@ constraint_op = "fix" | "coincident" | "horizontal" | "vertical"
    arc_length(id,value) drives positive mm along the directed sarc (< one turn).
    rigid(members) takes a literal list of local point and/or curve identifiers,
    e.g. rigid([a,b,rim]). Expanded points need at least two distinct positions.
-   Their initial relative pose and listed circle radii are dimensional data.
+   Their initial relative pose and listed radii are dimensional data.
    tangent(a,b,[side],[internal]), reference(a,b). side is left or right.
    parallel(a,b), perpendicular(a,b), collinear(a,b), angle(a,b,value),
-   equal_length(a,b) use segments. equal_radius(a,b), concentric(a,b),
-   diameter(id,value) use circles or arcs. midpoint(a,id), on_curve(a,id),
+   equal_length(a,b) use segments. equal_radius(a,b) and diameter(id,value)
+   use circular curves. midpoint(a,id), on_curve(a,id),
    signed_distance(a,id,value) take a point and a curve (segment only except
    on_curve). symmetric(a,b,axis) reflects points around a local segment.
    Select one even-depth outer contour with region(sketch,id) if ambiguous;
@@ -97,6 +109,8 @@ constraint_op = "fix" | "coincident" | "horizontal" | "vertical"
 (* At least one part is required for a build. A single item in parentheses is grouped.
    Two or more items make a tuple. Keyword arguments follow positional ones.
    Inequalities apply only to numeric properties in edges(...).
+   type=line|circle|ellipse; major_radius and minor_radius only match
+   elliptic edges, including trimmed ones.
    Parameter and operation types are checked by induforge-lang. *)
 
 (* Geometric constraints after expression evaluation:

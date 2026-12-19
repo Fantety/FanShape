@@ -72,9 +72,11 @@ part plate = box(100, 60, 10)
 - `box(w,l,h, at=..., z0=...)`
 - `cyl(r=...|d=..., h=..., at=..., z0=...)`
 - `cone(r1,r2,h,...)`、`sphere(r,...)`、`torus(r,tube,...)`、`pipe(ro,ri,h,...)`
-- `circle(r=...|d=...)`、`rect(w,l)`、`polygon(points)`、`profile(points)`
+- `circle(r=...|d=...)`、`ellipse(major,minor,angle=0)`、`rect(w,l)`、`polygon(points)`、`profile(points)`
 - `extrude(profile,h,axis=z,z0=...,at=...)`
 - `revolve(profile,angle=360,axis=z,at=...)`
+
+`ellipse(15,6,30)` 以局部原点为中心，长、短**半轴**分别为 15 和 6 mm，长轴从局部 +X 逆时针旋转 30°。可用于拉伸、截面或型腔，不是 `path` 路径段。
 
 轮廓点可以是 `(x,y)` 或 `(x,y,z)`。`line(end)` 和 `arc(mid,end)` 作为 `profile`/`polygon` 的后续段。首尾不同的轮廓自动以直线封闭；自交轮廓会被精确内核拒绝。
 
@@ -101,6 +103,10 @@ part boss = extrude(disk,10)
 | `segment(id,a,b)` | 从点 a 到点 b 的有向线段 |
 | `scircle(id,center,initial)` | 整圆，圆心由点名引用，半径有一个未知量，初值须为正 |
 | `sarc(id,a,b,center,clockwise=false)` | 从 a 到 b 的圆弧，默认逆时针。自动约束两端到圆心的距离相等 |
+| `sellipse(id,center,axis,initial)` | 整椭圆。`center`、`axis` 均为点名，中心到长轴端点的向量确定长半轴长度和方向，`initial` 是短半轴正初值 |
+| `selliptic_arc(id,a,b,center,axis,initial,clockwise=false)` | 椭圆弧。端点 a、b 自动约束到支撑椭圆，默认从 a 逆时针走到 b，可跨零或走大弧 |
+| `major_radius(id,value)`、`minor_radius(id,value)` | 驱动椭圆或椭圆弧的长、短半轴，单位 mm |
+| `equal_axes(a,b)` | 约束两个半轴分别相等，不约束中心和方向。圆及圆弧的两个半轴都取半径 |
 | `fix(a,x,y)`、`coincident(a,b)` | 固定坐标、两点重合，各有两个标量方程 |
 | `horizontal(a,b)`、`vertical(a,b)` | 两点的 y、x 分别相等 |
 | `dx(a,b,value)`、`dy(a,b,value)` | 从 a 到 b 的带符号坐标差 |
@@ -111,15 +117,28 @@ part boss = extrude(disk,10)
 | `parallel(a,b)`、`perpendicular(a,b)` | 两线段平行或垂直，反向也成立，角残差以 180° 为周期 |
 | `angle(a,b,value)` | 第一条有向线段转至第二条的逆时针角，周期 360° |
 | `collinear(a,b)`、`equal_length(a,b)` | 两条线段的支撑直线重合、两条线段等长 |
-| `concentric(a,b)`、`equal_radius(a,b)` | 两个圆或圆弧同心、等半径，可混用圆和圆弧 |
-| `midpoint(a,id)`、`on_curve(a,id)` | 点 a 位于线段中点，或位于线段、圆、圆弧上。落在延长线或补弧上会被拒绝 |
+| `concentric(a,b)`、`equal_radius(a,b)` | 同心可混用圆、椭圆及其弧；等半径仅限圆与圆弧 |
+| `midpoint(a,id)`、`on_curve(a,id)` | 点 a 位于线段中点，或位于线段、圆、椭圆及其弧上。落在延长线或补弧上会被拒绝 |
 | `signed_distance(a,id,value)` | 点 a 到有向线段支撑直线的垂距，左正右负 |
 | `symmetric(a,b,axis)` | 两点关于局部线段 axis 的支撑直线对称，可用构造线做轴 |
-| `tangent(a,b,side=left)` | 线段与圆或圆弧相切，圆心在线段前进方向的左侧或右侧 `right` |
+| `tangent(a,b,side=left)` | 线段与圆、椭圆或其弧相切，中心在线段前进方向的左侧或右侧 `right` |
 | `tangent(a,b,internal=false)` | 两个圆或圆弧默认外切。内切时第一个圆包围第二个圆 |
 | `reference(a,b)` | 只读距离，在检查报告中返回，不参与求解 |
 
-三种曲线均可用 `construction=true` 参与约束并排除在轮廓之外。相切检查要求切点落在实际线段或圆弧范围内。多个离散解可能都满足约束，优先用 `dx`、`dy`、`direction`、`clockwise` 和相切分支表达意图。距离、方向和圆弧半径涉及的两点初值应互异。
+以上曲线均可用 `construction=true` 参与约束并排除在轮廓之外。相切检查要求切点落在实际线段或裁剪弧范围内。多个离散解可能都满足约束，优先用 `dx`、`dy`、`direction`、`clockwise` 和相切分支表达意图。距离、方向和圆弧半径涉及的两点初值应互异。
+
+### 椭圆与椭圆弧
+
+```text
+let s = sketch([pt(o,0,0),pt(a,10,0),pt(b,0,5)],
+  [selliptic_arc(rim,a,b,o,a,4),segment(chord,b,a)],
+  [fix(o,0,0),fix(a,10,0),vertical(o,b),minor_radius(rim,5)])
+part segment_plate = extrude(s,3)
+```
+
+这里 a 同时是长轴端点和起点。b 的初值选择上半支。改成 `clockwise=true` 后，轮廓从 90° 的弓形变为 270° 的弓形。一般情况下 `start_param_deg`、`sweep_param_deg` 是偏近点角及其正扫幅，不是极角或弧长；用 `clockwise` 判断方向。在椭圆自身坐标系内，点为 `(major*cos(t),minor*sin(t))`。`angle_deg` 则是长轴方向角。
+
+长半轴不得小于短半轴，两者都须大于退化公差；中心与长轴端点初值不得重合。整圈用 `sellipse`，不要给弧重复端点。可组合直线、圆弧和椭圆弧，不能用 `arc_length` 驱动椭圆弧或对两条椭圆使用 `tangent`。见[半椭圆耳板](../examples/elliptic-lug.iforge)。
 
 ### 弧长与刚性组
 
@@ -137,9 +156,9 @@ part sector = extrude(outline,5)
 ```
 
 - `arc_length` 的目标是 `r × θ`，θ 为正扫角（弧度），从局部 +Z 看默认逆时针，`clockwise=true` 则顺时针。比如从 +X 到 +Y 的半径 10 mm 圆弧，两种方向的弧长分别为 `5*pi` 和 `15*pi`。起点、终点和圆心初值应互异；整圆用 `scircle`。半径未定时也可用弧长与扫角反求半径。
-- `rigid(members=[...])` 接受非空的局部标识符列表，可混用点、线段、圆弧、整圆和构造几何。线段带入两端点，圆弧带入两端点与圆心，整圆带入圆心和初始半径。只列圆心不会锁住圆半径。显式成员不能重名，共用的点只计算一次。展开后至少需要两个位置不同的点；仅有一个整圆时请直接用 `radius`。
+- `rigid(members=[...])` 接受非空的局部标识符列表，可混用点、线段、圆弧、整圆、椭圆、椭圆弧和构造几何。线段带入两端点，圆弧带入两端点与圆心，整圆带入圆心和初始半径。椭圆带入中心、长轴端点和短半轴，椭圆弧还带入首尾点。只列圆心不会锁住圆半径。显式成员不能重名，共用的点只计算一次。展开后至少需要两个位置不同的点；仅有一个整圆时请直接用 `radius`。
 - 每次构建都从本次参数求值后的初始形状确定组内尺寸，不沿用上一次解。若把圆弧整体编入组，其初始两端必须等半径，不能再用不同的弧长改变形状。示例只把 `arm` 和 `bore` 编入组，所以 `travel` 仍可调。各组共享一个点时，仍可绕该点相对旋转。
-- 独立自由组有 3 个自由度。`fix` 一个成员点后剩 1 个，再用两点 `direction` 定向。含 N 个不同点 ID 和 M 个整圆的组生成 `2*N-3+M` 个标量方程，计入草图预算。组外的辅助点和构造几何仍需约束。
+- 独立自由组有 3 个自由度。`fix` 一个成员点后剩 1 个，再用两点 `direction` 定向。含 N 个不同点 ID 和 M 个独立半径变量（整圆、椭圆及椭圆弧各一个）的组生成 `2*N-3+M` 个标量方程，计入草图预算。组外的辅助点和构造几何仍需约束。
 
 ### 只读投影与增量求解
 
@@ -156,19 +175,20 @@ part collar = extrude(s,5)
 
 | 操作 | 生成的只读几何 |
 |---|---|
-| `project(id,source,member)` | 上游草图中的一个点、线段、整圆或圆弧（包括构造几何）。点直接命名为 `id`；曲线名为 `id`，端点名为 `id_a`、`id_b`，圆心名为 `id_center`（按类型提供）。 |
+| `project(id,source,member)` | 上游草图中的一个点、线段、圆、椭圆或其弧（包括构造几何）。点直接命名为 `id`；曲线名为 `id`，端点名为 `id_a`、`id_b`，中心名为 `id_center`，椭圆长轴端点为 `id_axis`（按类型提供）。 |
 | `project_boundary(id,source,member)` | `member` 所在的一条闭环，不包含其他环。保留共享点，全部点名和曲线名变为 `id_原名`，如 `project_boundary(ref,s,rim)` 产生 `ref_rim`。 |
-| `project_edge(id,source,selector)` | 上游实体定义或表达式中唯一匹配的直线边或完整圆边。端点和圆心按 `project` 规则命名；直线端点按投影后的 X、再按 Y 排序。支持 `edges(...,from=标签)`，始终要求唯一，拒绝接缝、退化边和裁剪圆弧。 |
+| `project_edge(id,source,selector)` | 上游实体定义或表达式中唯一匹配的直线、圆、椭圆或裁剪弧边。端点、轴端点和中心按 `project` 规则命名；直线端点按投影后的 X、再按 Y 排序。支持 `edges(...,from=标签)`，始终要求唯一，拒绝接缝和退化边。弧按底层参数递增顺序定义端点，不按相邻面行走方向定义。 |
 
-- 从源坐标系到世界，再正交投影到目标草图的局部 XY。省略坐标系按世界 XY 解释。装配中使用**定义**的坐标，不跟随某个实例位姿。圆与圆弧要求平行平面；法向反向时翻转圆弧方向。斜投影不近似成圆，投影成点的线段和侧向压扁的闭环也会被拒绝。
+- 从源坐标系到世界，再正交投影到目标草图的局部 XY。省略坐标系按世界 XY 解释。装配中使用**定义**的坐标，不跟随某个实例位姿。圆与圆弧在平行平面仍是圆与圆弧；斜投影成为椭圆与椭圆弧，半轴为 `r` 和 `r*abs(cos(倾角))`。源椭圆斜投影时重新求主轴，整环投影保留原点名，新增 `前缀_曲线名_axis` 标识新长轴端点。法向点积为负时翻转弧方向。压成直线的曲线、闭环及投影成点的线段会被拒绝。
+- [斜环孔板](../examples/elliptic-aperture.iforge)用 `concentric(window,ref)`、`equal_axes(window,ref)` 跟随投影尺寸，用 `direction(p,q,0)` 单独指定长轴方向，倾角为零时依然适用。若已知投影始终是椭圆，也可用 `coincident(q,ref_axis)` 对齐长轴端点。
 - 源草图必须完全约束。单个投影不要求源构成实体；整环投影要求闭合。源依赖允许前向引用，循环报 `E_DEPENDENCY`。源 ID 按源草图局部名称绑定，选择器每次按新几何复核，不保存边号。生成名冲突报错。
-- 参考曲线只用于构造，不参与材料、孔或选区。用 `coincident`、`midpoint`、`concentric`、`equal_radius` 等约束本地几何；不要对只读参考直接使用 `fix`、`rigid`、`radius`、`diameter` 或 `arc_length`。即使约束冲突，投影坐标也不会被迭代移动。每张草图最多 128 项投影，展开后的点、曲线、坐标、半径和固定方程均计入草图预算。
+- 参考曲线只用于构造，不参与材料、孔或选区。用 `coincident`、`midpoint`、`concentric`、`equal_radius`、`equal_axes` 等约束本地几何；不要对只读参考直接使用 `fix`、`rigid`、`radius`、`diameter`、`major_radius`、`minor_radius` 或 `arc_length`。即使约束冲突，投影坐标也不会被迭代移动。每张草图最多 128 项投影，展开后的点、曲线、坐标、半径和固定方程均计入草图预算。
 - 同一会话的重建先尝试复用完整零件和特征，再按方程连通分量比较种子、投影锁定状态、项、权重和目标。完全匹配才复用数值解；变化分量从源码初值求解。仍检查自由度、秩、冲突、残差与轮廓。失败的候选不会替换成功修订的缓存。见[法兰与盖板](../examples/projected-cover.iforge)。
 
 ### 轮廓和坐标系
 
 - `extrude`、`revolve`、`pocket` 和 `sweep` 每次使用一个完全约束的材料区域，可带孔；`loft` 的每个截面同样选一个材料区域，各截面孔数须一致。约束重复但相容时可继续。草图内所有未知量都参与自由度检查，包括辅助点和构造几何。
-- 线段和圆弧按端点连接，允许重排与反向遍历。端点距离阈值为 10⁻⁷ mm。开放链、分叉、重复边、退化几何不能直接成体。`profile` 和 `polygon` 保留原来的自动封口规则。
+- 线段、圆弧和椭圆弧按端点连接，允许重排与反向遍历。端点距离阈值为 10⁻⁷ mm。开放链、分叉、重复边、退化几何不能直接成体。`profile` 和 `polygon` 保留原来的自动封口规则。
 - 最多 64 个闭环。两个环的边界间距必须大于 10⁻⁶ mm；相交、重合或相切均失败。按包含层数决定材料，和输入顺序及绕向无关。最外层深度为 0，偶数层是材料，直接内层是孔，孔内的岛是另一材料区域。
 - 只有一个材料区域时默认使用它。多个区域时用 `region(s,id)` 选择外边界上任一曲线名，不用序号，也不能选孔边。每个零件仍只能保留一个实体。下面的两个零件来自同一张草图。
 
@@ -182,7 +202,7 @@ part pin = extrude(region(s,core),6)
 ```
 
 - 缺省时使用操作原有的局部坐标约定。草图显式指定 `origin=(x,y,z)`、`u=(x,y,z)` 或 `v=(x,y,z)` 后，可用于未指定 `axis` 的 `extrude`，也可直接作为 `loft` 中的截面。用 `let f=datum(origin,u,v)` 保存命名基准；`frame=f` 不能与内联的 `origin/u/v` 混用。缺省原点为 `(0,0,0)`，缺省轴为 `(1,0,0)` 和 `(0,1,0)`。两轴须非零且相互垂直，归一化后沿 `u × v` 拉伸。
-- 每张草图最多 64 个点、128 条曲线、256 个约束项，含圆半径在内最多 128 个标量未知量、256 个标量方程。局部迭代按方程分组，每组最多 80 次。坐标初值、求解变量和标量目标的绝对值上限为 10⁹。长度和角度残差分别按 10⁻⁸ mm 和 10⁻⁸ rad 判断收敛。
+- 每张草图最多 64 个点、128 条曲线、256 个约束项，含圆半径和椭圆短半轴在内最多 128 个标量未知量、256 个标量方程。局部迭代按方程分组，每组最多 80 次。坐标初值、求解变量和标量目标的绝对值上限为 10⁹。长度和角度残差分别按 10⁻⁸ mm 和 10⁻⁸ rad 判断收敛。
 
 使用[只读草图查询](Agent.md#只读草图查询)检查未完成的草图。该查询允许没有 `part` 的草稿。`eval` 仍要求至少一个有效零件。
 
@@ -268,7 +288,7 @@ chamfer(edges(type=circle,radius=5,unique=true), 0.5)
 chamfer(edges(from=mounts,rim=top_inner), 0.5)
 ```
 
-命名选边器有 `vertical`、`horizontal`、`top`、`bottom`、`top_outer`、`top_inner`、`bottom_outer`、`bottom_inner`、`all`。过滤器支持方向、类型、长度、半径、坐标、法向、相邻面类别、轮廓和特征 tag。`normal=x` 匹配任意相邻平面的法向平行于 X 的边。`unique=true` 要求只匹配一个对象；零匹配或多匹配返回 `E_SELECTION` 和候选信息，不擅自选择。
+命名选边器有 `vertical`、`horizontal`、`top`、`bottom`、`top_outer`、`top_inner`、`bottom_outer`、`bottom_inner`、`all`。过滤器支持方向、类型、长度、半径、坐标、法向、相邻面类别、轮廓和特征 tag。`type=line|circle|ellipse` 按支撑曲线类型筛选，`edges(type=ellipse,major_radius=28,minor_radius<20,z=7)` 按世界中心及半轴筛选椭圆边（含裁剪弧），不使用圆的 `radius`。`normal=x` 匹配任意相邻平面的法向平行于 X 的边。`unique=true` 要求只匹配一个对象；零匹配或多匹配返回 `E_SELECTION` 和候选信息，不擅自选择。
 
 `edges(from=tag)` 匹配该标签仍能追踪到的后继边。一条边可以保留多个来源。用 `inspect` 指定 `part` 和 `query.kind=edges` 可查看每条边的 `origins`、标签映射和 `history.deleted`。删除列表仅表示没有后继边的标签。特征重建时重新计算引用，无法保证永久命名。需要单一候选时加 `unique=true`。
 

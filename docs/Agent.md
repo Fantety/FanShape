@@ -110,6 +110,8 @@ induforge inspect supplier.step --member 1 --sha256 $digest --query '{"kind":"fa
 
 `adjacency` 省略 `face` 按面分页；指定时只取该面和直接邻居。每行的 `loops` 按环给出 `outer` 和有向边序列，负号表示从边的 `end` 走向 `start`。`neighbors` 按邻面列出共享边，顶层 `edges` 给出本页涉及的边、端点、长度、圆心、半径、关联面和接缝/退化标记。`relation` 为 `convex`、`concave`、`tangent` 或 `unknown`，按边参数的 1/4、1/2、3/4 处有向切线和两面法向判断，不保证任意曲面整条边的连续性。接缝和退化边不产生邻居。编号仅限同一修订与零件或同一文件摘要与成员。
 
+**读取椭圆边。** 对[耳板](../examples/elliptic-lug.iforge)导出的 STEP 或 BREP 使用 `{"file":"lug.step","query":{"kind":"adjacency"}}`。在 `edges` 找 `kind=ellipse`，读取世界坐标 `center`、`axis`、`major_direction` 和半轴 `major_radius`、`minor_radius`。按 `u=major_direction`、`v=axis×u` 构造右手基。`start_param_deg` 与 `sweep_param_deg` 是递增的偏近点角区间，负向环边反向遍历；弧长另读 `length`。本例顶边为 28×18 mm 半轴、180° 弧。普通 `kind=edges` 也返回这些尺寸（边类型为 `Ellipse`）；要读裁剪端点或环方向，用 `adjacency`。仅报告解析椭圆，不把样条猜成椭圆。
+
 **按测量值创建配套零件。** 对 [法兰](../examples/flange.iforge) 的 STEP 查询 `type=pattern`，可读到 `count=6`、`diameter=8`、`pcd=76`。核对中心、方向和相位后，按[配套板](../examples/mating-plate.iforge)编写独立参数化设计。对于任意转角或倾斜面，先用 `dot(center-origin,u)` 和 `dot(center-origin,v)` 转到安装面局部坐标，再指定孔位；不要直接沿用世界 XY。生成后复查孔中心、直径和深度。重建时无需外部原件。
 
 ## 等厚壳与多孔截面
@@ -139,6 +141,18 @@ induforge inspect supplier.step --member 1 --sha256 $digest --query '{"kind":"fa
 
 `eval` 的 `sketch_solve.<定义名>` 汇总这次构建中实际访问的草图及其上游：`solved_components`、`reused_components` 和 `iterations`。若复用了整个定义或特征，没有访问草图，则不列该条。只改 `gap` 时局部坐标不变，可以复用所有分量，但盖板仍需重新放置并验证。草稿查询使用独立临时求解，不更新已提交缓存；新进程或重放不保证命中次数相同。修改后需要重新导出文件。
 
+**斜投影复核。** 对[斜环孔板](../examples/elliptic-aperture.iforge)依次调用：
+
+```jsonl
+{"name":"eval","arguments":{"file":"examples/elliptic-aperture.iforge"}}
+{"name":"eval","arguments":{"set":{"tilt":60,"bore":24},"part":"plate","out":["plate.step"]}}
+{"name":"inspect","arguments":{"query":{"kind":"sketch","name":"outline"}}}
+```
+
+`curves.ref` 是只读椭圆，`curves.window` 是实际开孔轮廓；两者的长、短半轴应为 12 与 6 mm。倾角为零时 `ref` 是圆，尺寸关系 `equal_axes` 仍生效。侧向压扁不是有效椭圆；退化时调整基准面，若选择不唯一则先细化选边条件。
+
+**由 STEP 设计配套装配。** 用[斜环孔板](../examples/elliptic-aperture.iforge)的默认参数单独导出 `plate`。查询 `adjacency`，取上端面外环与内环的解析椭圆、四个圆孔中心和直径。从文件读到的尺寸独立写入[衬套夹具](../examples/elliptic-fixture.iforge)，不引用外部文件。`fit=0.2` 分别从两个半轴扣减 0.2 mm，并非处处等法向间隙。装配中 `base` 与 `liner` 及四根销的肩部接触，销各保留一个自转自由度。`set` 修改 `lift=12` 可查看分解状态，不重建几何定义；`query.kind=assembly` 复核位姿与颜色，`interference` 逐对检查当前静态位姿。
+
 ## 只读草图查询
 
 以下请求依次检查一份独立草稿和当前修订中名为 `outline` 的草图。`query` 内的 `code` 和 `file` 互斥，省略两者时读取已提交的源。查询可在第一次 `eval` 前执行，不改变当前设计、检查点、撤销历史和导出状态。请单独使用，省略 `part`、`lint` 和 `topic`。
@@ -157,9 +171,10 @@ induforge inspect examples/sketch-sector.iforge --query '{"kind":"sketch","name"
 
 - `ready` 表示可直接使用该草图或选区。`closed` 表示轮廓闭合且通过边界分类；多个材料区域时可为 `true` 而 `ready=false`。检查 `regions` 中的 `outer`、`depth`、`holes`，用 `let r=region(s,id)` 指定外边界，再用 `name=r` 检查该选区。`chains` 列出各链的曲线名和闭合情况，`profile_error` 指出轮廓问题。
 - `status` 取值为 `fully_constrained`、`underconstrained`、`conflict`、`singular` 或 `not_converged`。`dof` 由当前雅可比矩阵的数值秩 `rank` 估计。奇异检测通过扰动比较秩，无法证明解的全局唯一性。未收敛时仅报告本次尝试的结果。
-- `points` 包含局部 `xy`、草图坐标系下的 `world` 和两个坐标是否可移动的 `free`。`movable` 汇总仍可变的点和圆半径。`curves` 包含曲线类型和半径，`references` 列出只读距离。
+- `points` 包含局部 `xy`、草图坐标系下的 `world` 和两个坐标是否可移动的 `free`。`movable` 汇总仍可变的点、圆半径和椭圆短半轴。`curves` 包含曲线类型和半径，`references` 列出只读距离。
+- `curves` 中的 `ellipse` 和 `elliptic_arc` 给出 `center`、`axis_point`、`major_radius`、`minor_radius`、`angle_deg`。椭圆弧另有 `start`、`end`、`clockwise`、`start_param_deg` 和 `sweep_param_deg`，见[偏近点角](ForgeScript.md#椭圆与椭圆弧)。
 - `curves` 中的圆弧另有 `length`（mm）、`sweep_deg`（正扫角）和 `clockwise`。用 `arc_length(id,value)` 沿指定方向驱动。已知半径时弧长须小于整周长；整圆改用 `scircle`。未收敛的结果仅供诊断。
-- 使用 `rigid([arm,bore])` 时，`rigid_groups` 列出成员、源行、首个标量方程索引和方程数。用 `id` 对照 `equations[].constraint`。自由组通常需再固定一点和一个方向。尺寸冲突时检查[组内初始形状](ForgeScript.md#弧长与刚性组)，不要反复添加相同尺寸。MCP 文本只列状态、自由度、诊断及前四条圆弧，精确坐标和完整方程读 `structuredContent`。
+- 使用 `rigid([arm,bore])` 时，`rigid_groups` 列出成员、源行、首个标量方程索引和方程数。用 `id` 对照 `equations[].constraint`。自由组通常需再固定一点和一个方向。尺寸冲突时检查[组内初始形状](ForgeScript.md#弧长与刚性组)，不要反复添加相同尺寸。MCP 文本只列状态、自由度、诊断及前四条圆弧、椭圆或椭圆弧的尺寸，精确坐标和完整方程读 `structuredContent`。
 - `equations` 的行号从 1 开始，标量方程索引从 0 开始。`dependent` 列出当前局部线性相关的方程，`redundant` 仅在收敛且未判奇异时标记局部冗余，`conflict` 列出发现的第一组矛盾所涉及的方程，可能包含辅助方程。`max_residual_mm` 和 `max_residual_rad` 分别报告两种单位的最大绝对残差。
 - 成功分析未完成的草图也会返回检查结果。请读取 `ready` 和 `diagnostic`。语法错误、未知图元、无法计算导数的初值和超限输入会直接产生 `error`。正式建模失败时检查 `E_SKETCH_DOF`、`E_SKETCH_CONFLICT`、`E_SKETCH_SINGULAR`、`E_SKETCH_CONVERGENCE`、`E_SKETCH_OPEN`、`E_SKETCH_REGION`、`E_SKETCH_DEGENERATE` 和 `E_SKETCH`，必要时携带失败的完整源文本重做只读查询。
 

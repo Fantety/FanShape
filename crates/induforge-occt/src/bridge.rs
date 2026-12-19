@@ -214,6 +214,7 @@ impl OcctKernel {
             Operation::Nesting => data.len() == input.len() * 2,
             Operation::Faces => data.len().is_multiple_of(11),
             Operation::Topology => data.len() >= 2,
+            Operation::EllipseInfo => data.len().is_multiple_of(15),
             Operation::Edges => data.len().is_multiple_of(16),
             Operation::Mesh => !data.is_empty() && data.len().is_multiple_of(9),
             _ => false,

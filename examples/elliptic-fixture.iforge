@@ -1,0 +1,47 @@
+# Matching insert and four socket-head locators. All dimensions in mm.
+# The plate dimensions below are measurements, not a file dependency.
+param stock_a = 42
+param stock_b = 26
+param t = 5
+param port_a = 14
+param port_b = 9.36782848903
+param pitch_x = 54
+param pitch_y = 22
+param hole_d = 5
+# Axial lift for an exploded view; zero seats both shoulders and heads.
+param lift = 0
+# Reduction of each semi-axis, not a claim of constant normal clearance.
+param fit = 0.20
+param shoulder = 4
+param lip = 3
+param wall = 3
+let hx = pitch_x / 2
+let hy = pitch_y / 2
+part blank = extrude(ellipse(stock_a,stock_b),t)
+  | pocket(ellipse(port_a,port_b),depth=through)
+  | hole(d=hole_d,at=grid(2,2,pitch_x,pitch_y))
+part bushing = extrude(ellipse(port_a-fit,port_b-fit),t+2,z0=-t-2)
+  | add(extrude(ellipse(port_a+shoulder,port_b+shoulder),lip))
+  | pocket(ellipse(port_a-wall,port_b-wall),depth=through)
+let recess = polygon([(2,0),(1,sqrt(3)),(-1,sqrt(3)),(-2,0),(-1,-sqrt(3)),(1,-sqrt(3))])
+part locator = cyl(d=hole_d-2*fit,h=t+1,z0=-t-1)
+  | add(cyl(4,3.5,z0=0)) | chamfer(top_outer,0.45)
+  | pocket(recess,depth=1.8)
+instance base = place(blank)
+instance liner = place(bushing,at=(0,0,t+lift))
+instance pin_a = place(locator,at=(-hx,-hy,t+lift))
+instance pin_b = place(locator,at=( hx,-hy,t+lift))
+instance pin_c = place(locator,at=( hx, hy,t+lift))
+instance pin_d = place(locator,at=(-hx, hy,t+lift))
+mate fixed = ground(base)
+mate centered = mate_axis(base,liner,z,z)
+mate oriented = mate_parallel(base,liner,x,x)
+mate seated = mate_offset(base,liner,z,t+lift)
+mate locate_a = mate_axis(base,pin_a,z,z,pa=(-hx,-hy,0))
+mate locate_b = mate_axis(base,pin_b,z,z,pa=( hx,-hy,0))
+mate locate_c = mate_axis(base,pin_c,z,z,pa=( hx, hy,0))
+mate locate_d = mate_axis(base,pin_d,z,z,pa=(-hx, hy,0))
+mate seat_a = mate_offset(base,pin_a,z,t+lift)
+mate seat_b = mate_offset(base,pin_b,z,t+lift)
+mate seat_c = mate_offset(base,pin_c,z,t+lift)
+mate seat_d = mate_offset(base,pin_d,z,t+lift)

@@ -20,6 +20,16 @@ pub enum CurveKind {
     Spline,
     Degenerate,
 }
+/// Increasing eccentric anomaly about `axis`; the signed wire use determines
+/// traversal. The minor direction is `axis` cross `major_direction`.
+#[derive(Debug, Clone, Copy, Serialize, serde::Deserialize)]
+pub struct EllipticEdge {
+    pub major_radius: f64,
+    pub minor_radius: f64,
+    pub major_direction: Vector3,
+    pub start_param_deg: f64,
+    pub sweep_param_deg: f64,
+}
 #[derive(Debug, Serialize)]
 pub struct TopologyEdge {
     pub id: EdgeId,
@@ -33,6 +43,8 @@ pub struct TopologyEdge {
     pub axis: Option<Vector3>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub radius: Option<f64>,
+    #[serde(flatten)]
+    pub ellipse: Option<EllipticEdge>,
     pub seam: bool,
     pub degenerate: bool,
     pub relation: Joint,

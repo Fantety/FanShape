@@ -4,7 +4,7 @@ use super::*;
 use crate::build::{Builder, ProjectionSource};
 use induforge_kernel::{
     CurveKind, Point3, TopologyEdge,
-    geometry::{dot, norm, sub},
+    geometry::{cross, dot, norm, sub},
 };
 use std::{f64::consts::TAU, rc::Rc};
 
@@ -22,14 +22,64 @@ fn xy(frame: Option<Frame>, point: Point3) -> [f64; 2] {
 fn normal(frame: Option<Frame>) -> Point3 {
     frame.map_or([0., 0., 1.], Frame::normal)
 }
-fn flipped(frame: Option<Frame>, axis: Point3) -> Result<bool> {
-    let cosine = dot(normal(frame), axis);
-    if !TOL.parallel(cosine) {
-        return Err(error(
-            "cannot project a circle or arc onto an oblique plane; project the center or use a parallel datum",
+fn direction(frame: Option<Frame>, vector: Point3) -> [f64; 2] {
+    frame.map_or([vector[0], vector[1]], |f| {
+        [dot(vector, f.u()), dot(vector, f.v())]
+    })
+}
+
+// A projected circle keeps its radius along the intersection of the planes.
+// The perpendicular radius shrinks by |cos(tilt)|. No sampling or curve fit.
+fn projected_circle(frame: Option<Frame>, axis: Point3, r: f64) -> Result<([f64; 2], f64)> {
+    let cosine = dot(normal(frame), axis).abs();
+    if cosine <= TOL.direction || r * cosine <= TOL.fuzzy {
+        return Err(Error::new(
+            "E_SKETCH_DEGENERATE",
+            "circle projects edge-on or has zero radius",
         ));
     }
-    Ok(cosine < 0.)
+    let [x, y] = direction(frame, axis);
+    let k = r / x.hypot(y);
+    Ok((
+        if y < 0. || (y == 0. && x > 0.) {
+            [-y * k, x * k]
+        } else {
+            [y * k, -x * k]
+        },
+        r * cosine,
+    ))
+}
+// Project both scaled basis vectors. The principal axes of the resulting
+// 2-by-2 map are the eigenvectors of M Mᵀ. Recover the smaller singular value
+// from the determinant to avoid cancellation at shallow angles.
+fn projected_ellipse(
+    src: Option<Frame>,
+    dst: Option<Frame>,
+    (a, b, angle): (f64, f64, f64),
+) -> Result<([f64; 2], f64)> {
+    let (s, c) = angle.sin_cos();
+    let project = |v| direction(dst, src.map_or(v, |f| f.direction(v)));
+    let [u, v] = project([a * c, a * s, 0.]);
+    let [p, q] = project([-b * s, b * c, 0.]);
+    let (xx, yy, xy) = (u * u + p * p, v * v + q * q, u * v + p * q);
+    let major = ((xx + yy + (xx - yy).hypot(2. * xy)) * 0.5).sqrt();
+    let minor = (u * q - v * p).abs() / major;
+    if dot(normal(src), normal(dst)).abs() <= TOL.direction || minor <= TOL.fuzzy {
+        return Err(Error::new(
+            "E_SKETCH_DEGENERATE",
+            "ellipse projects edge-on",
+        ));
+    }
+    // At equal radii any principal direction is valid. Prefer the source
+    // axis to keep the datum stable across exchange roundoff.
+    let theta = if major - minor <= major * 32. * f64::EPSILON {
+        v.atan2(u)
+    } else {
+        0.5 * (2. * xy).atan2(xx - yy)
+    };
+    let (s, c) = theta.sin_cos();
+    let size = if c * u + s * v < 0. { -major } else { major };
+    Ok(([c * size, s * size], minor))
 }
 impl<'a, 'b, K: Kernel> Sources<'a, 'b, K> {
     pub fn new(builder: &'a Builder<'b, K>) -> Self {
@@ -106,7 +156,7 @@ impl<'a, 'b, K: Kernel> Sources<'a, 'b, K> {
                 id.to_owned()
             };
             let mut point = |i, role: &str| -> Result<usize> {
-                if let Some(&p) = shared.get(&i) {
+                if boundary && let Some(&p) = shared.get(&i) {
                     return Ok(p);
                 }
                 let suffix = if boundary {
@@ -123,6 +173,8 @@ impl<'a, 'b, K: Kernel> Sources<'a, 'b, K> {
                 shared.insert(i, p);
                 Ok(p)
             };
+            let cosine = dot(normal(sketch.frame), normal(frame));
+            let source_x = &sketch.solution.x;
             let curve = match sketch.model.curve(name)? {
                 Curve::Line(a, b) => Curve::Line(point(a, "a")?, point(b, "b")?),
                 Curve::Arc {
@@ -130,17 +182,64 @@ impl<'a, 'b, K: Kernel> Sources<'a, 'b, K> {
                     b,
                     center,
                     clockwise,
-                } => Curve::Arc {
-                    a: point(a, "a")?,
-                    b: point(b, "b")?,
-                    center: point(center, "center")?,
-                    clockwise: clockwise ^ flipped(frame, normal(sketch.frame))?,
-                },
+                } => {
+                    let (u, v) = delta(source_x, center, a);
+                    let (a, b, center) = (point(a, "a")?, point(b, "b")?, point(center, "center")?);
+                    dst.reference_circle(
+                        c,
+                        &curve_id,
+                        frame,
+                        normal(sketch.frame),
+                        (center, u.hypot(v)),
+                        Some(Trim {
+                            a,
+                            b,
+                            clockwise: clockwise ^ (cosine < 0.),
+                        }),
+                    )?
+                }
                 Curve::Circle { center, r } => {
-                    flipped(frame, normal(sketch.frame))?;
-                    Curve::Circle {
-                        center: point(center, "center")?,
-                        r: dst.reference_scalar(c, sketch.solution.x[r]),
+                    let center = point(center, "center")?;
+                    dst.reference_circle(
+                        c,
+                        &curve_id,
+                        frame,
+                        normal(sketch.frame),
+                        (center, source_x[r]),
+                        None,
+                    )?
+                }
+                Curve::Ellipse(e) => {
+                    let center = point(e.center, "center")?;
+                    let trim = if let Some(t) = e.trim {
+                        Some(Trim {
+                            a: point(t.a, "a")?,
+                            b: point(t.b, "b")?,
+                            clockwise: t.clockwise ^ (cosine < 0.),
+                        })
+                    } else {
+                        None
+                    };
+                    if TOL.parallel(cosine) {
+                        Curve::Ellipse(Ellipse {
+                            center,
+                            axis: point(e.axis, "axis")?,
+                            minor: dst.reference_scalar(c, source_x[e.minor]),
+                            trim,
+                        })
+                    } else {
+                        // An oblique projection of the old tip is generally not
+                        // the new tip. Retain the original boundary point as well.
+                        if boundary {
+                            point(e.axis, "axis")?;
+                        }
+                        dst.reference_ellipse(
+                            c,
+                            &curve_id,
+                            center,
+                            projected_ellipse(sketch.frame, frame, e.dimensions(source_x))?,
+                            trim,
+                        )?
                     }
                 }
             };
@@ -184,6 +283,48 @@ impl Model {
         self.points.insert(id, (i, c.line));
         Ok(i)
     }
+    fn reference_circle(
+        &mut self,
+        c: &Call,
+        id: &str,
+        frame: Option<Frame>,
+        axis: Point3,
+        (center, r): (usize, f64),
+        trim: Option<Trim>,
+    ) -> Result<Curve> {
+        if !TOL.parallel(dot(normal(frame), axis)) {
+            return self.reference_ellipse(c, id, center, projected_circle(frame, axis, r)?, trim);
+        }
+        Ok(match trim {
+            Some(Trim { a, b, clockwise }) => Curve::Arc {
+                a,
+                b,
+                center,
+                clockwise,
+            },
+            None => Curve::Circle {
+                center,
+                r: self.reference_scalar(c, r),
+            },
+        })
+    }
+    fn reference_ellipse(
+        &mut self,
+        c: &Call,
+        id: &str,
+        center: usize,
+        ([dx, dy], minor): ([f64; 2], f64),
+        trim: Option<Trim>,
+    ) -> Result<Curve> {
+        let tip = [self.seed[center] + dx, self.seed[center + 1] + dy];
+        let axis = self.reference_point(c, format!("{id}_axis"), tip)?;
+        Ok(Curve::Ellipse(Ellipse {
+            center,
+            axis,
+            minor: self.reference_scalar(c, minor),
+            trim,
+        }))
+    }
     fn reference_curve(&mut self, c: &Call, id: String, curve: Curve) -> Result<()> {
         self.reserve_reference(&id)?;
         if self.entities.len() >= 128 {
@@ -200,6 +341,10 @@ impl Model {
             Curve::Line(a, b) => near(a, b),
             Curve::Arc { a, b, center, .. } => near(a, b) || near(a, center) || near(b, center),
             Curve::Circle { r, .. } => self.seed[r] <= TOL.fuzzy,
+            Curve::Ellipse(e) => {
+                e.validate(&self.seed)?;
+                false
+            }
         } {
             return Err(Error::new(
                 "E_SKETCH_DEGENERATE",
@@ -224,7 +369,7 @@ impl Model {
         if e.seam || e.degenerate {
             return Err(error("cannot project a seam or degenerate edge"));
         }
-        let curve = match (e.kind, e.center, e.axis, e.radius) {
+        let curve = match (e.kind, e.center, e.axis) {
             (CurveKind::Line, ..) => {
                 let mut a = xy(frame, e.start);
                 let mut b = xy(frame, e.end);
@@ -239,19 +384,49 @@ impl Model {
                     self.reference_point(c, format!("{id}_b"), b)?,
                 )
             }
-            (CurveKind::Circle, Some(center), Some(axis), Some(radius))
-                if norm(sub(e.start, e.end)) <= TOL.fuzzy
-                    && (e.length - TAU * radius).abs() <= TOL.position(e.length) =>
-            {
-                flipped(frame, axis)?;
-                Curve::Circle {
-                    center: self.reference_point(c, format!("{id}_center"), xy(frame, center))?,
-                    r: self.reference_scalar(c, radius),
+            (kind @ (CurveKind::Circle | CurveKind::Ellipse), Some(origin), Some(axis)) => {
+                // Use the underlying increasing parameter, not the orientation
+                // of whichever face happened to visit this edge first.
+                let closed = norm(sub(e.start, e.end)) <= TOL.fuzzy;
+                let trim = if closed {
+                    None
+                } else {
+                    Some(Trim {
+                        a: self.reference_point(c, format!("{id}_a"), xy(frame, e.start))?,
+                        b: self.reference_point(c, format!("{id}_b"), xy(frame, e.end))?,
+                        clockwise: dot(normal(frame), axis) < 0.,
+                    })
+                };
+                let center = self.reference_point(c, format!("{id}_center"), xy(frame, origin))?;
+                if kind == CurveKind::Circle {
+                    let r = e
+                        .radius
+                        .ok_or_else(|| error("missing circular edge radius"))?;
+                    if closed && (e.length - TAU * r).abs() > TOL.position(e.length) {
+                        return Err(error("ambiguous closed circular edge"));
+                    }
+                    self.reference_circle(c, id, frame, axis, (center, r), trim)?
+                } else {
+                    let facts = e
+                        .ellipse
+                        .ok_or_else(|| error("missing elliptic edge dimensions"))?;
+                    if closed && (facts.sweep_param_deg.to_radians() - TAU).abs() > TOL.direction {
+                        return Err(error("ambiguous closed elliptic edge"));
+                    }
+                    let u = facts.major_direction;
+                    let src = Frame::new(origin, u, cross(axis, u))
+                        .ok_or_else(|| error("invalid elliptic edge frame"))?;
+                    let axes = projected_ellipse(
+                        Some(src),
+                        frame,
+                        (facts.major_radius, facts.minor_radius, 0.),
+                    )?;
+                    self.reference_ellipse(c, id, center, axes, trim)?
                 }
             }
             _ => {
                 return Err(error(
-                    "project_edge requires a straight edge or full circle",
+                    "project_edge requires a straight, circular or elliptic edge",
                 ));
             }
         };

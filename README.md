@@ -12,6 +12,68 @@
   <img src="docs/images/machined-insert.png" alt="InduForge" width="49%">
 </p>
 
+## 开始使用
+
+当前支持 **Windows x64**。推荐使用完整 Agent Skill 包，让能够读写本地文件、执行命令的 Agent 负责建模；你只需要安装一次，然后描述需求、查看结果和提出修改。
+
+### 1. 安装完整 Skill
+
+1. 获取 `InduForge-0.1.0-windows-x64-skill.zip`，解压其中的 `induforge/` 文件夹。
+2. 将整个文件夹放入所用 Agent 的 skills 目录，保留 `SKILL.md`、`bin/`、`docs/` 和其他附带文件。**不要只复制 `SKILL.md`。**
+3. 让 Agent 加载 `induforge` Skill。如果它没有自动识别，就把已安装的 `SKILL.md` 绝对路径告诉它，让它先读取该文件并完成环境自检。
+
+Skill 自带 CLI、OCCT 运行库、手册和示例，不需要另外安装 CAD 软件、配置 PATH 或接入 MCP。模型和导出文件应保存在你指定的可写工作目录，而不是 Skill 安装目录。
+
+> 仓库中的 `skills/induforge` 只是构建模板，不包含完整运行程序。从源码开始时，可让 Agent 按[构建与打包文档](docs/Build.md)生成 Skill，完整目录位于 `target/dist/skills/induforge`。
+
+### 2. 直接向 Agent 描述需求
+
+安装后，把这样的需求发给 Agent，不需要自己编写 ForgeScript 或执行建模命令：
+
+```text
+使用 InduForge，在 D:\models\mounting-plate 中设计一块安装板：
+- 长宽为 120 × 80 mm，厚度 10 mm；
+- 四角各有一个直径 6.5 mm 的通孔，孔中心距相邻两边均为 12 mm；
+- 四条竖边做 5 mm 圆角，顶面外边缘做 1 mm 倒角。
+
+检查整体尺寸和孔位，保存可继续修改的 .iforge 源文件，
+导出 STEP 和 PNG 预览，并告诉我生成文件的位置。
+```
+
+Agent 负责将需求转成参数化设计、调用内核建模、检查几何结果并导出文件。描述其他零件或装配时，同样说明关键尺寸、位置关系、需要保留的设计约束，以及希望得到的输出即可；不确定的设计条件可以先让 Agent 与你确认。
+
+### 3. 查看结果并继续修改
+
+后续直接提出变化，不需要重新描述整个设计：
+
+```text
+把安装板的 120 mm 那一边改为 160 mm，孔中心距边仍保持 12 mm，
+其余尺寸不变。重新检查并生成预览，另存为新版本，不要覆盖上一版。
+```
+
+交付文件中，`.iforge` 保留参数和设计关系，后续修改继续使用它；STEP/BREP 用于精确几何交换，STL 用于三角网格交付，PNG 用于预览。不同会话继续设计时，把已有 `.iforge` 的路径交给 Agent。
+
+### 可选：通过 MCP 接入
+
+如果希望 Agent 使用持续的建模会话、检查点和回滚，可以接入 MCP。完整 Skill 不要求配置 MCP，两种方式按需选择。
+
+完整解压 `InduForge-0.1.0-windows-x64.zip`，保留可执行文件旁的 DLL 和 `runtime/`。在支持 `mcpServers` 配置的客户端中添加以下服务，并将 `command` 替换为实际的绝对路径：
+
+```json
+{
+  "mcpServers": {
+    "induforge": {
+      "command": "C:/Tools/InduForge/induforge.exe",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+其他客户端按各自格式注册同一个 stdio 服务。使用已安装的 Skill 时，也可以将 `command` 指向其中的 `bin/induforge.exe`，无需再安装便携包。
+
+连接后仍然直接向 Agent 描述建模需求，它会调用建模、检查、事务和导出工具。首次使用时可让 Agent 先读取 [Skill 指南](skills/induforge/SKILL.md)；其中包含建模规则和检查流程，接口细节见 [Agent 参考](docs/Agent.md)。MCP 服务拥有本地文件访问权限，仅向受信任的客户端开放。
+
 ## 能做什么
 
 ### 参数化零件设计
@@ -74,13 +136,4 @@ InduForge 聚焦精确机械零件、参数化迭代、静态装配和工程交�
 - 加工工作面、扫掠路径和放样截面仍有适用条件，具体范围见语言手册。
 - 几何检查不能代替制造可行性、机械强度和实际装配安全的独立评估。
 
-## 项目资料
-
-- [Agent Skill](skills/induforge/SKILL.md)
-- [ForgeScript 手册](docs/ForgeScript.md)
-- [Agent 接口与诊断参考](docs/Agent.md)
-- [设计示例](examples/)
-- [开发、测试与发布](docs/Build.md)
-- [第三方组件与许可材料](licenses/README.md)
-
-项目尚未为自身源码选定许可证。
+项目尚未为自身源码选定许可证；第三方组件及其许可材料见 [licenses](licenses/README.md)。

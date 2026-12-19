@@ -37,7 +37,15 @@ impl Kernel for OcctKernel {
                 let (name, mut v) = if let Op::Sweep { xdir, .. } = op {
                     (Operation::Sweep, xdir.unwrap_or_default().to_vec())
                 } else {
-                    (Operation::Profile, vec![])
+                    let conic = segs.iter().any(|s| matches!(s, Segment::Ellipse { .. }));
+                    (
+                        if conic {
+                            Operation::ConicProfile
+                        } else {
+                            Operation::Profile
+                        },
+                        vec![],
+                    )
                 };
                 v.extend(p);
                 for seg in segs {
@@ -45,6 +53,21 @@ impl Kernel for OcctKernel {
                         Segment::Line(p) => {
                             v.push(0.);
                             v.extend(p)
+                        }
+                        Segment::Ellipse {
+                            center,
+                            major,
+                            minor,
+                            angle,
+                            start,
+                            sweep,
+                        } => {
+                            if matches!(op, Op::Sweep { .. }) {
+                                return Err("elliptic sweep paths are not supported".into());
+                            }
+                            v.extend([
+                                2., center[0], center[1], *major, *minor, *angle, *start, *sweep,
+                            ]);
                         }
                         Segment::Arc(m, p) => {
                             v.push(1.);
@@ -211,16 +234,33 @@ impl Kernel for OcctKernel {
     }
     fn topology(&self, s: &Shape) -> Result<Topology> {
         let data = self.data(Operation::Topology, &[s], &[])?;
-        topology::decode(self.faces(s)?, &data)
+        let mut graph = topology::decode(self.faces(s)?, &data)?;
+        if graph.edges.iter().any(|e| e.kind == CurveKind::Ellipse) {
+            let mut info = self.ellipses(s)?;
+            for e in graph
+                .edges
+                .iter_mut()
+                .filter(|e| e.kind == CurveKind::Ellipse)
+            {
+                let facts = info.remove(&e.id).ok_or("missing ellipse data")?;
+                e.ellipse = Some(facts.geometry);
+                e.length = facts.length;
+            }
+            if !info.is_empty() {
+                return Err("unmatched ellipse data".into());
+            }
+        }
+        Ok(graph)
     }
     fn edges(&self, s: &Shape) -> Result<Vec<Edge>> {
         let history = self.history(s)?;
-        Ok(self
+        let mut edges: Vec<_> = self
             .data(Operation::Edges, &[s], &[])?
             .as_chunks::<16>()
             .0
             .iter()
             .map(|d| Edge {
+                ellipse: None,
                 id: d[0] as _,
                 kind: match d[1] as u8 {
                     1 => GeometryKind::Line,
@@ -243,7 +283,20 @@ impl Kernel for OcctKernel {
                     .cloned()
                     .unwrap_or_default(),
             })
-            .collect())
+            .collect();
+        if edges.iter().any(|e| e.kind == GeometryKind::Other) {
+            let info = self.ellipses(s)?;
+            for e in &mut edges {
+                if let Some(facts) = info.get(&e.id) {
+                    e.kind = GeometryKind::Ellipse;
+                    e.ellipse = Some(facts.geometry);
+                    e.center = facts.center;
+                    e.axis = facts.axis;
+                    e.length = facts.length;
+                }
+            }
+        }
+        Ok(edges)
     }
     fn overlap(&self, a: &Shape, b: &Shape) -> Result<(f64, f64)> {
         let d = self.data(Operation::Overlap, &[a, b], &[])?;

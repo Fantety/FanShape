@@ -40,6 +40,9 @@
 #include <TopoDS_Solid.hxx>
 #include <TopoDS_Wire.hxx>
 #include <gp_Circ.hxx>
+#include <gp_Elips.hxx>
+#include <ElCLib.hxx>
+#include <cmath>
 
 #include <memory>
 #include <sstream>
@@ -182,11 +185,37 @@ void dispatch(Reply *res, Operation op, const Shape *const *input, size_t n,
     BRepBuilderAPI_MakeWire wire(
         BRepBuilderAPI_MakeEdge(gp_Circ(gp::XOY(), v(0))).Edge());
     s = BRepBuilderAPI_MakeFace(wire.Wire()).Shape();
-  } else if (op == Operation::profile) {
+  } else if (op == Operation::profile || op == Operation::conic_profile) {
+    const bool conics = op == Operation::conic_profile;
     BRepBuilderAPI_MakeWire wire;
     gp_Pnt start = point(0), last = start;
     for (size_t i = 3; i < count;) {
-      bool arc = v(i++) != 0;
+      const auto kind = v(i++);
+      if (conics && kind == 2.) {
+        // Increasing OCCT parameters with a flipped normal preserve clockwise
+        // traversal, even for major arcs and arcs crossing the periodic seam.
+        const gp_Pnt center(v(i), v(i + 1), 0.);
+        const double major = v(i + 2), minor = v(i + 3), theta = v(i + 4);
+        const double startParam = v(i + 5), sweep = v(i + 6);
+        i += 7;
+        check(major >= minor && minor > policy.fuzzy && std::abs(sweep) > 0 &&
+                  std::abs(sweep) <= 2 * std::acos(-1.), "invalid ellipse");
+        const double sign = sweep < 0 ? -1. : 1.;
+        const gp_Ax2 axes(center, gp_Dir(0, 0, sign),
+                           gp_Dir(std::cos(theta), std::sin(theta), 0));
+        const gp_Elips ellipse(axes, major, minor);
+        const double first = sign * startParam, end = first + std::abs(sweep);
+        check(last.Distance(ElCLib::Value(first, ellipse)) <= policy.length,
+              "disconnected elliptic segment");
+        BRepBuilderAPI_MakeEdge edge(ellipse, first, end);
+        check(edge.IsDone(), "invalid elliptic interval");
+        wire.Add(edge.Edge());
+        check(wire.IsDone(), "disconnected elliptic arc");
+        last = ElCLib::Value(end, ellipse);
+        continue;
+      }
+      check(!conics || kind == 0. || kind == 1., "unknown conic segment");
+      bool arc = kind != 0;
       gp_Pnt next = point(i);
       i += 3;
       if (arc) {
@@ -198,9 +227,12 @@ void dispatch(Reply *res, Operation op, const Shape *const *input, size_t n,
         next = end;
       } else
         wire.Add(BRepBuilderAPI_MakeEdge(last, next).Edge());
+      check(!conics || wire.IsDone(), "disconnected conic profile");
       last = next;
     }
-    if (start.Distance(last) > policy.fuzzy)
+    if (conics)
+      check(start.Distance(last) <= policy.length, "open conic profile");
+    else if (start.Distance(last) > policy.fuzzy)
       wire.Add(BRepBuilderAPI_MakeEdge(last, start).Edge());
     s = BRepBuilderAPI_MakeFace(wire.Wire(), true).Shape();
     check(BRepCheck_Analyzer(s).IsValid(), "invalid profile");
@@ -224,6 +256,8 @@ void dispatch(Reply *res, Operation op, const Shape *const *input, size_t n,
     s = sweepSolid(sectionFace(shape(0).body), args, policy);
   } else if (op == Operation::faces) {
     data = faceInfo(shape(0).body, policy);
+  } else if (op == Operation::ellipse_info) {
+    data = ellipseInfo(shape(0).body, policy);
   } else if (op == Operation::topology) {
     data = topology(shape(0).body, policy);
   } else if (op == Operation::extrude)

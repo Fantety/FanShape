@@ -15,6 +15,9 @@ pub(super) enum Term {
     Offset(usize, usize, usize),
     // Signed distance along the line ab of the projection of p, measured from a.
     Projection(usize, usize, usize),
+    // Center, major-axis tip, minor radius, and a point or directed line.
+    OnEllipse(usize, usize, usize, usize),
+    EllipseSupport(usize, usize, usize, usize, usize),
 }
 pub(super) fn length(a: usize, b: usize) -> Term {
     Term::Length(a.min(b), a.max(b))
@@ -40,6 +43,8 @@ impl Term {
     fn variables(self) -> Vec<usize> {
         match self {
             Self::Coordinate(i) => vec![i],
+            Self::OnEllipse(o, t, r, p) => vec![o, o + 1, t, t + 1, r, p, p + 1],
+            Self::EllipseSupport(o, t, r, a, b) => vec![o, o + 1, t, t + 1, r, a, a + 1, b, b + 1],
             Self::Length(a, b) | Self::Direction(a, b) => vec![a, a + 1, b, b + 1],
             Self::Offset(a, b, p) | Self::Projection(a, b, p) | Self::ArcLength(a, b, p, _) => {
                 vec![a, a + 1, b, b + 1, p, p + 1]
@@ -52,6 +57,42 @@ impl Term {
             Self::Coordinate(i) => {
                 j[i] += weight;
                 return Some(x[i]);
+            }
+            Self::OnEllipse(o, t, r, p) => {
+                let (dx, dy) = delta(x, o, t);
+                let (a, b) = (dx.hypot(dy), x[r]);
+                if a <= TOL.fuzzy || b <= TOL.fuzzy {
+                    return None;
+                }
+                let (px, py) = delta(x, o, p);
+                let (u, v) = ((px * dx + py * dy) / a, (py * dx - px * dy) / a);
+                // Scale the unit-circle residual by the major radius (mm).
+                let z = v * a / b;
+                let h = u.hypot(z);
+                if h <= TOL.fuzzy {
+                    return None;
+                }
+                Self::Projection(o, t, p).evaluate(x, j, weight * u / h)?;
+                Self::Offset(o, t, p).evaluate(x, j, weight * z / h * a / b)?;
+                length(o, t).evaluate(x, j, weight * (z / h * z / a - 1.))?;
+                j[r] -= weight * z / h * z / b;
+                return Some(h - a);
+            }
+            Self::EllipseSupport(o, t, r, i, k) => {
+                let (dx, dy) = delta(x, o, t);
+                let (u, v) = delta(x, i, k);
+                let (a, b) = (dx.hypot(dy), x[r]);
+                if a <= TOL.fuzzy || b <= TOL.fuzzy {
+                    return None;
+                }
+                let (s, c) = (dy.atan2(dx) - v.atan2(u)).sin_cos();
+                let h = (a * s).hypot(b * c);
+                let angle = weight * (a * a - b * b) * s * c / h;
+                Self::Direction(o, t).evaluate(x, j, angle)?;
+                Self::Direction(i, k).evaluate(x, j, -angle)?;
+                length(o, t).evaluate(x, j, weight * a * s * s / h)?;
+                j[r] += weight * b * c * c / h;
+                return Some(h);
             }
             Self::ArcLength(a, b, o, cw) => {
                 let (r, theta) = arc_measure(x, a, b, o, cw);
@@ -501,7 +542,7 @@ mod tests {
     use super::*;
     #[test]
     fn analytic_derivatives_match_central_differences() {
-        let x = [1.5, 2.4, 4., -3., -9., 8.];
+        let x = [1.5, 2.4, 4., -3., -9., 8., 3.];
         for t in [
             Term::Coordinate(3),
             length(0, 2),
@@ -510,16 +551,18 @@ mod tests {
             Term::ArcLength(0, 2, 4, true),
             Term::Offset(2, 0, 4),
             Term::Offset(0, 2, 0),
+            Term::OnEllipse(0, 2, 6, 4),
+            Term::EllipseSupport(0, 2, 6, 2, 4),
             Term::Projection(0, 2, 4),
             Term::Projection(2, 0, 2),
         ] {
-            let mut j = [0.; 6];
+            let mut j = [0.; 7];
             t.evaluate(&x, &mut j, 1.).unwrap();
             for (i, derivative) in j.iter().enumerate() {
                 let eval = |dx| {
                     let mut y = x;
                     y[i] += dx;
-                    t.evaluate(&y, &mut [0.; 6], 1.).unwrap()
+                    t.evaluate(&y, &mut [0.; 7], 1.).unwrap()
                 };
                 let diff = (eval(1e-5) - eval(-1e-5)) / 2e-5;
                 assert!((diff - derivative).abs() < 1e-8, "{t:?} component {i}")

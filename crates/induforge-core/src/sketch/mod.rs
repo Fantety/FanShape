@@ -2,6 +2,8 @@
 mod cache;
 pub(crate) use cache::{Cache, Entries, Stats};
 mod constraints;
+mod ellipse;
+use ellipse::{Ellipse, Trim};
 mod projection;
 mod report;
 pub(crate) use report::inspect;
@@ -30,6 +32,7 @@ fn symbol<'a>(c: &'a Call, k: &str) -> Result<&'a str> {
 #[derive(Clone, Copy)]
 enum Curve {
     Line(usize, usize),
+    Ellipse(Ellipse),
     Arc {
         a: usize,
         b: usize,
@@ -128,13 +131,58 @@ impl Model {
                     clockwise: c.symbol("clockwise", "false")? == "true",
                 }
             }
+            "sellipse" | "selliptic_arc" => {
+                let (center, axis) = (p("center")?, p("axis")?);
+                let (dx, dy) = delta(&self.seed, center, axis);
+                if dx.hypot(dy) <= TOL.fuzzy {
+                    return Err(Error::new(
+                        "E_SKETCH_DEGENERATE",
+                        "ellipse needs a distinct major-axis point",
+                    ));
+                }
+                let trim = if c.name == "selliptic_arc" {
+                    let (a, b) = (p("a")?, p("b")?);
+                    if a == b || a == center || b == center {
+                        return Err(Error::new(
+                            "E_SKETCH_DEGENERATE",
+                            "elliptic arc endpoints must differ from each other and the center",
+                        ));
+                    }
+                    Some(Trim {
+                        a,
+                        b,
+                        clockwise: c.symbol("clockwise", "false")? == "true",
+                    })
+                } else {
+                    None
+                };
+                let ellipse = Ellipse {
+                    center,
+                    axis,
+                    minor: self.seed.len(),
+                    trim,
+                };
+                self.seed.push(c.positive("initial")?);
+                if let Some(t) = trim {
+                    for end in [t.a, t.b] {
+                        if end != axis {
+                            self.equation(c, vec![(ellipse.incidence(end), 1.)], 0.);
+                        }
+                    }
+                }
+                Curve::Ellipse(ellipse)
+            }
             "scircle" => {
                 let center = p("center")?;
                 let r = self.seed.len();
                 self.seed.push(c.positive("initial")?);
                 Curve::Circle { center, r }
             }
-            _ => return Err(error("expected segment, sarc or scircle")),
+            _ => {
+                return Err(error(
+                    "expected segment, sarc, scircle, sellipse or selliptic_arc",
+                ));
+            }
         };
         self.entities.push(Entity {
             id,
@@ -269,7 +317,7 @@ impl Sketch {
             .filter_map(|(name, &(i, _))| (s.mobile[i] || s.mobile[i + 1]).then_some(name.as_str()))
             .collect();
         for e in &self.model.entities {
-            if let Curve::Circle { r, .. } = e.curve
+            if let Curve::Circle { r, .. } | Curve::Ellipse(Ellipse { minor: r, .. }) = e.curve
                 && s.mobile[r]
             {
                 names.push(&e.id)
@@ -324,7 +372,16 @@ impl Sketch {
                 "E_SKETCH_DOF",
                 format!("{} free DOF: {}", s.dof, self.movable().join(", ")),
             ),
-            SolveStatus::FullyConstrained => return Ok(()),
+            SolveStatus::FullyConstrained => {
+                for entity in &self.model.entities {
+                    if let Curve::Ellipse(ellipse) = entity.curve {
+                        ellipse
+                            .validate(&s.x)
+                            .map_err(|e| e.at(entity.line, &entity.id))?;
+                    }
+                }
+                return Ok(());
+            }
         };
         Err(msg.at(self.line, "sketch"))
     }

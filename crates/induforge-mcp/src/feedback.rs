@@ -173,26 +173,46 @@ fn sketch(data: &Value) -> Option<String> {
             err["suggestion"].as_str()?
         ));
     }
-    let arcs = data["curves"]
+    let curves = data["curves"]
         .as_object()?
         .iter()
-        .filter(|(_, v)| v["kind"] == "arc");
-    for (i, (id, arc)) in arcs.enumerate() {
+        .filter(|(_, v)| matches!(v["kind"].as_str(), Some("arc" | "ellipse" | "elliptic_arc")));
+    for (i, (id, curve)) in curves.enumerate() {
         if i == 4 {
             text.push_str("\n… see structuredContent");
             break;
         }
-        let sense = if arc["clockwise"].as_bool()? {
+        let sense = if curve["clockwise"] == true {
             "CW"
         } else {
             "CCW"
         };
-        text.push_str(&format!(
-            "\n{id} {sense} {}° r={} length={} mm",
-            num(&arc["sweep_deg"]),
-            num(&arc["radius"]),
-            num(&arc["length"])
-        ));
+        if curve["kind"] == "arc" {
+            text.push_str(&format!(
+                "\n{id} {sense} {}° r={} length={} mm",
+                num(&curve["sweep_deg"]),
+                num(&curve["radius"]),
+                num(&curve["length"])
+            ));
+        } else {
+            let reference = if curve["projected"] == true {
+                " [projected]"
+            } else {
+                ""
+            };
+            text.push_str(&format!(
+                "\n{id}{reference} semi-axes={}×{} mm angle={}°",
+                num(&curve["major_radius"]),
+                num(&curve["minor_radius"]),
+                num(&curve["angle_deg"])
+            ));
+            if curve["kind"] == "elliptic_arc" {
+                text.push_str(&format!(
+                    " {sense} param={}°",
+                    num(&curve["sweep_param_deg"])
+                ));
+            }
+        }
     }
     Some(text)
 }

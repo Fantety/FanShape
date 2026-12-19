@@ -114,12 +114,15 @@ pub struct Nesting {
 pub enum GeometryKind {
     Line,
     Circle,
+    Ellipse,
     Other,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Edge {
     pub id: EdgeId,
     pub kind: GeometryKind,
+    #[serde(flatten)]
+    pub ellipse: Option<EllipticEdge>,
     pub length: f64,
     pub radius: f64,
     pub axis: Vector3,
@@ -138,6 +141,15 @@ pub struct Edge {
 pub enum Segment {
     Line(Point3),
     Arc(Point3, Point3),
+    /// Local XY ellipse, major axis angle and signed parametric interval in radians.
+    Ellipse {
+        center: Point2,
+        major: f64,
+        minor: f64,
+        angle: f64,
+        start: f64,
+        sweep: f64,
+    },
 }
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
 pub enum Boolean {

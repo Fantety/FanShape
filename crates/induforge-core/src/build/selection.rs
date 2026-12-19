@@ -18,7 +18,8 @@ fn predicate(e: &Edge, c: &Call, tags: &BTreeMap<String, u32>) -> Result<bool> {
             "type" => match v.symbol()? {
                 "line" => e.kind == GeometryKind::Line,
                 "circle" => e.kind == GeometryKind::Circle,
-                _ => return Err(sel("expected line or circle")),
+                "ellipse" => e.kind == GeometryKind::Ellipse,
+                _ => return Err(sel("expected line, circle or ellipse")),
             },
             "adjacent" => match v.symbol()? {
                 "plane" => e.planar,
@@ -34,6 +35,16 @@ fn predicate(e: &Edge, c: &Call, tags: &BTreeMap<String, u32>) -> Result<bool> {
                 let x = match k {
                     "length" => e.length,
                     "radius" => e.radius,
+                    "major_radius" | "minor_radius" => {
+                        let Some(ellipse) = e.ellipse else {
+                            return Ok(false);
+                        };
+                        if k == "major_radius" {
+                            ellipse.major_radius
+                        } else {
+                            ellipse.minor_radius
+                        }
+                    }
                     "x" => e.center[0],
                     "y" => e.center[1],
                     "z" => e.center[2],

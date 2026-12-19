@@ -28,6 +28,12 @@ impl Group {
         match term {
             Coordinate(i) => self.radii.contains(&i),
             Direction(..) => false,
+            OnEllipse(o, t, r, p) => {
+                self.radii.contains(&r) && [o, t, p].iter().all(|i| self.points.contains(i))
+            }
+            EllipseSupport(o, t, r, a, b) => {
+                self.radii.contains(&r) && [o, t, a, b].iter().all(|i| self.points.contains(i))
+            }
             Length(a, b) => self.points.contains(&a) && self.points.contains(&b),
             Projection(a, b, p) | Offset(a, b, p) | ArcLength(a, b, p, _) => {
                 [a, b, p].iter().all(|i| self.points.contains(i))
@@ -55,6 +61,13 @@ impl Model {
             }
             match self.curve(id)? {
                 Curve::Line(a, b) => points.extend([a, b]),
+                Curve::Ellipse(e) => {
+                    points.extend([e.center, e.axis]);
+                    if let Some(t) = e.trim {
+                        points.extend([t.a, t.b]);
+                    }
+                    radii.insert(e.minor);
+                }
                 Curve::Arc { a, b, center, .. } => points.extend([a, b, center]),
                 Curve::Circle { center, r } => {
                     points.insert(center);

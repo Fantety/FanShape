@@ -14,6 +14,7 @@
 
 - `sketchDraft` 在活动零件不变时只读检查 `examples/sketch-sector.iforge`，校验刚性组、弧长、自由度和修订。随后构建扇形板，`sectorEdit` 同时将起始角改为 −35°、弧长改为 104 mm，核对体积 `(半径 × 弧长 / 2 − 孔面积) × 厚度`。这两项分别记录精简文本和完整结构化数据的大小。
 - `coverBuild` 构建投影盖板与法兰，`coverEdit` 把孔距改为 48、中心孔径改为 14 mm，验证部分分量复用。`coverMove` 只调整平行基准间距，要求所有分量命中、仅盖板重建且体积不变。`cover_components` 记录最后一轮各阶段的分量数和迭代次数。三项时间均包含实体构建与验证，不能直接当作求解器加速比。
+- `apertureBuild` 构建斜环和孔板，`apertureEdit` 同时改变倾角、孔径和厚度，核对解析净体积和分量复用；`apertureInspect` 只读复核投影标记、修订和孔的 12、6 mm 半轴。三项均记录文本、结构化字节数与时间，不含导出。
 - `shellModel` 和 `loftPassages` 各测一次含校验的完整建模请求（不含导出）。前者以两层圆角矩形柱的体积差校验 `shell-tray`，后者以外锥台减去两条锥形孔道的体积校验 `twin-reducer`。两项都记录 MCP 文本及结构化字节数。
 
 - `compoundSlot` 读取 `examples/machined-insert.iforge` 导出的 STEP，用一次 `slot/obround` 唯一查询提取带轮廓证据的长圆槽，同时校验全实体孔及孔组数量、槽长和活动修订。计时不含导出。

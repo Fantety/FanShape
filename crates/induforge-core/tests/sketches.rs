@@ -512,7 +512,7 @@ fn mirrored_boundary_keeps_shared_points_and_inverts_sweep_without_adding_materi
     close(&r["parts"]["disk"]["centroid"][1], 8.);
 }
 #[test]
-fn projection_rejects_cycles_oblique_circles_collapsed_and_driven_references() {
+fn projection_rejects_cycles_edge_on_circles_collapsed_and_driven_references() {
     let base =
         "let a=sketch([pt(o,1,2),pt(e,1,7)],[scircle(r,o,4),segment(l,o,e,construction=true)],
        [fix(o,1,2),fix(e,1,7),radius(r,4)]);
@@ -529,7 +529,11 @@ fn projection_rejects_cycles_oblique_circles_collapsed_and_driven_references() {
         ),
         ("project(t,a,r)", "project(t,a,missing)", "E_SKETCH"),
         ("project(t,a,r)", "project(p,a,r)", "E_SKETCH"),
-        ("references=", "v=(0,1,1), references=", "E_SKETCH"),
+        (
+            "references=",
+            "v=(0,0,1), references=",
+            "E_SKETCH_DEGENERATE",
+        ),
         (
             "project(t,a,r)]",
             "project(t,a,l)],v=(0,0,1)",
@@ -584,4 +588,315 @@ fn component_keys_cover_branch_seeds_and_equations_and_do_not_commit_failed_cand
         assert_eq!(stats["solved_components"], 1, "{warm}");
         assert_eq!(stats["reused_components"], 1, "{warm}");
     }
+}
+
+#[test]
+fn exact_ellipses_use_semi_axes_and_rotate_in_the_sketch_plane() {
+    for (a, b, angle) in [
+        (15., 6., 30_f64),
+        (12., 12., -25.),
+        (30., 1., 147.),
+        (10., 9.99999, 450.),
+    ] {
+        let code = format!("part p=extrude(ellipse({a},{b},{angle}),4)");
+        let r = engine().rebuild(code).unwrap();
+        let p = &r["parts"]["p"];
+        let (s, c) = angle.to_radians().sin_cos();
+        close(&p["volume"], 4. * PI * a * b);
+        close(&p["size"][0], 2. * (a * c).hypot(b * s));
+        close(&p["size"][1], 2. * (a * s).hypot(b * c));
+    }
+    for args in ["1,2", "0,0", "8,-1"] {
+        assert!(
+            engine()
+                .rebuild(format!("part p=extrude(ellipse({args}),2)"))
+                .is_err()
+        );
+    }
+}
+
+#[test]
+fn elliptic_arcs_use_eccentric_anomaly_and_reversible_directed_trims() {
+    for (start, end) in [(0., 90.), (315., 35.), (148., -119.)] {
+        for cw in [false, true] {
+            let arc = format!("selliptic_arc(e,a,b,o,t,5,clockwise={cw})");
+            for curves in [
+                format!("{arc},segment(chord,b,a)"),
+                format!("segment(chord,a,b),{arc}"),
+            ] {
+                let code = format!("param i={start};param j={end};
+                    let s=sketch([pt(o,0,0),pt(t,10,0),pt(a,10*cos(i),5*sin(i)),pt(b,10*cos(j),5*sin(j))],
+                    [{curves}],[fix(o,0,0),fix(t,10,0),minor_radius(e,5),
+                    fix(a,10*cos(i),5*sin(i)),fix(b,10*cos(j),5*sin(j))],
+                    u=(1,1,0),v=(1,-1,2));part p=extrude(s,3)");
+                let d = draft(&code, "s");
+                assert_eq!(d["ready"], true, "{code}: {d}");
+                let e = &d["curves"]["e"];
+                assert_eq!(e["kind"], "elliptic_arc");
+                assert_eq!(e["clockwise"], cw);
+                let sweep = ((end - start) * if cw { -1_f64 } else { 1. }).rem_euclid(360.);
+                close(&e["start_param_deg"], start);
+                close(&e["sweep_param_deg"], sweep);
+                let theta = sweep.to_radians();
+                let volume = 75. * (theta - theta.sin());
+                close(
+                    &engine().rebuild(code).unwrap()["parts"]["p"]["volume"],
+                    volume,
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn elliptic_arc_constraints_check_real_trimmed_contact_not_the_center_foot() {
+    // (6,4) is on x²/100 + y²/25 = 1. The short tangent segment
+    // 3x+8y=50 contains the contact but not the foot from (0,0).
+    let code =
+        "let s=sketch([pt(o,0,0),pt(t,10,0),pt(b,0,5),pt(i,5.2,4.3),pt(j,6.8,3.7),pt(p,6,3)],
+        [selliptic_arc(e,t,b,o,t,4),segment(chord,b,t),segment(l,i,j,construction=true)],
+        [fix(o,0,0),fix(t,10,0),vertical(o,b),fix(i,5.2,4.3),fix(j,6.8,3.7),
+         tangent(l,e,side=right),dx(o,p,6),on_curve(p,e)]);part plate=extrude(s,2)";
+    let d = draft(code, "s");
+    assert_eq!(d["ready"], true, "{d}");
+    close(&d["curves"]["e"]["minor_radius"], 5.);
+    close(&d["points"]["p"]["xy"][1], 4.);
+    close(&d["points"]["b"]["xy"][1], 5.);
+    let reversed = code
+        .replace("segment(l,i,j", "segment(l,j,i")
+        .replace("side=right", "side=left");
+    assert_eq!(draft(&reversed, "s")["ready"], true);
+    for (bad, feature) in [
+        (code.replace("6.8,3.7", "5.6,4.15"), "tangent"),
+        (code.replace("pt(p,6,3)", "pt(p,6,-3)"), "on_curve"),
+        (
+            code.replace("o,t,4)", "o,t,4,clockwise=true)")
+                .replace("pt(p,6,3)", "pt(p,6,-3)"),
+            "tangent",
+        ),
+    ] {
+        let d = draft(&bad, "s");
+        assert_eq!(d["profile_error"]["feature"], feature, "{bad}: {d}");
+    }
+}
+
+#[test]
+fn elliptical_rigid_groups_and_axis_dimensions_have_consistent_dof() {
+    let src =
+        "let s=sketch([pt(o,0,0),pt(t,12,0)],[sellipse(e,o,t,5)],[rigid([e])]);part p=extrude(s,2)";
+    assert_eq!(draft(src, "s")["dof"], 3);
+    let fixed = src.replace("rigid([e])", "rigid([e]),fix(o,2,3),direction(o,t,37)");
+    let d = draft(&fixed, "s");
+    assert_eq!(d["ready"], true, "{d}");
+    close(&d["curves"]["e"]["angle_deg"], 37.);
+    close(
+        &engine().rebuild(fixed).unwrap()["parts"]["p"]["volume"],
+        120. * PI,
+    );
+    let free = src.replace("rigid([e])", "fix(o,0,0),fix(t,12,0)");
+    assert_eq!(draft(&free, "s")["movable"], json!(["e"]));
+    let mut e = engine();
+    for (code, expected) in [
+        (
+            src.replace("rigid([e])", "rigid([e]),minor_radius(e,6)"),
+            "E_SKETCH_CONFLICT",
+        ),
+        (
+            src.replace("pt(t,12,0)", "pt(t,0,0)"),
+            "E_SKETCH_DEGENERATE",
+        ),
+        (
+            src.replace("sellipse(e,o,t,5)", "selliptic_arc(e,t,t,o,t,5)"),
+            "E_SKETCH_DEGENERATE",
+        ),
+        (
+            free.replace("fix(t,12,0)", "fix(t,12,0),minor_radius(e,13)"),
+            "E_SKETCH_DEGENERATE",
+        ),
+        (src.replace("rigid([e])", "radius(e,2)"), "E_SKETCH"),
+        (src.replace("rigid([e])", "arc_length(e,2)"), "E_SKETCH"),
+    ] {
+        let err = e.rebuild(code.clone()).unwrap_err();
+        assert_eq!(err.code, expected, "{code}: {err:?}");
+    }
+}
+
+#[test]
+fn oblique_boundary_maps_arcs_to_ellipses_and_preserves_shared_endpoints() {
+    let src = "let s=sketch([pt(o,0,0),pt(a,8,0),pt(b,0,8)],
+        [sarc(r,a,b,o,clockwise=true),segment(chord,b,a)],
+        [fix(o,0,0),fix(a,8,0),fix(b,0,8)]);
+        let t=sketch([pt(p,1,2),pt(q,7,0)],[sellipse(body,p,q,4)],
+        [concentric(body,f_r),equal_axes(body,f_r),coincident(q,f_r_axis)],
+        v=(0,-3,4),references=[project_boundary(f,s,chord)]);part p=extrude(t,3)";
+    let d = draft(src, "t");
+    assert_eq!(d["ready"], true, "{d}");
+    let e = &d["curves"]["f_r"];
+    assert_eq!(e["kind"], "elliptic_arc");
+    assert_eq!(e["clockwise"], false);
+    assert_eq!(e["projected"], true);
+    close(&e["sweep_param_deg"], 270.);
+    close(&e["major_radius"], 8.);
+    close(&e["minor_radius"], 4.8);
+    close(&d["points"]["f_b"]["xy"][1], -4.8);
+    assert_eq!(d["points"]["f_r_axis"]["xy"], d["points"]["f_a"]["xy"]);
+    assert_eq!(d["points"].as_object().unwrap().len(), 6);
+    let mut kernel = engine();
+    close(
+        &kernel.rebuild(src.into()).unwrap()["parts"]["p"]["volume"],
+        8. * 4.8 * 3. * PI,
+    );
+    for drive in [
+        "minor_radius(f_r,1)",
+        "major_radius(f_r,2)",
+        "fix(f_r_axis,1,2)",
+    ] {
+        let bad = src.replace("equal_axes(body,f_r)", drive);
+        assert_eq!(kernel.rebuild(bad).unwrap_err().code, "E_SKETCH");
+    }
+}
+
+#[test]
+fn oblique_ellipse_projection_recomputes_axes_and_maps_trimmed_ends() {
+    let src="let s=sketch([pt(o,0,0),pt(a,8,6),pt(b,-3,4)],
+        [selliptic_arc(r,a,b,o,a,5),segment(chord,b,a)],
+        [fix(o,0,0),fix(a,8,6),fix(b,-3,4),minor_radius(r,5)]);
+        let t=sketch([pt(p,1,2)],[scircle(body,p,2)],
+        [fix(p,0,0),radius(body,2)],v=(0,3,4),references=[project(f,s,r),project_boundary(g,s,r)]);part p=extrude(t,3)";
+    for v in ["0,3,4", "0,-3,4", "0,-1,0"] {
+        let code = src.replace("0,3,4", v);
+        let d = draft(&code, "t");
+        assert_eq!(d["ready"], true, "{d}");
+        let e = &d["curves"]["f"];
+        assert_eq!(e, &d["curves"]["g_r"]);
+        let k = match v {
+            "0,3,4" => 0.6,
+            "0,-3,4" => -0.6,
+            _ => -1_f64,
+        };
+        assert_eq!(e["clockwise"], k < 0.);
+        close(&e["sweep_param_deg"], 90.);
+        let a = e["major_radius"].as_f64().unwrap();
+        let b = e["minor_radius"].as_f64().unwrap();
+        assert!((a * b - 50. * k.abs()).abs() < 1e-6 && a >= b);
+        let (s, c) = e["angle_deg"].as_f64().unwrap().to_radians().sin_cos();
+        for (key, x, y) in [("start", 8., 6. * k), ("end", -3., 4. * k)] {
+            close(&e[key][0], x);
+            close(&e[key][1], y);
+            let r = ((x * c + y * s) / a).hypot((y * c - x * s) / b);
+            assert!((r - 1.).abs() < 1e-8);
+        }
+        assert_eq!(e["axis_point"], d["points"]["f_axis"]["xy"]);
+        assert_eq!(e["start"], d["points"]["g_a"]["xy"]);
+        if k.abs() < 1. {
+            assert_ne!(e["axis_point"], e["start"]);
+        }
+    }
+    let edge_on = src.replace("0,3,4", "0,0,1");
+    assert_eq!(
+        engine().rebuild(edge_on).unwrap_err().code,
+        "E_SKETCH_DEGENERATE"
+    );
+}
+
+#[test]
+fn projected_aperture_crosses_circular_limit_and_matches_cold_rebuilds() {
+    let src = include_str!("../../../examples/elliptic-aperture.iforge");
+    let mut warm = engine();
+    for tilt in [48., 0., -30., 120., 75., 0.] {
+        let code = src.replace("tilt = 48", &format!("tilt = {tilt}"));
+        let d = draft(&code, "outline");
+        assert_eq!(d["ready"], true, "{d}");
+        let w = &d["curves"]["window"];
+        close(&w["major_radius"], 14.);
+        let b = 14. * (tilt * PI / 180.).cos().abs();
+        close(&w["minor_radius"], b);
+        assert_eq!(
+            d["curves"]["ref"]["kind"],
+            if tilt == 0. { "circle" } else { "ellipse" }
+        );
+        let r = warm.rebuild(code.clone()).unwrap();
+        let cold = engine().rebuild(code).unwrap();
+        assert_eq!(r["parts"], cold["parts"]);
+        close(
+            &r["parts"]["plate"]["volume"],
+            5. * PI * (42. * 26. - 14. * b - 25.),
+        );
+    }
+}
+
+#[test]
+fn semantic_elliptic_edge_reselection_tracks_rotated_solid_and_trims() {
+    let src="let blank=extrude(ellipse(12,6,37),4);
+        let t=sketch([pt(o,0,0),pt(tip,10,7)],[sellipse(r,o,tip,5)],
+        [concentric(r,ref),coincident(tip,ref_axis),equal_axes(r,ref)],
+        references=[project_edge(ref,blank,edges(type=ellipse,major_radius=12,minor_radius<7,z=4))]);
+        part p=extrude(t,2)";
+    let mut k = engine();
+    let d = draft(src, "t");
+    assert_eq!(d["ready"], true, "{d}");
+    close(&d["curves"]["r"]["angle_deg"], 37.);
+    close(
+        &k.rebuild(src.into()).unwrap()["parts"]["p"]["volume"],
+        144. * PI,
+    );
+    for bad in [
+        src.replace("minor_radius<7", "minor_radius<5"),
+        src.replace(",z=4", ""),
+    ] {
+        assert_eq!(k.rebuild(bad).unwrap_err().code, "E_SELECTION");
+    }
+    let lug = include_str!("../../../examples/elliptic-lug.iforge");
+    for (rise, width) in [(18., 28.), (14., 34.)] {
+        let src = lug
+            .replace("rise = 18", &format!("rise = {rise}"))
+            .replace("half_width = 28", &format!("half_width = {width}"));
+        let r = k.rebuild(src.clone()).unwrap();
+        let volume = 7. * (2. * width * 16. + PI * (width * rise / 2. - 49. - 12.5));
+        close(&r["parts"]["bracket"]["volume"], volume);
+        let source=format!("{src}\nlet t=sketch([pt(p,0,0)],[scircle(c,p,2)],
+            [fix(p,0,0),radius(c,2)],v=(0,-3,4),references=[project_edge(ref,bracket,edges(type=ellipse,z=7))])");
+        let d = draft(&source, "t");
+        assert_eq!(d["ready"], true, "{d}");
+        let e = &d["curves"]["ref"];
+        assert_eq!(e["kind"], "elliptic_arc");
+        assert_eq!(e["clockwise"], true);
+        close(&e["major_radius"], width);
+        close(&e["minor_radius"], 0.6 * rise);
+        close(&e["sweep_param_deg"], 180.);
+        close(&e["center"][1], 5.6);
+    }
+}
+
+#[test]
+fn trimmed_solid_circle_projects_as_an_arc_not_a_full_loop() {
+    let src = "let s=sketch([pt(o,0,0),pt(a,8,0),pt(b,0,8)],
+        [sarc(r,a,b,o,clockwise=true),segment(chord,b,a)],
+        [fix(o,0,0),fix(a,8,0),fix(b,0,8)]);
+        let source=extrude(s,2);
+        let t=sketch([pt(p,0,0)],[scircle(c,p,2)],[fix(p,0,0),radius(c,2)],
+          references=[project_edge(ref,source,edges(type=circle,z=2))]);part p=extrude(t,1)";
+    let d = draft(src, "t");
+    assert_eq!(d["ready"], true, "{d}");
+    let arc = &d["curves"]["ref"];
+    assert_eq!(arc["kind"], "arc");
+    close(&arc["sweep_deg"], 270.);
+    let d = draft(&src.replace("references=", "v=(0,-3,4),references="), "t");
+    assert_eq!(d["ready"], true, "{d}");
+    let ellipse = &d["curves"]["ref"];
+    assert_eq!(ellipse["kind"], "elliptic_arc");
+    assert_ne!(arc["clockwise"], ellipse["clockwise"]);
+    close(&ellipse["minor_radius"], 4.8);
+    close(&ellipse["sweep_param_deg"], 270.);
+}
+
+#[test]
+fn circular_and_elliptic_arcs_share_a_contour_and_an_elliptic_cut() {
+    let code = "let s=sketch([pt(o,0,0),pt(a,20,0),pt(b,-20,0)],
+        [sarc(lower,b,a,o),selliptic_arc(upper,a,b,o,a,10)],
+        [fix(o,0,0),fix(a,20,0),fix(b,-20,0),minor_radius(upper,10)]);
+        part p=extrude(s,4)|pocket(ellipse(8,3,23),depth=2)";
+    let r = engine().rebuild(code.into()).unwrap();
+    close(&r["parts"]["p"]["volume"], PI * (4. * 300. - 2. * 24.));
+    close(&r["parts"]["p"]["size"][1], 30.);
 }

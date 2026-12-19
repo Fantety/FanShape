@@ -82,6 +82,7 @@ Data summary(const TopoDS_Shape &, bool deep, const Policy &, bool detailed);
 Data edges(const Shape &, const Policy &);
 Data faceInfo(const TopoDS_Shape &, const Policy &);
 Data topology(const TopoDS_Shape &, const Policy &);
+Data ellipseInfo(const TopoDS_Shape &, const Policy &);
 TopoDS_Face sectionFace(const TopoDS_Shape &);
 Data nesting(const std::vector<TopoDS_Face> &, const Policy &);
 TopoDS_Face perforate(const std::vector<TopoDS_Face> &, const Policy &);

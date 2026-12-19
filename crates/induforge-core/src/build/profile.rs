@@ -139,6 +139,26 @@ impl<K: Kernel> Builder<'_, K> {
             "circle" => {
                 return self.op(Op::Circle(radius(c)?), &[], 0).map(single);
             }
+            "ellipse" => {
+                let (major, minor) = (c.positive("major")?, c.positive("minor")?);
+                if major < minor || minor <= k::TOL.fuzzy {
+                    return Err(invalid(
+                        "ellipse requires major >= minor > tolerance (semi-axes)",
+                    ));
+                }
+                let angle = c.default_num("angle", 0.)?.rem_euclid(360.).to_radians();
+                (
+                    [major * angle.cos(), major * angle.sin(), 0.],
+                    vec![Segment::Ellipse {
+                        center: [0.; 2],
+                        major,
+                        minor,
+                        angle,
+                        start: 0.,
+                        sweep: std::f64::consts::TAU,
+                    }],
+                )
+            }
             "rect" => {
                 let w = c.positive("w")? / 2.;
                 let l = c.positive("l")? / 2.;

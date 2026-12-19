@@ -576,6 +576,12 @@ mod sketch_tests {
         for invalid in [
             "pt(p,0)",
             "scircle(c,o,2,construction=yes)",
+            "ellipse(10)",
+            "sellipse(c,o,2,3)",
+            "selliptic_arc(c,a,b,o,t,2,clockwise=left)",
+            "minor_radius(c)",
+            "major_radius(c,abc)",
+            "equal_axes(c,2)",
             "segment(l,1,2)",
             "sketch([],1)",
             "direction(a,b)",

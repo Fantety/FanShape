@@ -13,7 +13,10 @@ impl Model {
                 if c.args.contains_key("internal") {
                     return Err(error("use side with a line"));
                 }
-                let (p, r) = round.circle()?;
+                let (p, r) = match round {
+                    Curve::Ellipse(e) => (e.center, e.support(i, j)),
+                    _ => round.circle()?,
+                };
                 let side = match c.symbol("side", "left")? {
                     "left" => 1.,
                     "right" => -1.,
@@ -43,17 +46,24 @@ impl Model {
         }
         let (a, b) = (self.curve(a)?, self.curve(b)?);
         match c.name.as_str() {
-            "equal_radius" | "concentric" => {
-                let ((p, r), (q, s)) = (a.circle()?, b.circle()?);
-                if c.name == "concentric" {
-                    for k in 0..2 {
-                        self.equation(
-                            c,
-                            vec![(Coordinate(p + k), 1.), (Coordinate(q + k), -1.)],
-                            0.,
-                        );
-                    }
-                } else {
+            "concentric" => {
+                let (p, q) = (a.center()?, b.center()?);
+                for k in 0..2 {
+                    self.equation(
+                        c,
+                        vec![(Coordinate(p + k), 1.), (Coordinate(q + k), -1.)],
+                        0.,
+                    );
+                }
+            }
+            "equal_radius" => {
+                let ((_, r), (_, s)) = (a.circle()?, b.circle()?);
+                self.equation(c, vec![(r, 1.), (s, -1.)], 0.);
+            }
+            "equal_axes" => {
+                let ([p, r], [q, s]) = (a.axes()?, b.axes()?);
+                self.equation(c, vec![(p, 1.), (q, -1.)], 0.);
+                if (p, q) != (r, s) {
                     self.equation(c, vec![(r, 1.), (s, -1.)], 0.);
                 }
             }
@@ -114,6 +124,7 @@ impl Model {
             _ => {
                 let terms = match curve {
                     Curve::Line(a, b) => vec![(Offset(a, b, p), 1.)],
+                    Curve::Ellipse(e) => vec![(e.incidence(p), 1.)],
                     _ => {
                         let (o, r) = curve.circle()?;
                         vec![(length(o, p), 1.), (r, -1.)]
@@ -128,7 +139,9 @@ impl Model {
     pub(super) fn constrain(&mut self, c: &Call) -> Result<()> {
         let driven = match c.name.as_str() {
             "fix" => Some(symbol(c, "a")?),
-            "radius" | "diameter" | "arc_length" => Some(symbol(c, "id")?),
+            "radius" | "diameter" | "arc_length" | "major_radius" | "minor_radius" => {
+                Some(symbol(c, "id")?)
+            }
             _ => None,
         };
         if let Some(id) = driven {
@@ -137,6 +150,16 @@ impl Model {
         match c.name.as_str() {
             "tangent" => return self.tangent(c),
             "rigid" => return self.rigid(c),
+            "major_radius" | "minor_radius" => {
+                let [major, minor] = self.curve(symbol(c, "id")?)?.ellipse()?.radii();
+                let term = if c.name == "major_radius" {
+                    major
+                } else {
+                    minor
+                };
+                self.equation(c, vec![(term, 1.)], c.positive("value")?);
+                return Ok(());
+            }
             "arc_length" => {
                 let id = symbol(c, "id")?;
                 let Curve::Arc {
@@ -165,7 +188,7 @@ impl Model {
                 return Ok(());
             }
             "parallel" | "perpendicular" | "angle" | "collinear" | "equal_length"
-            | "equal_radius" | "concentric" => return self.relate(c),
+            | "equal_radius" | "equal_axes" | "concentric" => return self.relate(c),
             "midpoint" | "signed_distance" | "on_curve" => return self.point_curve(c),
             "radius" | "diameter" => {
                 let (_, r) = self.curve(symbol(c, "id")?)?.circle()?;

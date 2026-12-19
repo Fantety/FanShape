@@ -1140,3 +1140,169 @@ fn projected_components_follow_edits_and_recover_in_real_worker() {
     assert!((restored["points"]["b"]["xy"][0].as_f64().unwrap() - 22.).abs() < 1e-6);
     assert!((restored["curves"]["flow"]["radius"].as_f64().unwrap() - 6.).abs() < 1e-6);
 }
+
+#[test]
+fn tilted_aperture_survives_exchange_edits_and_rollback_in_real_worker() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut m = Mcp::new(dir.path());
+    let src = include_str!("../../../examples/elliptic-aperture.iforge");
+    let first = m.call("eval", json!({"code":src}));
+    assert_eq!(first["revision"], 1, "{first}");
+    m.call("tx", json!({"action":"checkpoint","tag":"initial"}));
+    let edit = m.call("eval",json!({"set":{"tilt":60,"bore":24,"height":7},"part":"plate","out":["plate.step","plate.brep"]}));
+    assert_eq!(edit["revision"], 2, "{edit}");
+    assert!(
+        edit["sketch_solve"]["plate"]["reused_components"]
+            .as_u64()
+            .unwrap()
+            > 0
+    );
+    let want = 7. * std::f64::consts::PI * (42. * 26. - 12. * 6. - 25.);
+    let q = json!({"query":{"kind":"sketch","name":"outline"}});
+    let response = m.rpc("tools/call", json!({"name":"inspect","arguments":q}));
+    let text = response["content"][0]["text"].as_str().unwrap();
+    assert!(
+        text.contains("window semi-axes=12×6 mm") && !text.contains("equations"),
+        "{text}"
+    );
+    let sketch = response["structuredContent"].clone();
+    assert_eq!(sketch["ready"], true, "{sketch}");
+    for name in ["window", "ref"] {
+        let e = &sketch["curves"][name];
+        assert_eq!(e["kind"], "ellipse");
+        assert!((e["minor_radius"].as_f64().unwrap() - 6.).abs() < 1e-6);
+    }
+    for mut args in [
+        json!({"part":"plate"}),
+        json!({"file":"plate.step"}),
+        json!({"file":"plate.brep"}),
+    ] {
+        args["query"] = json!({"kind":"adjacency"});
+        let r = m.call("inspect", args.clone());
+        assert_eq!(r["revision"], 2, "{r}");
+        let ellipses = r["edges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|edge| edge["kind"] == "ellipse")
+            .collect::<Vec<_>>();
+        assert_eq!(ellipses.len(), 4, "{args}: {}", r["edges"]);
+        for (major, minor) in [(42., 26.), (12., 6.)] {
+            let matching = ellipses
+                .iter()
+                .filter(|e| {
+                    (e["major_radius"].as_f64().unwrap() - major).abs() < 1e-6
+                        && (e["minor_radius"].as_f64().unwrap() - minor).abs() < 1e-6
+                        && (e["major_direction"][0].as_f64().unwrap().abs() - 1.).abs() < 1e-6
+                        && (e["sweep_param_deg"].as_f64().unwrap() - 360.).abs() < 1e-6
+                })
+                .count();
+            assert_eq!(matching, 2, "{args}: {ellipses:?}");
+        }
+        let summary = if args.get("file").is_some() {
+            &r["members"][0]["summary"]
+        } else {
+            &edit["parts"]["plate"]
+        };
+        assert!((summary["volume"].as_f64().unwrap() / want - 1.).abs() < 1e-6);
+    }
+    let bad = m.call("eval", json!({"set":{"outer":20}}));
+    assert_eq!(bad["error"]["code"], "E_SKETCH_DEGENERATE", "{bad}");
+    assert_eq!(bad["state_changed"], false);
+    assert_eq!(m.call("inspect", q), sketch);
+    let reset = m.call("eval", json!({"set":{"tilt":0}}));
+    assert_eq!(reset["revision"], 3, "{reset}");
+    m.call("tx", json!({"action":"rollback","tag":"initial"}));
+    assert_eq!(m.call("inspect", json!({}))["parts"], first["parts"]);
+}
+
+#[test]
+fn measured_elliptic_window_drives_colored_fixture_without_external_dependency() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut m = Mcp::new(dir.path());
+    // Change the supplier model before measuring it: the fixture defaults won't fit.
+    let source = include_str!("../../../examples/elliptic-aperture.iforge");
+    let r = m.call(
+        "eval",
+        json!({"code":source,"set":{"tilt":55,"bore":25,"height":6},
+        "part":"plate","out":["sample.step"]}),
+    );
+    assert_eq!(r["valid"], true, "{r}");
+    let graph = m.call(
+        "inspect",
+        json!({"file":"sample.step","query":{"kind":"adjacency"}}),
+    );
+    let top = graph["adjacency"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["kind"] == "plane" && f["axis"][2] == 1.)
+        .unwrap();
+    let edges = graph["edges"].as_array().unwrap();
+    let inner: Vec<_> = top["loops"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|w| w["outer"] == false)
+        .filter_map(|w| {
+            let id = w["edges"][0].as_i64()?.unsigned_abs();
+            edges
+                .iter()
+                .find(|e| e["id"] == id && e["kind"] == "ellipse")
+        })
+        .collect();
+    assert_eq!(inner.len(), 1);
+    let port = inner[0];
+    let measured = &graph["members"][0]["summary"];
+    fs::remove_file(dir.path().join("sample.step")).unwrap();
+    let fixture = include_str!("../../../examples/elliptic-fixture.iforge");
+    let fit = m.call(
+        "eval",
+        json!({"code":fixture,"set":{"port_a":port["major_radius"],
+        "port_b":port["minor_radius"],"t":measured["size"][2]},"out":["mated.step"]}),
+    );
+    assert_eq!(fit["assembly"]["instances"], 6, "{fit}");
+    assert_eq!(fit["assembly"]["dof"], 4);
+    assert!(
+        (fit["parts"]["base"]["volume"].as_f64().unwrap() / measured["volume"].as_f64().unwrap()
+            - 1.)
+            .abs()
+            < 1e-6
+    );
+    let step = fs::read_to_string(dir.path().join("mated.step")).unwrap();
+    assert_eq!(step.matches("COLOUR_RGB(").count(), 6);
+    let pose = json!({"query":{"kind":"assembly"}});
+    let instances = m.call("inspect", pose.clone())["instances"].clone();
+    let names = ["base", "liner", "pin_a", "pin_b", "pin_c", "pin_d"];
+    for (i, a) in names.iter().enumerate() {
+        for b in &names[i + 1..] {
+            assert_ne!(instances[*a]["color_rgb"], instances[*b]["color_rgb"]);
+            let check = m.call(
+                "inspect",
+                json!({"query":{"kind":"interference","a":a,"b":b}}),
+            );
+            assert_eq!(
+                check["state"],
+                if *a == "base" { "contact" } else { "separated" },
+                "{check}"
+            );
+            assert_eq!(check["common_volume"], 0.);
+        }
+    }
+    let lifted = m.call("eval", json!({"set":{"lift":12}}));
+    assert_eq!(lifted["rebuilt"], json!([]), "{lifted}");
+    assert_eq!(
+        lifted["assembly"]["changed_instances"]
+            .as_array()
+            .unwrap()
+            .len(),
+        5
+    );
+    let after = m.call("inspect", pose);
+    for name in names {
+        assert_eq!(
+            after["instances"][name]["color_rgb"],
+            instances[name]["color_rgb"]
+        );
+    }
+}

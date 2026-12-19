@@ -50,6 +50,20 @@ impl Sketch {
         for e in &self.model.entities {
             let (a, b, mid) = match e.curve {
                 Curve::Line(a, b) => (a, b, None),
+                Curve::Ellipse(ellipse) => {
+                    ellipse.validate(x).map_err(|err| err.at(e.line, &e.id))?;
+                    if let Some(t) = ellipse.trim {
+                        (t.a, t.b, None)
+                    } else {
+                        if !e.construction {
+                            loops.push((
+                                vec![e.id.as_str()],
+                                Region::Loop(point(ellipse.axis), vec![ellipse.segment(x, false)]),
+                            ));
+                        }
+                        continue;
+                    }
+                }
                 Curve::Arc {
                     a,
                     b,
@@ -126,13 +140,15 @@ impl Sketch {
                     return Err(open("disconnected boundary"));
                 };
                 let (a, b, mid, e) = edges.remove(i);
-                current = if near(a, current) { b } else { a };
+                let reverse = !near(a, current);
+                current = if reverse { a } else { b };
                 let last = near(current, start);
                 ids.push(e.id.as_str());
                 let end = point(if last { start } else { current });
-                segments.push(match mid {
-                    Some(m) => Segment::Arc(m, end),
-                    None => Segment::Line(end),
+                segments.push(match (e.curve, mid) {
+                    (Curve::Ellipse(ellipse), _) => ellipse.segment(x, reverse),
+                    (_, Some(m)) => Segment::Arc(m, end),
+                    (_, None) => Segment::Line(end),
                 });
                 if last {
                     break;
@@ -258,6 +274,7 @@ impl Curve {
     fn endpoints(self) -> Option<(usize, usize)> {
         match self {
             Self::Circle { .. } => None,
+            Self::Ellipse(e) => e.trim.map(|t| (t.a, t.b)),
             Self::Arc { a, b, .. } | Self::Line(a, b) => Some((a, b)),
         }
     }
@@ -265,6 +282,7 @@ impl Curve {
         let [px, py] = contact;
         match self {
             Self::Circle { .. } => true,
+            Self::Ellipse(e) => e.contains(x, contact),
             Self::Line(a, b) => {
                 let (u, v) = delta(x, a, b);
                 let d = u.hypot(v);
@@ -297,6 +315,9 @@ impl Sketch {
         }
         for &(line, a, b) in &self.model.tangencies {
             let contact = match (a, b) {
+                (Curve::Line(i, j), Curve::Ellipse(e)) | (Curve::Ellipse(e), Curve::Line(i, j)) => {
+                    e.contact(x, i, j)
+                }
                 (Curve::Line(i, j), round) | (round, Curve::Line(i, j)) => {
                     let (p, _) = round.circle()?;
                     let (u, v) = delta(x, i, j);

@@ -1,0 +1,14 @@
+# A mounting lug with a half-elliptic crown tangent to both sides.
+param half_width = 28
+param rise = 18
+param skirt = 16
+param thickness = 7
+param bore = 14
+let lug = sketch([
+    pt(o,0,0),pt(r,28,0),pt(l,-28,0),pt(a,-28,-16),pt(b,28,-16)],
+  [segment(base,a,b),segment(right,b,r),selliptic_arc(crown,r,l,o,r,17),
+   segment(left,l,a),scircle(eye,o,6)],
+  [fix(o,0,0),direction(o,r,0),major_radius(crown,half_width),minor_radius(crown,rise),
+   horizontal(l,o),vertical(l,a),vertical(r,b),dy(o,a,-skirt),horizontal(a,b),
+   tangent(right,crown),tangent(crown,left),diameter(eye,bore)])
+part bracket = extrude(lug,thickness) | hole(d=5,at=[(-half_width+7,-skirt/2),(half_width-7,-skirt/2)])

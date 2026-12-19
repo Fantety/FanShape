@@ -5,6 +5,7 @@
 #include <BRepTools.hxx>
 #include <BRepTools_WireExplorer.hxx>
 #include <GProp_GProps.hxx>
+#include <GCPnts_AbscissaPoint.hxx>
 #include <Geom2d_Curve.hxx>
 #include <Standard_Failure.hxx>
 #include <TopoDS_Wire.hxx>
@@ -79,6 +80,30 @@ int relation(const std::vector<Use> &uses, const BRepAdaptor_Curve &curve,
 // V2 topology layout: counts, per-face analytic extensions + ordered wires,
 // then fixed-width edge records. Indices match faceInfo and edges, including
 // holes in the latter's numbering for seam and degenerate edges.
+// Sparse extension keyed by the exact same edge map as edges and topology.
+// Keep their V2 records unchanged, including for callers of the original ops.
+Data ellipseInfo(const TopoDS_Shape &solid, const Policy &tol) {
+  Data out;
+  const auto edges = indexOf(solid, TopAbs_EDGE);
+  for (int i = 1; i <= edges.Extent(); ++i) {
+    const auto edge = TopoDS::Edge(edges(i));
+    if (BRep_Tool::Degenerated(edge))
+      continue;
+    const BRepAdaptor_Curve curve(edge);
+    if (curve.GetType() != GeomAbs_Ellipse)
+      continue;
+    const auto e = curve.Ellipse();
+    const auto center = e.Location();
+    const auto axis = e.Axis().Direction();
+    const auto u = e.XAxis().Direction();
+    out.insert(out.end(), {double(i), center.X(), center.Y(), center.Z(),
+                           axis.X(), axis.Y(), axis.Z(), u.X(), u.Y(), u.Z(),
+                           e.MajorRadius(), e.MinorRadius(), curve.FirstParameter(),
+                           curve.LastParameter(), GCPnts_AbscissaPoint::Length(curve, tol.integration)});
+  }
+  return out;
+}
+
 Data topology(const TopoDS_Shape &solid, const Policy &tol) {
   auto faces = indexOf(solid, TopAbs_FACE);
   auto edges = indexOf(solid, TopAbs_EDGE);

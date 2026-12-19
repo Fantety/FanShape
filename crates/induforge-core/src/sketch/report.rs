@@ -21,6 +21,7 @@ impl Sketch {
         }
         for e in &m.entities {
             let mut info = match e.curve {
+                Curve::Ellipse(ellipse) => ellipse.report(&s.x),
                 Curve::Circle { r, .. } => json!({"kind":"circle", "radius":s.x[r]}),
                 Curve::Arc {
                     a,

@@ -16,6 +16,7 @@ $sector = Get-Content -Raw -Encoding UTF8 "$root/examples/sketch-sector.iforge"
 $tray = Get-Content -Raw -Encoding UTF8 "$root/examples/shell-tray.iforge"
 $adapter = Get-Content -Raw -Encoding UTF8 "$root/examples/twin-reducer.iforge"
 $insert = Get-Content -Raw -Encoding UTF8 "$root/examples/machined-insert.iforge"
+$aperture = Get-Content -Raw -Encoding UTF8 "$root/examples/elliptic-aperture.iforge"
 $cover = Get-Content -Raw -Encoding UTF8 "$root/examples/projected-cover.iforge"
 $fixture = Get-Content -Raw -Encoding UTF8 "$root/examples/fixture.iforge"
 $scene = $plate + "`n" + (Get-Content -Raw -Encoding UTF8 "$root/examples/enclosure.iforge")
@@ -41,7 +42,7 @@ function Invoke-Protocol([string]$Method, [hashtable]$Parameters, [string]$Label
         if (!$data.result.isError -or $data.result.structuredContent.state_changed) { throw 'invalid design committed' }
         $stats.expectedFailures++
     } elseif ($data.result.isError) { throw $data.result.content[0].text }
-    if ($Label -in 'firstEval','edit','invalid','featuresCold','featuresWarm','compoundSlot','adjacency','externalFeatures','sketchDraft','sectorEdit','shellModel','loftPassages','assemblyBuild','assemblyEdit','assemblyInspect','coverBuild','coverEdit','coverMove' -and !$messages.Contains($Label)) {
+    if ($Label -in 'firstEval','edit','invalid','featuresCold','featuresWarm','compoundSlot','adjacency','externalFeatures','sketchDraft','sectorEdit','shellModel','loftPassages','assemblyBuild','assemblyEdit','assemblyInspect','coverBuild','coverEdit','coverMove','apertureBuild','apertureEdit','apertureInspect' -and !$messages.Contains($Label)) {
         $messages[$Label] = $data.result.content[0].text
         $structured = ConvertTo-Json -InputObject $data.result.structuredContent -Depth 20 -Compress
         $structuredBytes[$Label] = [Text.Encoding]::UTF8.GetByteCount($structured)
@@ -107,6 +108,14 @@ try {
             $edited.sketch_solve.cover.solved_components -lt 1 -or $moved.sketch_solve.cover.reused_components -lt 1 -or
             $moved.sketch_solve.cover.solved_components -ne 0 -or $moved.parts.Count -ne 1 -or
             [math]::Abs($moved.parts.cover.volume/$edited.parts.cover.volume-1) -gt 1e-6) { throw 'Projected component reuse mismatch' }
+        $null = Invoke-Tool eval @{code=$aperture} apertureBuild
+        $tilted = Invoke-Tool eval @{set=@{tilt=60;bore=24;height=7}} apertureEdit
+        $outline = Invoke-Tool inspect @{query=@{kind='sketch';name='outline'}} apertureInspect
+        $volume = 7 * [math]::PI * (42*26 - 12*6 - 25)
+        if (!$outline.ready -or !$outline.curves.ref.projected -or $outline.revision -ne $tilted.revision -or
+            $tilted.sketch_solve.plate.reused_components -lt 1 -or [math]::Abs($outline.curves.window.major_radius-12) -gt 0.001 -or
+            [math]::Abs($outline.curves.window.minor_radius-6) -gt 0.001 -or
+            [math]::Abs($tilted.parts.plate.volume/$volume-1) -gt 1e-6) { throw 'Elliptic projection mismatch' }
         $housing = Invoke-Tool eval @{code=$tray} shellModel
         $cornerLoss = 4 - [math]::PI
         $net = (76*50 - $cornerLoss*49)*26 - (72*46 - $cornerLoss*25)*24
