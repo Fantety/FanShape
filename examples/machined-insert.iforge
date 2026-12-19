@@ -1,0 +1,15 @@
+# Fixture insert with two fastener families, a locating slot and two seats.
+param thickness = 14
+param pitch = 32
+param clearance = 5.5
+param head = 10
+param recess = 4
+param travel = 24
+param guide = 8
+let seat = polygon([(-10,-6),(6,-6),(10,-2),(10,6),(-10,6)])
+part insert = box(116,76,thickness)
+  | hole(d=clearance,cbore=head,cbdepth=recess,at=[(-pitch,24),(0,24),(pitch,24)])
+  | hole(d=clearance,csink=head,angle=82,at=[(-pitch,-24),(0,-24),(pitch,-24)])
+  | slot(travel+guide,guide,at=(0,0))
+  | pocket(rect(20,10),5,at=(-36,0))
+  | pocket(seat,6,at=(36,0))

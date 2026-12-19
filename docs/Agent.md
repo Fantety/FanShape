@@ -83,19 +83,29 @@ induforge inspect supplier.step --member 1 --sha256 $digest --query '{"kind":"fa
 {"name":"inspect","arguments":{"file":"supplier.step","member":1,"query":{"kind":"features","type":"cylinder","detail":true,"limit":8}}}
 {"name":"inspect","arguments":{"part":"plate","query":{"kind":"features","type":"pattern","unique":true}}}
 {"name":"inspect","arguments":{"part":"plate","query":{"kind":"adjacency","face":3}}}
+{"name":"inspect","arguments":{"file":"insert.step","query":{"kind":"features","type":"hole","subtype":"counterbore"}}}
+{"name":"inspect","arguments":{"file":"insert.step","query":{"kind":"features","type":"slot","subtype":"obround","unique":true,"detail":true}}}
 ```
 
-`offset` 从 0 开始，`limit` 默认 32、范围 1–128。读 `count`（此页）、`total`（过滤后总量）、`next_offset`（末页为 `null`）。`features` 返回的 `counts` 是整个实体各类别的数量，不受筛选和分页影响。`unique` 在分页前检查，失败返回 `E_SELECTION`、`error.selection` 中的对象路径、匹配数、至多 8 个候选和 `error.suggestion`。文本只作摘要，使用 `structuredContent` 或 `--json` 中的未舍入值。检查范围上限为 16384 面、32768 边，孔组比较最多 200 万次；超出报 `E_BUDGET`。
+`offset` 从 0 开始，`limit` 默认 32、范围 1–128。读 `count`（此页）、`total`（过滤后总量）、`next_offset`（末页为 `null`）。`features` 返回的 `counts` 是整个实体各类别的数量，不受筛选和分页影响。`subtype` 必须和 `type` 一起给出，匹配下表中该类结果的 `kind`；组合错误返回 `E_TYPE`。`unique` 在筛选后、分页前检查，失败返回 `E_SELECTION`、`error.selection` 中的对象路径、匹配数、至多 8 个候选和 `error.suggestion`。文本只作摘要，使用 `structuredContent` 或 `--json` 中的未舍入值。检查范围上限为 16384 面、32768 边，孔组比较最多 200 万次；超出报 `E_BUDGET`。
 
 | `features` 的 `type` | 可用于建模的结果 |
 |---|---|
 | `plane` | 面 `face`、面积、环数以及 `datum`。`faces` 中的平面也有 `datum`。取面积质心为 `origin`，外法向为 `normal`，与法向最不平行的世界轴投影为 `u`，`v=normal×u`。可用 `datum(origin,u,v)`；质心可能在孔洞中，不等于有效加工点。 |
 | `cylinder` | 可验证为同一圆柱的相邻拆分面合并，`faces` 保留全部编号。返回 `side=inner/outer`、半径、`axis_point`、无向轴代表 `axis`、轴向范围 `axial_range` 和两端轴上点 `centers`。裁剪曲面为参数范围，不保证整圈或平端。 |
 | `hole` | 直孔 `kind=through/blind`、`diameter`、`start/end`、单位 `axis`、`depth` 及端面编号。盲孔从开口指向完整平底；通孔按规范化轴排序，两端不表示原始进刀顺序。 |
+| `hole`（复合孔） | `counterbore` 沉孔、`countersink` 锪孔，各只计一个孔。`termination=through/blind` 表示贯穿/平底。`start` 为大口中心，`axis` 指向小孔，`end` 为出口或底面中心。`diameter` 是小径，`depth` 为总深度，`recess_diameter/recess_depth` 为大径和沉头深度，`straight_depth` 为直段长度。锪孔 `angle_deg` 为包含角；`transition_center` 为直段起点，`transition_face` 为台肩或锥面。 |
+| `slot` | `obround` 长圆槽的 `length` 含两端半圆，`centers` 是入口处两个端圆心；`rectangular` 包括正方形，不据长宽比推测用途。闭合槽按长边给出 `direction`。两端敞开的等高矩形沟槽有 `open_ends=2`、`entry_faces`；此时 `length` 沿沟槽，`width` 为相对壁距。`termination` 只描述沿深度方向的贯穿或封底。 |
+| `pocket` | 非矩形的直线多边形 `polygonal`，或含相切内圆弧及直线的 `profile`，均要求完整平底。`start` 是底面面积质心在入口平面的投影，`datum` 给出此处坐标系，质心不保证在轮廓内部。 |
+| `step` | `linear` 为两端共平面封边的直角台阶，`length` 是棱长，`height`、`run` 是 L 形两腿。无指定加工方向时以较短腿为高度，`axis` 从低面指向高面；`run_direction` 给另一方向。`shoulder` 为两个完整外圆柱之间的同心环形轴肩，`axis` 指向小径侧，`center` 是轴肩中心；`large_diameter/small_diameter` 为两侧直径，`large_length/small_length` 为相邻轴段长度，`height` 为半径差。 |
 | `boss` | 圆柱凸台的 `diameter`、`height`、从支撑面到顶面的 `start/end` 与 `axis`，以及 `support_face`、`top_face`。 |
-| `pattern` | 至少三个同径、同向、同深、同开口平面的直孔。`members` 对应孔 `id`，`centers` 与成员顺序一致。`linear` 返回起点、方向与间距，`rectangular` 返回原点、双轴、数量和间距，`circular` 返回中心、分布圆直径 `pcd`、`step_deg` 与首孔径向 `start_direction`。正方形四孔同时标注 `also_circular`。不从同组中猜测子阵列。 |
+| `pattern` | 至少三个同径、同向、同深、同开口平面的孔。`hole_kind` 指明孔型；复合孔另要求沉头参数及终端一致，不与直孔混组。`members` 对应孔 `id`，`centers` 与成员顺序一致。`linear` 返回起点、方向与间距，`rectangular` 返回原点、双轴、数量和间距，`circular` 返回中心、分布圆直径 `pcd`、`step_deg` 与首孔径向 `start_direction`。正方形四孔同时标注 `also_circular`。不从同组中猜测子阵列。 |
 
-`detail=true` 增加 `evidence`，包括相关面、边界、判定理由或阵列最大位置误差。未证实完整圆柱壁、两端圆环和支撑关系时不报独立孔或凸台。槽端、交叉孔、沉孔等可查 `type=cylinder` 的 `classification=uncertain` 和 `evidence.uncertain_reason`。无匹配不代表不存在其他曲面表达的同类结构。
+`detail=true` 增加 `evidence`，包括相关面、边界、判定理由或阵列最大位置误差。未证实完整圆柱壁、两端圆环和支撑关系时不报独立孔或凸台。完整复合孔或槽、型腔的圆柱段在 `type=cylinder` 中分别标记 `classification=counterbore/countersink/slot/pocket`。相交、截断、偏心、多级、双端沉头等未确认的圆柱壁可查 `classification=uncertain` 和 `evidence.uncertain_reason`。锪孔需要单个完整圆锥面和连续直段；纯锥口不算锪孔。无匹配不代表不存在其他曲面表达的同类结构。
+
+**槽和型腔。** `start/end` 为沿 `axis` 相隔 `depth` 的入口和末端参考点，`area` 为截面面积，`volume` 为对应棱柱体积，不是加工历史中的实际去料量。闭合入口要求 3–64 条直线或圆弧边，每边有一块完整直壁和对应的平移末端边，全部落到同一完整终端环；复杂过渡、穿壁、带岛或穿孔底面不作确定分类。贯穿结构只报验证完毕的槽，按规范化轴返回一次。`detail=true` 的 `evidence.contour` 按入口行走顺序给出世界坐标 `start/end`、入口与末端边号 `edge/end_edge`，圆弧另给 `center/radius/sweep_deg`（绕切入轴的正扫角）。
+
+**从槽尺寸设计导向销。** 将[加工镶板](../examples/machined-insert.iforge)导出到 `insert.step`，使用上面的 `slot/obround` 查询。若要求径向间隙 0.2 mm，则销径为 `width - 2×0.2 = 7.6 mm`，沿槽两极限位置取 `centers`，而不是把 `length` 当行程。将销轴与 `axis` 对齐，分别检查两端间隙；两点检查不证明整个运动区间无碰撞。
 
 `adjacency` 省略 `face` 按面分页；指定时只取该面和直接邻居。每行的 `loops` 按环给出 `outer` 和有向边序列，负号表示从边的 `end` 走向 `start`。`neighbors` 按邻面列出共享边，顶层 `edges` 给出本页涉及的边、端点、长度、圆心、半径、关联面和接缝/退化标记。`relation` 为 `convex`、`concave`、`tangent` 或 `unknown`，按边参数的 1/4、1/2、3/4 处有向切线和两面法向判断，不保证任意曲面整条边的连续性。接缝和退化边不产生邻居。编号仅限同一修订与零件或同一文件摘要与成员。
 

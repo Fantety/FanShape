@@ -13,6 +13,9 @@ pub enum FeatureType {
     Plane,
     Cylinder,
     Hole,
+    Slot,
+    Pocket,
+    Step,
     Boss,
     Pattern,
 }
@@ -38,6 +41,8 @@ pub enum Query {
     Features {
         #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
         filter: Option<FeatureType>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        subtype: Option<String>,
         #[serde(default)]
         detail: bool,
         #[serde(default)]
@@ -87,6 +92,28 @@ impl Query {
                 if !(1..=128).contains(&limit) =>
             {
                 Err(invalid("limit must be in 1..=128"))
+            }
+            Self::Features {
+                filter,
+                subtype: Some(ref subtype),
+                ..
+            } if !matches!(
+                (filter, subtype.as_str()),
+                (
+                    Some(FeatureType::Hole),
+                    "through" | "blind" | "counterbore" | "countersink"
+                ) | (Some(FeatureType::Slot), "rectangular" | "obround")
+                    | (Some(FeatureType::Pocket), "polygonal" | "profile")
+                    | (Some(FeatureType::Step), "linear" | "shoulder")
+                    | (
+                        Some(FeatureType::Pattern),
+                        "linear" | "rectangular" | "circular"
+                    )
+            ) =>
+            {
+                Err(invalid(
+                    "expected a matching features type and subtype; inspect topic=inspection",
+                ))
             }
             Self::Adjacency { face: Some(0), .. } => Err(invalid("face must be 1-based")),
             _ => Ok(query),
@@ -355,6 +382,7 @@ mod tests {
             json!("section"),
             json!("features"),
             json!({"kind":"features","type":"hole","detail":true,"unique":true,"limit":1}),
+            json!({"kind":"features","type":"slot","subtype":"obround"}),
             json!({"kind":"adjacency","face":3}),
             json!({"kind":"section","axis":"y","offset":0.3}),
             json!({"kind":"distance","a":"a","b":"b"}),
@@ -370,6 +398,8 @@ mod tests {
             json!({"kind":"edges","length":3}),
             json!({"kind":"features","limit":129}),
             json!({"kind":"features","type":"mounts"}),
+            json!({"kind":"features","type":"slot","subtype":"shoulder"}),
+            json!({"kind":"features","subtype":"rectangular"}),
             json!({"kind":"features","detail":null}),
             json!({"kind":"features","face":1}),
             json!({"kind":"adjacency","limit":0}),

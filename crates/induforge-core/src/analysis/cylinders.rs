@@ -1,4 +1,5 @@
 //! A cylindrical surface is a fact, a hole or boss requires two proven ends.
+mod turned;
 use super::*;
 use induforge_kernel::{CurveKind, TopologyFace};
 use std::f64::consts::TAU;
@@ -40,6 +41,15 @@ fn group(g: &Topology, base: &TopologyFace, seen: &mut BTreeSet<u32>) -> BTreeSe
     ids
 }
 
+struct Rim {
+    edges: BTreeSet<u32>,
+    support: u32,
+}
+struct Checked {
+    wall: Wall,
+    boundary: BTreeSet<u32>,
+    rims: std::result::Result<[Rim; 2], &'static str>,
+}
 struct Wall {
     faces: BTreeSet<u32>,
     radius: f64,
@@ -100,36 +110,16 @@ impl Wall {
         {
             return None;
         }
-        let length: f64 = rim.iter().map(|&e| g.edge(e).length).sum();
-        if (length - TAU * self.radius).abs() > TOL.position(length) {
-            return None;
-        }
-        // A coaxial inner wall on the outside of this plane is an annular
-        // shoulder, not the exterior entrance of an independent straight bore.
-        if !wire.outer
-            && self.side == Side::Inner
-            && plane
-                .loops
-                .iter()
-                .filter(|w| w.outer)
-                .flat_map(|w| &w.edges)
-                .any(|id| {
-                    let e = g.edge(id.unsigned_abs());
-                    e.center
-                        .is_some_and(|p| norm(sub(p, self.centers[i])) <= TOL.position(norm(p)))
-                        && e.faces
-                            .iter()
-                            .any(|&id| g.face(id).side == Some(Side::Inner))
-                })
-        {
-            return None;
-        }
+        // A bore on the floor of another cylindrical cut must not be
+        // counted as an independent straight hole, even if eccentric.
+        let nested = !wire.outer && self.side == Side::Inner && turned::recess_floor(g, plane);
         let dot_out = dot(plane.face.axis, self.axis) * (if i == 0 { -1. } else { 1. });
         if !TOL.parallel(dot_out) || (dot_out > 0.) != (wire.outer == (self.side == Side::Outer)) {
             return None;
         }
         Some(End {
             face: support,
+            nested,
             outer: wire.outer,
             full_disk: wire.outer
                 && plane.loops.len() == 1
@@ -137,11 +127,11 @@ impl Wall {
                     <= TOL.area + plane.face.area * TOL.relative,
         })
     }
-    fn ends(
+    fn rims(
         &self,
         g: &Topology,
         boundary: &BTreeSet<u32>,
-    ) -> std::result::Result<[End; 2], &'static str> {
+    ) -> std::result::Result<[Rim; 2], &'static str> {
         let expected = TAU * self.radius * self.length;
         if self.length <= 2. * TOL.length
             || (self.area - expected).abs() > TOL.area + TOL.relative * expected
@@ -178,14 +168,43 @@ impl Wall {
         if supports.contains(&0) || supports[0] == supports[1] {
             return Err("missing distinct end supports");
         }
-        let check = |i: usize| {
-            self.end(g, i, &rims[i], supports[i])
+        for rim in &rims {
+            let length: f64 = rim.iter().map(|&id| g.edge(id).length).sum();
+            if (length - TAU * self.radius).abs() > TOL.position(length) {
+                return Err("incomplete circular rim");
+            }
+        }
+        let [a, b] = rims;
+        Ok([
+            Rim {
+                edges: a,
+                support: supports[0],
+            },
+            Rim {
+                edges: b,
+                support: supports[1],
+            },
+        ])
+    }
+}
+impl Checked {
+    fn end(&self, g: &Topology, i: usize) -> Option<End> {
+        let r = &self.rims.as_ref().ok()?[i];
+        self.wall.end(g, i, &r.edges, r.support)
+    }
+    fn ends(&self, g: &Topology) -> std::result::Result<[End; 2], &'static str> {
+        self.rims.as_ref().map_err(|reason| *reason)?;
+        let check = |i| {
+            self.end(g, i)
                 .ok_or("end is not a complete planar circular rim")
         };
         let ends = [check(0)?, check(1)?];
+        if ends.iter().any(|e| e.nested) {
+            return Err("cylindrical recess without a verified transition");
+        }
         // Perforated end faces are fine on the OD of a disc or pipe. Never
         // use an annular shoulder as a blind bottom or as a solid boss cap.
-        let outside_rim = self.side == Side::Outer && ends.iter().all(|e| e.outer);
+        let outside_rim = self.wall.side == Side::Outer && ends.iter().all(|e| e.outer);
         if !outside_rim && ends.iter().any(|e| e.outer && !e.full_disk) {
             return Err("end cap is not a complete disk");
         }
@@ -197,6 +216,7 @@ struct End {
     face: u32,
     outer: bool,
     full_disk: bool,
+    nested: bool,
 }
 
 pub(super) fn analyze(
@@ -204,7 +224,9 @@ pub(super) fn analyze(
     basic: &mut Vec<Feature>,
     mechanical: &mut Vec<Feature>,
     holes: &mut Vec<Hole>,
+    covered: &mut BTreeMap<u32, &'static str>,
 ) {
+    let mut walls = vec![];
     let mut seen = BTreeSet::new();
     for base in &g.faces {
         if base.side.is_none() || !seen.insert(base.face.id) {
@@ -212,13 +234,31 @@ pub(super) fn analyze(
         }
         let w = Wall::new(g, base, group(g, base, &mut seen));
         let boundary = w.boundary(g);
-        let ends = w.ends(g, &boundary);
+        let rims = w.rims(g, &boundary);
+        walls.push(Checked {
+            wall: w,
+            boundary,
+            rims,
+        });
+    }
+    turned::analyze(g, &walls, mechanical, holes, covered);
+    for checked in &walls {
+        let w = &checked.wall;
+        let boundary = &checked.boundary;
         let mut evidence = json!({"faces":w.faces,"boundary_edges":boundary,"area":w.area});
         let mut cylinder = json!({
             "faces":w.faces, "radius":w.radius, "side":w.side, "axis":w.axis,
             "axis_point":w.centers[0], "axial_range":[0.,w.length], "centers":w.centers
         });
-        match ends {
+        if let Some(&kind) = w.faces.first().and_then(|f| covered.get(f))
+            && w.faces.iter().all(|f| covered.get(f) == Some(&kind))
+        {
+            cylinder["classification"] = json!(kind);
+            evidence["basis"] = json!("wall of a verified compound feature");
+            basic.push(Feature::new(FeatureType::Cylinder, cylinder, evidence));
+            continue;
+        }
+        match checked.ends(g) {
             Err(reason) => {
                 evidence["uncertain_reason"] = json!(reason);
                 cylinder["classification"] = json!("uncertain");
@@ -263,6 +303,7 @@ pub(super) fn analyze(
                             start: w.centers[start],
                             depth: w.length,
                             through,
+                            recess: None,
                         });
                         FeatureType::Hole
                     } else {

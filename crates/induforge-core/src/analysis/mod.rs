@@ -2,6 +2,7 @@
 //! neither the graph nor its IDs participate in rebuilds, snapshots or replay.
 mod cylinders;
 mod patterns;
+mod prisms;
 use crate::{FeatureType, Query, ValidatedSolid, diagnostic::query_error};
 use induforge_kernel::{Kernel, Point3, Side, SurfaceKind, TOL, Topology, Vector3, geometry::*};
 use induforge_lang::{Error, Result, invalid};
@@ -44,6 +45,7 @@ impl Cache {
             } => adjacency(graph, path, face, offset, limit)?,
             Query::Features {
                 filter,
+                subtype,
                 detail,
                 unique,
                 offset,
@@ -56,7 +58,7 @@ impl Cache {
                 features(
                     self.features.get().unwrap(),
                     path,
-                    filter,
+                    (filter, subtype.as_deref()),
                     detail,
                     unique,
                     offset,
@@ -140,6 +142,22 @@ impl Feature {
         }
     }
 }
+#[derive(Clone, Copy)]
+struct Recess {
+    kind: &'static str,
+    diameter: f64,
+    depth: f64,
+    angle: Option<f64>,
+}
+impl Recess {
+    fn describe(self, data: &mut Json) {
+        data["recess_diameter"] = json!(self.diameter);
+        data["recess_depth"] = json!(self.depth);
+        if let Some(angle) = self.angle {
+            data["angle_deg"] = json!(angle);
+        }
+    }
+}
 struct Hole {
     id: String,
     diameter: f64,
@@ -147,7 +165,42 @@ struct Hole {
     start: Point3,
     depth: f64,
     through: bool,
+    recess: Option<Recess>,
 }
+impl Hole {
+    fn termination(&self) -> &'static str {
+        if self.through { "through" } else { "blind" }
+    }
+    fn describe(&self, data: &mut Json, key: &str) {
+        data[key] = json!(self.recess.map_or(self.termination(), |r| r.kind));
+        if let Some(r) = self.recess {
+            data["termination"] = json!(self.termination());
+            data["straight_depth"] = json!(self.depth - r.depth);
+            r.describe(data);
+        }
+    }
+}
+fn near(a: Point3, b: Point3) -> bool {
+    norm(sub(a, b)) <= TOL.position(norm(a).max(norm(b)))
+}
+fn area_matches(measured: f64, expected: f64) -> bool {
+    expected > TOL.area && (measured - expected).abs() <= TOL.area + TOL.relative * expected
+}
+fn opposite(axis: Vector3) -> Vector3 {
+    axis.map(|v| -v)
+}
+fn other(g: &Topology, edge: u32, face: u32) -> Option<u32> {
+    let e = g.edge(edge);
+    if e.seam || e.degenerate {
+        return None;
+    }
+    match e.faces.as_slice() {
+        [a, b] if *a == face => Some(*b),
+        [a, b] if *b == face => Some(*a),
+        _ => None,
+    }
+}
+
 fn recognize(g: &Topology) -> Result<Vec<Feature>> {
     let mut basic = vec![];
     let mut mechanical = vec![];
@@ -164,7 +217,9 @@ fn recognize(g: &Topology) -> Result<Vec<Feature>> {
             ));
         }
     }
-    cylinders::analyze(g, &mut basic, &mut mechanical, &mut holes);
+    let mut covered = BTreeMap::new();
+    prisms::analyze(g, &mut mechanical, &mut covered);
+    cylinders::analyze(g, &mut basic, &mut mechanical, &mut holes, &mut covered);
     // The most useful information must be available on page one even for a
     // large pattern; raw planar and cylindrical surfaces follow it.
     let mut result = patterns::find(&holes)?;
@@ -180,18 +235,19 @@ fn recognize(g: &Topology) -> Result<Vec<Feature>> {
 fn features(
     items: &[Feature],
     path: &str,
-    filter: Option<FeatureType>,
+    (filter, subtype): (Option<FeatureType>, Option<&str>),
     detail: bool,
     unique: bool,
     offset: usize,
     limit: usize,
 ) -> Result<Json> {
-    let mut counts = json!({"hole":0,"boss":0,"pattern":0,"plane":0,"cylinder":0});
+    let mut counts =
+        json!({"hole":0,"boss":0,"pattern":0,"slot":0,"pocket":0,"step":0,"plane":0,"cylinder":0});
     let mut selected = vec![];
     for f in items {
         let key = f.data["type"].as_str().unwrap();
         counts[key] = json!(counts[key].as_u64().unwrap() + 1);
-        if filter.is_none_or(|kind| kind == f.kind) {
+        if filter.is_none_or(|kind| kind == f.kind) && subtype.is_none_or(|s| f.data["kind"] == s) {
             selected.push(f);
         }
     }
@@ -202,7 +258,7 @@ fn features(
             selected
                 .iter()
                 .map(|f| f.data["id"].as_str().unwrap().into()),
-            "inspect features without unique; filter by type and use detail or adjacency to disambiguate",
+            "inspect features without unique; filter by type and subtype, use detail or adjacency to disambiguate",
         ));
     }
     let mut out = page(selected.len(), offset, limit);

@@ -4,7 +4,21 @@ use super::*;
 use std::f64::consts::TAU;
 
 fn compatible(a: &Hole, b: &Hole) -> bool {
-    a.through == b.through
+    let same_recess = match (a.recess, b.recess) {
+        (None, None) => true,
+        (Some(x), Some(y)) => {
+            x.kind == y.kind
+                && (x.diameter - y.diameter).abs() <= TOL.length
+                && (x.depth - y.depth).abs() <= TOL.length
+                && (x.angle.unwrap_or_default() - y.angle.unwrap_or_default())
+                    .to_radians()
+                    .abs()
+                    <= TOL.direction
+        }
+        _ => false,
+    };
+    same_recess
+        && a.through == b.through
         && (a.diameter - b.diameter).abs() <= TOL.length
         && (a.depth - b.depth).abs() <= TOL.length
         && norm(sub(a.axis, b.axis)) <= TOL.direction
@@ -129,10 +143,10 @@ pub(super) fn find(holes: &[Hole]) -> Result<Vec<Feature>> {
         data["count"] = json!(group.len());
         data["members"] = json!(group.iter().map(|h| &h.id).collect::<Vec<_>>());
         data["centers"] = json!(group.iter().map(|h| h.start).collect::<Vec<_>>());
-        data["hole_kind"] = json!(if first.through { "through" } else { "blind" });
+        first.describe(&mut data, "hole_kind");
         data["depth"] = json!(first.depth);
         let evidence = json!({"max_error_mm":error,"tolerance_mm":TOL.length,
-            "basis":"equal straight bores, complete distinct slots"});
+            "basis":"matching bore and recess dimensions, complete distinct slots"});
         patterns.push(Feature::new(FeatureType::Pattern, data, evidence));
     }
     Ok(patterns)

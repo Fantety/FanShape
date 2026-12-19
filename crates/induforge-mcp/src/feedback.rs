@@ -32,10 +32,33 @@ fn axis(v: &Value) -> String {
         s => s.into(),
     }
 }
+fn recess(item: &Value) -> String {
+    if !item["recess_diameter"].is_number() {
+        return String::new();
+    }
+    let mut text = format!(
+        " {} head=Ø{}×{}",
+        item["termination"].as_str().unwrap_or_default(),
+        num(&item["recess_diameter"]),
+        num(&item["recess_depth"])
+    );
+    if item["angle_deg"].is_number() {
+        text.push_str(&format!(" {}°", num(&item["angle_deg"])));
+    }
+    text
+}
 fn features(data: &Value, items: &[Value]) -> String {
+    let counts = data["counts"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(_, n)| n.as_u64().unwrap_or(0) > 0)
+        .map(|(k, n)| format!("{k}={n}"))
+        .collect::<Vec<_>>()
+        .join(" ");
     let mut lines = vec![format!(
-        "features {}/{}  {}",
-        data["count"], data["total"], data["counts"]
+        "features {}/{}  {counts}",
+        data["count"], data["total"]
     )];
     let grouped: BTreeSet<_> = items
         .iter()
@@ -59,18 +82,52 @@ fn features(data: &Value, items: &[Value]) -> String {
                     format!("pitch={}", vector(&item["pitch"]))
                 };
                 lines.push(format!(
-                    "{name} {} × Ø{d} {} axis={dir} {spacing}",
+                    "{name} {} × Ø{d} {}{} axis={dir} {spacing}",
                     item["count"],
-                    item["hole_kind"].as_str().unwrap_or_default()
+                    item["hole_kind"].as_str().unwrap_or_default(),
+                    recess(item)
                 ));
             }
             "hole" if !grouped.contains(item["id"].as_str().unwrap_or_default()) => {
                 lines.push(format!(
-                    "{name} Ø{d} axis={dir} start={} depth={}",
+                    "{name} Ø{d}{} axis={dir} start={} depth={}",
+                    recess(item),
                     vector(&item["start"]),
                     num(&item["depth"])
                 ))
             }
+            "slot" => lines.push(format!(
+                "{name} slot {}×{} {}{} axis={dir} start={} depth={}",
+                num(&item["length"]),
+                num(&item["width"]),
+                item["termination"].as_str().unwrap_or_default(),
+                if item["open_ends"] == 2 {
+                    " open ends"
+                } else {
+                    ""
+                },
+                vector(&item["start"]),
+                num(&item["depth"])
+            )),
+            "pocket" => lines.push(format!(
+                "{name} pocket area={} axis={dir} start={} depth={}",
+                num(&item["area"]),
+                vector(&item["start"]),
+                num(&item["depth"])
+            )),
+            "step" if name == "shoulder" => lines.push(format!(
+                "shoulder Ø{}→Ø{} axis={dir} center={} h={}",
+                num(&item["large_diameter"]),
+                num(&item["small_diameter"]),
+                vector(&item["center"]),
+                num(&item["height"])
+            )),
+            "step" => lines.push(format!(
+                "linear step span={} run={} axis={dir} h={}",
+                num(&item["length"]),
+                num(&item["run"]),
+                num(&item["height"])
+            )),
             "boss" => lines.push(format!(
                 "boss Ø{d} axis={dir} base={} h={}",
                 vector(&item["start"]),

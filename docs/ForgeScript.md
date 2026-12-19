@@ -219,6 +219,7 @@ part duct = cyl(12,30,at=(70,0,0)) | shell(wall,open=[top,bottom],side=outward)
 
 - `through` 按已复核的工件轴向跨度构造刀具，并检查刀具范围内没有残留实体。贯穿方向允许遇到空腔。
 - 数值深度要求切削后仍有完整底面。底面与沉孔台肩按实际缺失区域和面积双重检查，面积误差限内的可分辨小孔也会导致失败。盲切的底面和入口之间可能存在内部空腔，底面检查不保证整段材料连续。
+- 从 [只读特征查询](Agent.md#机械特征和面邻接)重建时，复合孔用 `diameter` 作 `d`，`recess_diameter` 作 `cbore` 或 `csink`，`recess_depth` 作 `cbdepth`，锪孔的 `angle_deg` 作 `angle`。盲孔 `depth` 用总深度而非 `straight_depth`，贯穿用 `through`。长圆槽用 `slot`，封闭矩形盲槽用 `pocket(rect(...),...)`；先将世界坐标转到目标工作面。`subtype` 是 `inspect` 的过滤字段，不是脚本参数。见[加工镶板](../examples/machined-insert.iforge)。
 - 沉孔台肩和锪孔的过渡深度必须严格小于名义孔深，贯穿孔以工件轴向跨度为上限。刀具延伸量不参与设计尺寸判定。锪孔锥面结束处需过渡到直孔，锥底恰好与局部出口重合时会被拒绝。
 - 如需敞口槽、边缘缺口或切穿壳体的一侧壁，使用显式 `cut`，见 `examples/enclosure.iforge`。
 

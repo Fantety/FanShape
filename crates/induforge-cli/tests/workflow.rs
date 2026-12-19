@@ -648,6 +648,8 @@ fn strict_query_fields_for_active_and_external_models() {
             json!({"kind":"section","axis":null}),
             json!({"kind":"section","offset":null}),
             json!({"kind":"faces","raidus":1}),
+            json!({"kind":"features","type":"hole","subtype":"rectangular"}),
+            json!({"kind":"features","subtype":"counterbore"}),
             json!({"kind":"edges","axis":"z"}),
         ] {
             args["query"] = bad;
@@ -1009,4 +1011,73 @@ fn assembly_edits_export_and_replay_preserve_only_committed_occurrences() {
     let data: Json = serde_json::from_slice(&cli.stdout).unwrap();
     assert_eq!(data["instances"].as_object().unwrap().len(), 1);
     assert_eq!(data["instances"]["pin_b"], valid["instances"]["pin_b"]);
+}
+
+#[test]
+fn read_machined_insert_and_size_an_independent_guide() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let mut m = Mcp::new(root);
+    let help = m.call("inspect", json!({"topic":"inspection"}));
+    assert!(help["spec"].as_str().unwrap().contains("subtype"));
+    let src = include_str!("../../../examples/machined-insert.iforge");
+    let result = m.call(
+        "eval",
+        json!({"code":src,"out":["insert.step","insert.brep"]}),
+    );
+    assert_eq!(result["revision"], 1, "{result}");
+    let mut slot = Json::Null;
+    for path in ["insert.step", "insert.brep"] {
+        let result=m.rpc("tools/call",json!({"name":"inspect","arguments":{"file":path,"query":{"kind":"features","detail":true}}}));
+        let data = &result["structuredContent"];
+        assert_eq!(data["revision"], 1);
+        assert_eq!(data["counts"]["hole"], 6);
+        assert_eq!(data["counts"]["slot"], 2);
+        assert_eq!(data["counts"]["pattern"], 2);
+        let text = result["content"][0]["text"].as_str().unwrap();
+        for label in [
+            "counterbore",
+            "countersink",
+            "82°",
+            "head=Ø10×4",
+            "obround slot 32×8",
+            "rectangular slot 20×10",
+            "polygonal pocket",
+        ] {
+            assert_eq!(text.matches(label).count(), 1, "{text}");
+        }
+        assert!(text.len() < 550 && !text.contains("evidence"), "{text}");
+        let items = data["features"].as_array().unwrap();
+        slot = items
+            .iter()
+            .find(|f| f["kind"] == "obround")
+            .unwrap()
+            .clone();
+        assert_eq!(slot["evidence"]["contour"].as_array().unwrap().len(), 4);
+        let cli=Command::new(EXE).current_dir(root).args(["inspect",path,"--query",r#"{"kind":"features","type":"slot","subtype":"obround","unique":true,"detail":true}"#,"--json"]).output().unwrap();
+        assert!(cli.status.success());
+        let report: Json = serde_json::from_slice(&cli.stdout).unwrap();
+        assert_eq!(report["features"][0], slot);
+        assert_eq!(report["total"], 1);
+        fs::remove_file(root.join(path)).unwrap();
+    }
+    // Use measured diameter and cap centers to verify clearance at both limits.
+    let centers = slot["centers"].as_array().unwrap();
+    let code = format!(
+        "{src}\nparam gap=0.2;param dx={};part slider=cyl(d={}-2*gap,h={}+4,at=(dx,{},0))",
+        centers[0][0], slot["width"], slot["depth"], centers[0][1]
+    );
+    let built = m.call("eval", json!({"code":code}));
+    assert_eq!(built["revision"], 2, "{built}");
+    let check = json!({"query":{"kind":"interference","a":"insert","b":"slider"}});
+    for i in 0..2 {
+        if i == 1 {
+            let changed = m.call("eval", json!({"set":{"dx":centers[1][0]}}));
+            assert_eq!(changed["parts"].as_object().unwrap().len(), 1, "{changed}");
+            assert!(changed["parts"]["slider"].is_object());
+        }
+        let r = m.call("inspect", check.clone());
+        assert_eq!(r["state"], "separated", "{r}");
+        assert!((r["distance"].as_f64().unwrap() - 0.2).abs() < 0.001);
+    }
 }

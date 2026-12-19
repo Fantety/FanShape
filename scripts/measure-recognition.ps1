@@ -11,12 +11,26 @@ function Measure-Recognition {
         @{name='bare-cylinder'; model='cyl(7,25)'}
         @{name='crossing'; model='box(40,40,20)|hole(d=8)|cut(cyl(4,50)|rotate(y,90))'; ambiguous=$true}
         @{name='open-wall'; model='box(40,40,20)|cut(cyl(5,30,at=(20,0,0)))'; ambiguous=$true}
-        @{name='stepped'; model='box(40,40,20)|hole(d=5,cbore=10,cbdepth=4)'; ambiguous=$true}
-        @{name='tapered'; model='box(40,40,20)|hole(d=5,csink=10)'; ambiguous=$true}
+        @{name='stepped'; model='box(40,40,20)|hole(d=5,cbore=10,cbdepth=4)'; counterbore=1}
+        @{name='tapered'; model='box(40,40,20)|hole(d=5,csink=10,angle=82,depth=14)|rotate(y,43)'; countersink=1}
+        @{name='heads'; model='box(80,60,12)|hole(d=5,cbore=9,cbdepth=5,at=grid(3,2,40,30))|mirror(z)'; counterbore=6; rectangular=1}
+        @{name='eccentric'; model='box(40,40,20)|hole(d=4)|cut(cyl(6,6,at=(1,0,8)))'; ambiguous=$true}
+        @{name='multilevel'; model='box(40,40,20)|hole(d=4,cbore=9,cbdepth=6)|cut(cyl(6,6,z0=7))'; ambiguous=$true}
+        @{name='both-ends'; model='box(50,40,20)|hole(d=4,cbore=8,cbdepth=4)|cut(cyl(4,5,z0=-11))'; ambiguous=$true}
+        @{name='no-bore'; model='box(40,40,20)|cut(cone(2,5,30))'}
+        @{name='guide'; model='box(50,32,12)|slot(26,8,depth=6)|mirror(x)|rotate(z,24)'; slot_obround=1}
+        @{name='guide-through'; model='box(44,32,12)|slot(18,6)|rotate(x,76)'; slot_obround=1}
+        @{name='key'; model='box(50,32,12)|pocket(rect(24,9),5)'; slot_rectangular=1}
+        @{name='groove'; model='box(40,40,10)|cut(box(10,42,10,z0=0))|mirror(z)'; slot_rectangular=1}
+        @{name='interrupted-guide'; model='box(50,30,10)|slot(24,8,depth=4)|cut(cyl(2,20,at=(8,4,0)))'; ambiguous=$true}
+        @{name='seat'; model='box(50,40,10)|pocket(polygon([(-9,-5),(3,-5),(9,2),(5,8),(-5,8)]),5)|rotate(y,23)'; pocket_polygonal=1}
+        @{name='round-corners'; model='box(50,40,10)|cut(box(16,16,10,z0=0)|fillet(vertical,3))'; pocket_profile=1}
+        @{name='ledge'; model='box(52,32,18)|cut(box(26,40,12,at=(14,0,9)))|rotate(y,73)'; step_linear=1}
+        @{name='shoulder'; model='cyl(15,12)|add(cyl(8,20,z0=4))'; step_shoulder=1; boss=1}
     )
     $formats = 'native','step','brep'
     $labels = [ordered]@{}
-    foreach ($label in 'through','blind','boss','linear','rectangular','circular') {
+    foreach ($label in 'through','blind','counterbore','countersink','boss','linear','rectangular','circular','slot_obround','slot_rectangular','pocket_polygonal','pocket_profile','step_linear','step_shoulder') {
         $labels[$label] = [ordered]@{tp=0;fp=0;fn=0}
     }
     $walls = [ordered]@{standard=@{total=0;uncertain=0};ambiguous=@{total=0;uncertain=0}}
@@ -42,7 +56,8 @@ function Measure-Recognition {
                     }
                     continue
                 }
-                $label = if ($f.type -eq 'boss') { 'boss' } else { $f.kind }
+                $label = if ($f.type -in 'slot','pocket','step') { "$($f.type)_$($f.kind)" }
+                    elseif ($f.type -eq 'boss') { 'boss' } else { $f.kind }
                 if (!$labels.Contains($label)) { throw "Unknown recognition label $label" }
                 $seen[$label]++
             }

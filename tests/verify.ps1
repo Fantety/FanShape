@@ -104,9 +104,14 @@ try {
         '{"jsonrpc":"2.0","id":19,"method":"tools/call","params":{"name":"inspect","arguments":{"query":{"kind":"assembly"}}}}'
         '{"jsonrpc":"2.0","id":20,"method":"tools/call","params":{"name":"inspect","arguments":{"file":"fixture.step"}}}'
         '{"jsonrpc":"2.0","id":21,"method":"tools/call","params":{"name":"inspect","arguments":{"file":"fixture.brep"}}}'
+        '{"jsonrpc":"2.0","id":22,"method":"tools/call","params":{"name":"inspect","arguments":{"file":"machined-insert.step","query":{"kind":"features","type":"slot","subtype":"obround","unique":true,"detail":true}}}}'
+        '{"jsonrpc":"2.0","id":23,"method":"tools/call","params":{"name":"inspect","arguments":{"file":"machined-insert.brep","query":{"kind":"features","type":"hole","subtype":"countersink","limit":1}}}}'
+        '{"jsonrpc":"2.0","id":24,"method":"tools/call","params":{"name":"inspect","arguments":{"file":"shaft.step","query":{"kind":"features","type":"step","subtype":"shoulder"}}}}'
     )
     $replies = @($messages | & $exe mcp | ForEach-Object { $_ | ConvertFrom-Json })
-    if ($LASTEXITCODE -or $replies.Count -ne 21) { throw 'MCP transport failure' }
+    # notifications/initialized has no id and must not produce a reply.
+    $expected = @($messages | Where-Object { $null -ne ($_ | ConvertFrom-Json).id }).Count
+    if ($LASTEXITCODE -or $replies.Count -ne $expected) { throw "MCP transport failure: expected $expected replies, got $($replies.Count)" }
     for ($i=0; $i -lt $replies.Count; $i++) {
         $reply = $replies[$i]
         if ($reply.id -ne $i+1 -or $reply.error -or ($reply.result.isError -and $reply.id -ne 6)) { throw "MCP request $($i+1) failed" }
@@ -136,6 +141,15 @@ try {
     foreach ($i in 19,20) {
         if ($replies[$i].result.structuredContent.asset.solids -ne 3) { throw 'Assembly exchange duplicated or lost an instance' }
     }
+    $slot = $replies[21].result.structuredContent
+    $heads = $replies[22].result.structuredContent
+    $shoulders = $replies[23].result.structuredContent
+    if ($slot.total -ne 1 -or $slot.counts.pocket -ne 1 -or $slot.counts.pattern -ne 2 -or
+        [math]::Abs($slot.features[0].length-32) -gt 0.001 -or $slot.features[0].evidence.contour.Count -ne 4 -or
+        $heads.total -ne 3 -or $heads.next_offset -ne 1 -or [math]::Abs($heads.features[0].angle_deg-82) -gt 0.001 -or
+        $shoulders.total -ne 2 -or [math]::Abs($shoulders.features[0].height-5) -gt 0.001 -or
+        $slot.revision -ne $lifted.revision -or $heads.revision -ne $lifted.revision -or
+        $shoulders.revision -ne $lifted.revision) { throw 'Machined feature readback or revision mismatch' }
     Write-Host "PASS $($manifest.kind): $($manifest.files.Count) checksums, spec, doctor, $($examples.Count) examples, parameter replay, MCP. Output $work"
 } finally {
     foreach ($key in $oldEnvironment.Keys) { [Environment]::SetEnvironmentVariable($key, $oldEnvironment[$key]) }

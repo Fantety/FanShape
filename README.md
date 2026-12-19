@@ -96,9 +96,12 @@ Agent 可以直接读取用户指定的 STEP/BREP，或在当前设计中查询�
 ```powershell
 .\induforge.exe spec --topic inspection
 .\induforge.exe inspect examples\flange.iforge --query '{"kind":"features","type":"pattern"}' --json
+.\induforge.exe inspect examples\machined-insert.iforge --query '{"kind":"features","type":"slot","subtype":"obround","unique":true}' --json
 ```
 
-示例会识别 6 个直径 8 mm 的通孔，分布圆直径 76 mm，角间距 60°。见[按测量值创建配套零件](docs/Agent.md#机械特征和面邻接)和[安装板示例](examples/mating-plate.iforge)。读取不会导入、改写原件或创建文件依赖；编号不能跨修订复用。
+法兰示例会识别 6 个直径 8 mm 的通孔，分布圆直径 76 mm，角间距 60°。见[按测量值创建配套零件](docs/Agent.md#机械特征和面邻接)和[安装板示例](examples/mating-plate.iforge)。读取不会导入、改写原件或创建文件依赖；编号不能跨修订复用。
+
+[加工镶板](examples/machined-insert.iforge)示例只取唯一的长圆槽：总长 32、宽 8、端圆心距 24 mm。省略过滤条件可同时读取沉孔、锪孔、孔组、矩形槽及平底型腔。直线台阶与轴肩用 `type=step`。这些是当前实体的几何事实，不是原 CAD 特征历史。
 
 ## 接入 Agent
 
