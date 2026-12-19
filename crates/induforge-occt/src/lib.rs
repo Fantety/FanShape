@@ -292,6 +292,18 @@ impl Kernel for OcctKernel {
         )?;
         Ok(())
     }
+    fn write_step_scene(&self, parts: &[StyledShape<'_, Shape>], path: &Path) -> Result<()> {
+        let mut styles = Vec::new();
+        let mut input = Vec::with_capacity(parts.len());
+        for part in parts {
+            input.push(part.shape);
+            styles.extend(part.rgb.map(f64::from));
+            styles.push(part.name.len() as f64);
+            styles.extend(part.name.bytes().map(f64::from));
+        }
+        self.call(Operation::StepScene, &input, &styles, Some(path), 0)?;
+        Ok(())
+    }
     fn read(&self, path: &Path, format: Format) -> Result<Shape> {
         self.call(
             match format {

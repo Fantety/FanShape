@@ -307,3 +307,68 @@ fn budgets_and_invalid_selection_leave_the_previous_assembly_queryable() {
     assert_eq!(e.rebuild(src).unwrap_err().code, "E_BUDGET");
     assert_eq!(scene(&e), previous);
 }
+
+fn step_colors(path: &std::path::Path) -> Vec<[u8; 3]> {
+    let step = std::fs::read_to_string(path).unwrap();
+    let mut colors: Vec<_> = step
+        .split("COLOUR_RGB('',")
+        .skip(1)
+        .map(|item| {
+            let rgb: Vec<_> = item
+                .split(')')
+                .next()
+                .unwrap()
+                .split(',')
+                .map(|n| (n.trim().parse::<f64>().unwrap() * 255.).round() as u8)
+                .collect();
+            <[u8; 3]>::try_from(rgb).unwrap()
+        })
+        .collect();
+    assert_eq!(step.matches("STYLED_ITEM(").count(), colors.len());
+    colors.sort();
+    colors
+}
+#[test]
+fn instance_and_ordinary_part_styles_survive_pose_changes_and_focused_export() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut e = engine();
+    e.rebuild(FIXTURE.to_owned()).unwrap();
+    let first = scene(&e);
+    let names = ["base", "pin_a", "pin_b"];
+    let mut colors = Vec::new();
+    for (i, name) in names.iter().enumerate() {
+        let color = induforge_render::color(i);
+        assert_eq!(first["instances"][name]["color_rgb"], json!(color));
+        colors.push(color);
+    }
+    colors.sort();
+    assert!(colors.windows(2).all(|c| c[0] != c[1]));
+    e.rebuild(
+        FIXTURE
+            .replace("tilt = 0", "tilt = 37")
+            .replace("lift = 0", "lift = 7"),
+    )
+    .unwrap();
+    let all = dir.path().join("all.step");
+    e.export(&all, None, "iso", 256).unwrap();
+    assert_eq!(step_colors(&all), colors);
+    let step = std::fs::read_to_string(&all).unwrap();
+    for name in names {
+        assert!(step.contains(&format!("PRODUCT('{name}',")));
+        let focused = query(&e, Some(name), json!("assembly"));
+        let rgb = &focused["instances"][name]["color_rgb"];
+        assert_eq!(rgb, &first["instances"][name]["color_rgb"]);
+        let one = dir.path().join(format!("{name}.stp"));
+        e.export(&one, Some(name), "quad", 256).unwrap();
+        assert_eq!(json!(step_colors(&one)), json!([rgb]));
+    }
+    e.rebuild("part z=box(3,4,5);part a=cyl(2,4)|move(8,0,0)".into())
+        .unwrap();
+    e.export(&all, None, "top", 128).unwrap();
+    assert_eq!(
+        step_colors(&all),
+        [induforge_render::color(0), induforge_render::color(1)]
+    );
+    e.export(&all, Some("z"), "iso", 128).unwrap();
+    assert_eq!(step_colors(&all), [induforge_render::color(1)]);
+}

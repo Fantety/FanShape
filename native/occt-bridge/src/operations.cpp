@@ -27,6 +27,13 @@
 #include <GC_MakeArcOfCircle.hxx>
 #include <GProp_GProps.hxx>
 #include <NCollection_List.hxx>
+#include <Quantity_Color.hxx>
+#include <STEPCAFControl_Writer.hxx>
+#include <TDataStd_Name.hxx>
+#include <TDocStd_Document.hxx>
+#include <XCAFDoc_ColorTool.hxx>
+#include <XCAFDoc_DocumentTool.hxx>
+#include <XCAFDoc_ShapeTool.hxx>
 #include <STEPControl_Reader.hxx>
 #include <STEPControl_Writer.hxx>
 #include <TopoDS_Compound.hxx>
@@ -344,6 +351,55 @@ void dispatch(Reply *res, Operation op, const Shape *const *input, size_t n,
     GProp_GProps g;
     BRepGProp::LinearProperties(sec.Shape(), g);
     data = {double(indexOf(sec.Shape(), TopAbs_EDGE).Extent()), g.Mass()};
+  } else if (op == Operation::step_scene) {
+    // One fresh label per *occurrence*. The bodies already have their solved
+    // world poses. Keep the location on the component, not the product.
+    check(path && n && n <= count / 5, "invalid STEP scene");
+    occ::handle<TDocStd_Document> doc = new TDocStd_Document("BinXCAF");
+    const auto shapes = XCAFDoc_DocumentTool::ShapeTool(doc->Main());
+    const auto colors = XCAFDoc_DocumentTool::ColorTool(doc->Main());
+    const auto root = shapes->NewShape();
+    TDataStd_Name::Set(root, "InduForge");
+    size_t cursor = 0;
+    auto integer = [&](double max) {
+      const auto x = v(cursor++);
+      check(x >= 0 && x <= max && x == std::floor(x), "invalid STEP style");
+      return static_cast<size_t>(x);
+    };
+    for (size_t i = 0; i < n; ++i) {
+      const double red = integer(255) / 255.;
+      const double green = integer(255) / 255.;
+      const double blue = integer(255) / 255.;
+      const auto len = integer(count);
+      check(len && len <= count - cursor, "invalid STEP label length");
+      std::string name;
+      for (size_t j = 0; j < len; ++j) {
+        const auto ch = integer(255);
+        check(ch != 0, "invalid STEP label");
+        name.push_back(static_cast<char>(ch));
+      }
+      const auto item = shapes->NewShape();
+      auto solids = indexOf(shape(i).body, TopAbs_SOLID);
+      check(solids.Extent() == 1, "expected one solid per STEP component");
+      const auto& body = solids.FindKey(1);
+      // Shared TShapes would collapse distinct occurrence styles in the STEP
+      // transfer map. Copy topology only; leave analytic geometry shared.
+      BRepBuilderAPI_Copy local(body.Located(TopLoc_Location()), false, false);
+      shapes->SetShape(item, local.Shape());
+      const TCollection_ExtendedString label(name.c_str(), true);
+      TDataStd_Name::Set(item, label);
+      colors->SetColor(item, Quantity_Color(red, green, blue, Quantity_TOC_sRGB),
+                       XCAFDoc_ColorSurf);
+      const auto child = shapes->AddComponent(root, item, body.Location());
+      TDataStd_Name::Set(child, label);
+    }
+    check(cursor == count, "unexpected STEP styles");
+    shapes->UpdateAssemblies();
+    STEPCAFControl_Writer writer;
+    writer.SetColorMode(true);
+    writer.SetNameMode(true);
+    check(writer.Transfer(doc, STEPControl_AsIs), "STEP scene transfer failed");
+    check(writer.Write(path) == IFSelect_RetDone, "STEP scene write failed");
   } else if (op == Operation::step) {
     STEPControl_Writer w;
     check(w.Transfer(shape(0).body, STEPControl_AsIs) == IFSelect_RetDone,

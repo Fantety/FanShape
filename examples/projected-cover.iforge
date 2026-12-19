@@ -1,0 +1,18 @@
+# The cover tracks two different kinds of datums on the lower flange.
+param pitch = 44
+param bore = 6
+param outlet = 12
+param clearance = 0.3
+param gap = 8
+let layout = sketch([pt(left,-20,0),pt(right,20,0)],
+  [segment(span,left,right,construction=true)],
+  [fix(left,-pitch/2,0),horizontal(left,right),dx(left,right,pitch)])
+part flange = cyl(38,8,z0=-8) | hole(d=outlet,tag=port)
+  | hole(d=bore,at=[(-pitch/2,0),(pitch/2,0)])
+let profile = sketch([pt(o,0,0),pt(a,-20,0),pt(b,20,0)],
+  [scircle(rim,o,32),scircle(flow,o,6),scircle(ha,a,3),scircle(hb,b,3)],
+  [concentric(flow,port),equal_radius(flow,port),radius(rim,32),
+   coincident(a,rail_a),coincident(b,rail_b),diameter(ha,bore+clearance),equal_radius(ha,hb)],
+  origin=(0,0,gap),references=[project(rail,layout,span),
+    project_edge(port,flange,edges(type=circle,from=port,z=0))])
+part cover = extrude(profile,4) | chamfer(top_outer,0.8)

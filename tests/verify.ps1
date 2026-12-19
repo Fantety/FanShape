@@ -3,7 +3,7 @@ param([string]$Package = $PSScriptRoot, [string]$Output)
 $ErrorActionPreference = 'Stop'
 $Package = (Resolve-Path -LiteralPath $Package).Path
 $manifest = Get-Content -Raw -Encoding UTF8 -LiteralPath "$Package/manifest.json" | ConvertFrom-Json
-$required = @('SKILL.md','README.md','verify.ps1','examples/plate.iforge','examples/shell-tray.iforge','examples/twin-reducer.iforge','examples/fixture.iforge',
+$required = @('SKILL.md','README.md','verify.ps1','examples/plate.iforge','examples/shell-tray.iforge','examples/twin-reducer.iforge','examples/fixture.iforge','examples/projected-cover.iforge',
               'docs/ForgeScript.md','docs/Agent.md',
               'docs/Build.md','grammar/ForgeScript.ebnf','licenses/cargo.json','licenses/OCCT_LGPL_EXCEPTION.txt','mcp-config.example.json')
 switch ($manifest.kind) {
@@ -107,6 +107,10 @@ try {
         '{"jsonrpc":"2.0","id":22,"method":"tools/call","params":{"name":"inspect","arguments":{"file":"machined-insert.step","query":{"kind":"features","type":"slot","subtype":"obround","unique":true,"detail":true}}}}'
         '{"jsonrpc":"2.0","id":23,"method":"tools/call","params":{"name":"inspect","arguments":{"file":"machined-insert.brep","query":{"kind":"features","type":"hole","subtype":"countersink","limit":1}}}}'
         '{"jsonrpc":"2.0","id":24,"method":"tools/call","params":{"name":"inspect","arguments":{"file":"shaft.step","query":{"kind":"features","type":"step","subtype":"shoulder"}}}}'
+        '{"jsonrpc":"2.0","id":25,"method":"tools/call","params":{"name":"eval","arguments":{"file":"projected-cover.iforge"}}}'
+        '{"jsonrpc":"2.0","id":26,"method":"tools/call","params":{"name":"eval","arguments":{"set":{"pitch":48,"outlet":14}}}}'
+        '{"jsonrpc":"2.0","id":27,"method":"tools/call","params":{"name":"inspect","arguments":{"query":{"kind":"sketch","name":"profile"}}}}'
+        '{"jsonrpc":"2.0","id":28,"method":"tools/call","params":{"name":"eval","arguments":{"set":{"gap":12}}}}'
     )
     $replies = @($messages | & $exe mcp | ForEach-Object { $_ | ConvertFrom-Json })
     # notifications/initialized has no id and must not produce a reply.
@@ -138,6 +142,13 @@ try {
         $lifted.assembly.changed_instances.Count -ne 1 -or $lifted.assembly.changed_instances[0] -ne 'pin_b' -or
         $poses.dof -ne 2 -or $poses.drift_dof -ne 0 -or $poses.revision -ne $lifted.revision -or
         [math]::Abs($poses.instances.pin_b.pose.origin[2]-3) -gt 0.001) { throw 'Static assembly solve or reuse failed' }
+    $colors = @($poses.instances.PSObject.Properties | ForEach-Object { $_.Value.color_rgb -join ',' } | Sort-Object -Unique)
+    $styled = Get-Content -LiteralPath 'fixture.step' -Encoding UTF8 -Raw
+    if ($colors.Count -ne 3 -or [regex]::Matches($styled, 'COLOUR_RGB\(').Count -ne 3 -or
+        [regex]::Matches($styled, 'STYLED_ITEM\(').Count -ne 3) { throw 'Missing distinct assembly styles' }
+    foreach ($name in 'base','pin_a','pin_b') {
+        if (!$styled.Contains("PRODUCT('$name',")) { throw "Missing STEP instance $name" }
+    }
     foreach ($i in 19,20) {
         if ($replies[$i].result.structuredContent.asset.solids -ne 3) { throw 'Assembly exchange duplicated or lost an instance' }
     }
@@ -150,6 +161,15 @@ try {
         $shoulders.total -ne 2 -or [math]::Abs($shoulders.features[0].height-5) -gt 0.001 -or
         $slot.revision -ne $lifted.revision -or $heads.revision -ne $lifted.revision -or
         $shoulders.revision -ne $lifted.revision) { throw 'Machined feature readback or revision mismatch' }
+    $edit = $replies[25].result.structuredContent
+    $profile = $replies[26].result.structuredContent
+    $moved = $replies[27].result.structuredContent
+    if ($edit.sketch_solve.cover.reused_components -lt 1 -or $edit.sketch_solve.cover.solved_components -lt 1 -or
+        !$profile.ready -or !$profile.curves.port.projected -or $profile.revision -ne $edit.revision -or
+        [math]::Abs($profile.curves.flow.radius-7) -gt 0.001 -or [math]::Abs($profile.points.b.xy[0]-24) -gt 0.001 -or
+        $moved.sketch_solve.cover.solved_components -ne 0 -or $moved.sketch_solve.cover.reused_components -lt 1) {
+        throw 'Associative projection or sketch component reuse failed'
+    }
     Write-Host "PASS $($manifest.kind): $($manifest.files.Count) checksums, spec, doctor, $($examples.Count) examples, parameter replay, MCP. Output $work"
 } finally {
     foreach ($key in $oldEnvironment.Keys) { [Environment]::SetEnvironmentVariable($key, $oldEnvironment[$key]) }

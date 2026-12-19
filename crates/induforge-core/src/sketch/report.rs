@@ -15,6 +15,9 @@ impl Sketch {
                 .map_or([xy[0], xy[1], 0.], |f| f.world(xy));
             points[name] =
                 json!({"line":line,"xy":xy,"world":world,"free":[s.mobile[i],s.mobile[i+1]]});
+            if m.projected.contains(name) {
+                points[name]["projected"] = json!(true);
+            }
         }
         for e in &m.entities {
             let mut info = match e.curve {
@@ -31,6 +34,9 @@ impl Sketch {
                 }
                 Curve::Line(..) => json!({"kind":"line", "radius":null}),
             };
+            if m.projected.contains(&e.id) {
+                info["projected"] = json!(true);
+            }
             info["line"] = json!(e.line);
             info["construction"] = json!(e.construction);
             curves[&e.id] = info;
@@ -100,7 +106,9 @@ impl Sketch {
 pub(crate) fn inspect<K: Kernel>(kernel: &K, source: &str, name: &str) -> Result<Json> {
     let draft = induforge_lang::sketch_draft(source, name)?;
     let (c, id) = profile_args(draft.call()?)?;
-    let sketch = Sketch::new(c).map_err(|e| e.at(c.line, name))?;
+    let cache = Cache::default();
+    let builder = crate::build::Builder::isolated(kernel, &cache, 32768, 0);
+    let sketch = Sketch::new(c, &builder).map_err(|e| e.at(c.line, name))?;
     let mut out = sketch.report();
     let contours = sketch.contours(
         kernel,

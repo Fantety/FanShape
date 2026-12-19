@@ -448,3 +448,140 @@ fn scaled_and_mirrored_branches_rebuild_on_oblique_frames() {
         }
     }
 }
+
+const COVER: &str = include_str!("../../../examples/projected-cover.iforge");
+#[test]
+fn projected_cover_follows_both_sketch_and_semantic_solid_edge() {
+    let mut e = engine();
+    let init = e.rebuild(COVER.into()).unwrap();
+    assert_eq!(init["sketch_solve"]["cover"]["reused_components"], 0);
+    for (pitch, port) in [(46, 12), (46, 15), (38, 16)] {
+        let code = COVER
+            .replace("pitch = 44", &format!("pitch = {pitch}"))
+            .replace("outlet = 12", &format!("outlet = {port}"));
+        let r = e.rebuild(code.clone()).unwrap();
+        let stats = &r["sketch_solve"]["cover"];
+        assert!(
+            stats["solved_components"].as_u64().unwrap() > 0
+                && stats["reused_components"].as_u64().unwrap() > 0,
+            "{stats}"
+        );
+        let cold = engine().rebuild(code.clone()).unwrap();
+        assert_eq!(r["parts"], cold["parts"]);
+        let d = draft(&code, "profile");
+        assert_eq!(d["ready"], true, "{d}");
+        close(&d["points"]["a"]["xy"][0], -(pitch as f64) * 0.5);
+        close(&d["points"]["b"]["xy"][0], pitch as f64 * 0.5);
+        close(&d["curves"]["flow"]["radius"], port as f64 * 0.5);
+        assert_eq!(d["curves"]["port"]["projected"], true);
+        assert_eq!(d["points"]["rail_a"]["free"], json!([false, false]));
+        assert_eq!(d["chains"].as_array().unwrap().len(), 4);
+    }
+    // Selection is repeated against the source, not against persistent edge IDs.
+    let bad = COVER.replace("from=port,z=0", "from=port");
+    assert_eq!(e.rebuild(bad).unwrap_err().code, "E_SELECTION");
+    let moved = COVER.replace("gap = 8", "gap = 18");
+    let r = e.rebuild(moved).unwrap();
+    assert_eq!(r["sketch_solve"]["cover"]["solved_components"], 0);
+    assert_eq!(r["sketch_solve"]["cover"]["iterations"], 0);
+    close(&r["parts"]["cover"]["bbox"][0][2], 18.);
+}
+
+#[test]
+fn mirrored_boundary_keeps_shared_points_and_inverts_sweep_without_adding_material() {
+    let src = "let s=sketch([pt(o,0,0),pt(a,5,0),pt(b,0,5)],
+        [sarc(r,a,b,o,clockwise=true),segment(chord,b,a),scircle(aux,o,1,construction=true)],
+        [fix(o,0,0),fix(a,5,0),fix(b,0,5),radius(aux,1)],origin=(4,8,1),u=(0,1,0),v=(0,0,1));
+        let t=sketch([pt(p,1,1)],[scircle(body,p,2)],
+        [coincident(p,anchor),equal_radius(body,ref)],origin=(6,0,0),u=(0,0,1),v=(0,1,0),
+        references=[project_boundary(q,s,chord),project(anchor,s,o),project(ref,s,aux)]);
+        part disk=extrude(t,3)";
+    let d = draft(src, "t");
+    assert_eq!(d["ready"], true, "{d}");
+    assert_eq!(d["curves"]["q_r"]["clockwise"], false);
+    close(&d["curves"]["q_r"]["sweep_deg"], 270.);
+    assert_eq!(d["points"]["q_a"]["xy"], json!([1., 13.]));
+    assert_eq!(d["points"]["q_b"]["xy"], json!([6., 8.]));
+    assert_eq!(d["points"]["q_o"]["world"], json!([6., 8., 1.]));
+    assert_eq!(d["points"].as_object().unwrap().len(), 6);
+    assert_eq!(d["curves"]["q_chord"]["construction"], true);
+    assert_eq!(d["chains"].as_array().unwrap().len(), 1);
+    let r = engine().rebuild(src.into()).unwrap();
+    close(&r["parts"]["disk"]["volume"], 3. * PI);
+    close(&r["parts"]["disk"]["centroid"][0], 4.5);
+    close(&r["parts"]["disk"]["centroid"][1], 8.);
+}
+#[test]
+fn projection_rejects_cycles_oblique_circles_collapsed_and_driven_references() {
+    let base =
+        "let a=sketch([pt(o,1,2),pt(e,1,7)],[scircle(r,o,4),segment(l,o,e,construction=true)],
+       [fix(o,1,2),fix(e,1,7),radius(r,4)]);
+       let s=sketch([pt(p,1,1)],[scircle(c,p,2)],[coincident(p,k),radius(c,2)],
+       references=[project(k,a,o),project(t,a,r)]);part p=extrude(s,2)";
+    let mut e = engine();
+    e.rebuild(base.into()).unwrap();
+    for (find, replace, code) in [
+        ("project(k,a,o)", "project(k,s,p)", "E_DEPENDENCY"),
+        (
+            "project(k,a,o)",
+            "project_edge(k,p,edges(type=line))",
+            "E_DEPENDENCY",
+        ),
+        ("project(t,a,r)", "project(t,a,missing)", "E_SKETCH"),
+        ("project(t,a,r)", "project(p,a,r)", "E_SKETCH"),
+        ("references=", "v=(0,1,1), references=", "E_SKETCH"),
+        (
+            "project(t,a,r)]",
+            "project(t,a,l)],v=(0,0,1)",
+            "E_SKETCH_DEGENERATE",
+        ),
+        ("radius(c,2)", "radius(c,2),fix(k,1,2)", "E_SKETCH"),
+        ("radius(c,2)", "radius(c,2),rigid([p,k])", "E_SKETCH"),
+        ("radius(c,2)", "radius(c,2),diameter(t,8)", "E_SKETCH"),
+        ("radius(r,4)", "reference(o,e)", "E_SKETCH_DOF"),
+    ] {
+        let failed = e.rebuild(base.replace(find, replace)).unwrap_err();
+        assert_eq!(failed.code, code, "{replace}: {failed:?}");
+    }
+    let d = draft(&base.replace("radius(c,2)", "radius(c,2),fix(p,15,0)"), "s");
+    assert_eq!(d["status"], "conflict", "{d}");
+    assert_eq!(d["points"]["k"]["xy"], json!([1., 2.]));
+    assert_eq!(e.rebuild(base.into()).unwrap()["rebuilt"], json!([]));
+}
+#[test]
+fn solid_segment_and_sketch_point_project_onto_an_oblique_datum() {
+    let code = "let blank=box(16,12,6);let s=sketch([pt(c,2,3)],[scircle(d,c,1)],
+       [midpoint(c,topline),radius(d,2)],u=(1,0,1),v=(0,1,0),
+       references=[project_edge(topline,blank,edges(type=line,y=6,z=3))]);part p=extrude(s,1)";
+    let d = draft(code, "s");
+    assert_eq!(d["ready"], true, "{d}");
+    close(&d["points"]["topline_a"]["xy"][0], -5. / 2f64.sqrt());
+    close(&d["points"]["topline_b"]["xy"][0], 11. / 2f64.sqrt());
+    close(&d["points"]["c"]["xy"][0], 3. / 2f64.sqrt());
+    close(&d["points"]["c"]["xy"][1], 6.);
+    let r = engine().rebuild(code.into()).unwrap();
+    close(&r["parts"]["p"]["volume"], 4. * PI);
+}
+#[test]
+fn component_keys_cover_branch_seeds_and_equations_and_do_not_commit_failed_candidates() {
+    let src = "param branch=3;param span=5;param h=2;
+      let s=sketch([pt(o,0,0),pt(a,4,branch)],[scircle(rim,a,2)],
+        [fix(o,0,0),dx(o,a,4),distance(o,a,span),radius(rim,2)]);part p=extrude(s,h)";
+    let mut e = engine();
+    e.rebuild(src.into()).unwrap();
+    // Solver succeeds but the subsequent feature fails. Its component must not be published.
+    let edit = src.replace("span=5", "span=7");
+    assert!(e.rebuild(edit.replace("h=2", "h=0")).is_err());
+    for code in [
+        edit.clone(),
+        edit.replace("branch=3", "branch=-3"),
+        edit.replace("dx(o,a,4)", "dy(o,a,4)"),
+    ] {
+        let warm = e.rebuild(code.clone()).unwrap();
+        let cold = engine().rebuild(code).unwrap();
+        assert_eq!(warm["parts"], cold["parts"]);
+        let stats = &warm["sketch_solve"]["p"];
+        assert_eq!(stats["solved_components"], 1, "{warm}");
+        assert_eq!(stats["reused_components"], 1, "{warm}");
+    }
+}

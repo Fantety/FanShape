@@ -15,6 +15,7 @@ pub(super) enum Output {
     Segment,
     Point,
     Curve,
+    Projection,
     Constraint,
     Pattern,
     Selector,
@@ -198,7 +199,11 @@ const OPS: &[Operation] = &[
     op!(core, cut => Feature; tool: Solid, at: Placement Optional, tag: Symbol Optional),
     op!(core, intersect => Feature; tool: Solid, tag: Symbol Optional),
     op!(sketches, sketch => Sketch; points: List, geometry: List, constraints: List Optional,
-        origin: List Optional, u: List Optional, v: List Optional, frame: Datum Optional),
+        origin: List Optional, u: List Optional, v: List Optional, frame: Datum Optional,
+        references: List Optional),
+    op!(sketches, project => Projection; id: Symbol, source: Sketch, member: Symbol),
+    op!(sketches, project_boundary => Projection; id: Symbol, source: Sketch, member: Symbol),
+    op!(sketches, project_edge => Projection; id: Symbol, source: Solid, selector: Selector),
     op!(sketches, pt => Point; id: Symbol, x: Num, y: Num),
     op!(sketches, segment => Curve; id: Symbol, a: Symbol, b: Symbol,
         construction: Flag Optional),
@@ -288,13 +293,13 @@ pub fn spec(topic: &str) -> Option<String> {
             "mm, degrees, Z up. ? = optional field. Centered primitives; at=(x,y,z) or z0=bottom. cyl(r,h) or cyl(d=...,h=...). param t=6; part p=box(80,60,t) | fillet(vertical,3) | hole(d=8). Topics: profiles, sketches, features, patterns, selectors, assembly, inspection, parameters, validation, export."
         }
         "assembly" => {
-            "part pin=cyl(2,10); instance a=place(pin); instance b=place(pin,at=(10,0,0)); mate anchor=ground(a); mate join=mate_point(a,b,(0,0,5),(0,0,-5)). Any instance makes all parts definitions only. Query/export by instance. place rotates about local origin (axis z by default, degrees), then translates, or use frame=datum(...). Ungrounded poses are seeds. pa,pb are local points (default origins); da,db local directions x/y/z or triples. Plane normals oppose by default; axis and parallel directions agree; flip=true reverses this. Plane offset and mate_offset measure B minus A along A direction in mm; mate_offset does not align. Angle 0..180 degrees. Inspect {kind:assembly} for world poses, drift, local DOF and redundant mates; add part to focus. Static only."
+            "part pin=cyl(2,10); instance a=place(pin); instance b=place(pin,at=(10,0,0)); mate anchor=ground(a); mate join=mate_point(a,b,(0,0,5),(0,0,-5)). Any instance makes all parts definitions only. Query/export by instance. place rotates about local origin (axis z by default, degrees), then translates, or use frame=datum(...). Ungrounded poses are seeds. pa,pb are local points (default origins); da,db local directions x/y/z or triples. Plane normals oppose by default; axis and parallel directions agree; flip=true reverses this. Plane offset and mate_offset measure B minus A along A direction in mm; mate_offset does not align. Angle 0..180 degrees. Inspect {kind:assembly} for world poses, color_rgb (sRGB), drift, local DOF and redundant mates; add part to focus. Static only."
         }
         "inspection" => {
             "Read only. Use part for one active solid, or file for STEP/STP/BREP (member: 1-based, sha256 optional). For multiple members first omit query. Strict query: {kind:features,type?,subtype?,detail?,unique?,offset?,limit?}. Optional subtype matches kind within type: hole(through|blind|counterbore|countersink), slot(obround|rectangular), pocket(polygonal|profile), step(linear|shoulder), pattern(linear|rectangular|circular); or type=plane|cylinder|boss. Counts cover the solid. One compound hole: diameter=small, depth=total, recess_diameter/depth, angle_deg=included, termination=through|blind. Axis from start to end in mm. Pattern members match hole IDs. Slot length includes caps. Closed cuts: detail=true gives evidence.contour in world coordinates. Linear step height is shorter leg; shoulder height is radial. Plane datum=(origin,u,v); centroid need not lie inside. For uncertain cylinders use detail=true for evidence. {kind:adjacency,face?,offset?,limit?} returns face rows, direct neighbors and shared edges. Negative loop edge IDs mean reversed. Pages start at offset 0; limit 1..128 (default 32); follow next_offset until null. IDs only within this part/revision or file digest/member. Other queries: {kind:assembly} (active instances; topic=assembly), {kind:faces,type?,normal?|axis?,radius?,x?,y?,z?,area?,wires?,unique?}, {kind:edges}, {kind:section,axis?,offset?}, {kind:distance|interference,a,b} (active parts only), {kind:sketch,name,code?|file?}. Omit unused fields, not null."
         }
         "sketches" => {
-            "Local XY. let s=sketch([pt(o,0,0)],[scircle(c,o,4)],[fix(o,0,0),radius(c,5)]); part p=extrude(s,10). IDs are local. Initial values are seeds except rigid([a,b,curve]) preserves the initial shape, including listed circle radii. Needs two distinct positions; fix one point and drive direction to place. arc_length(id,value) drives positive mm along sarc a to b (CCW unless clockwise=true), including major arcs. Closed loops only, no auto-close. Even nesting depths are material. Use region(s,outerCurveId) for multiple regions. dx/dy are signed b-a. direction is degrees. tangent side=left|right for directed line, internal=true for circles. Flags true/false. parallel/perpendicular/collinear/equal_length take segments; angle is directed from a to b. concentric/equal_radius take circles or arcs. on_curve and midpoint take point,curve. symmetric uses a segment axis. Optional origin,u,v or frame=datum(...) defines placement. Inspect query {kind:sketch,name:s} for diagnostics."
+            "Local XY. let s=sketch([pt(o,0,0)],[scircle(c,o,4)],[fix(o,0,0),radius(c,5)]); part p=extrude(s,10). IDs are local. references=[project(id,sourceSketch,pointOrCurve),project_boundary(prefix,sourceSketch,loopCurve),project_edge(id,solid,edges(...))] creates read-only construction references; boundary names prefix_sourceID. Lines expose id_a/id_b; circles expose id_center. One exact edge only; no oblique circles. Initial values are seeds except rigid([a,b,curve]) preserves the initial shape, including listed circle radii. Needs two distinct positions; fix one point and drive direction to place. arc_length(id,value) drives positive mm along sarc a to b (CCW unless clockwise=true), including major arcs. Closed loops only, no auto-close. Even nesting depths are material. Use region(s,outerCurveId) for multiple regions. dx/dy are signed b-a. direction is degrees. tangent side=left|right for directed line, internal=true for circles. Flags true/false. parallel/perpendicular/collinear/equal_length take segments; angle is directed from a to b. concentric/equal_radius take circles or arcs. on_curve and midpoint take point,curve. symmetric uses a segment axis. Optional origin,u,v or frame=datum(...) defines placement. Inspect query {kind:sketch,name:s} for diagnostics."
         }
         "profiles" => {
             "XY closed loops. circle requires r or d. profile([(0,0),line((5,0)),arc((6,2),(5,4)),(0,4)]). extrude(profile,h,axis=z) from 0. pocket and revolve require local z=0. revolve uses (radius,height), angle=360, axis=z. sweep(profile,path([start,line(end),arc(mid,end)])) uses an open tangent path. loft([section(circle(4)),section(circle(2),datum((0,0,8)))],ruled=true) uses 2..32 sections. Same hole count required. One hole is implicit; multiple holes match identical local curve ID sets or give section(s,holes=[a,b]) on every section, one curve per hole in matching order."
@@ -315,7 +320,7 @@ pub fn spec(topic: &str) -> Option<String> {
             "One closed, finite, positive-volume solid per part. Commit checks topology, self-intersection, measurements and feature constraints. Inspect validation for numerical estimates and warnings. Query {kind:interference,a,b} for fixed-pose distance and common volume. lint repeats checks. Failed edits do not commit."
         }
         "export" => {
-            ".iforge full source, .step/.stp and .brep exact, .stl mesh, .png quad/front/back/left/right/top/iso. Select part or all. Re-export stale outputs after edits."
+            ".iforge full source, .step/.stp and .brep exact, .stl mesh, .png quad/front/back/left/right/top/iso. Select part or all. PNG and STEP color each visible part or instance by sorted name before filtering. Re-export stale outputs after edits."
         }
         _ => return None,
     };

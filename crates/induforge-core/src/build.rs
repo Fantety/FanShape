@@ -1,5 +1,6 @@
 mod boolean;
 pub(crate) mod cache;
+pub(crate) mod dependencies;
 mod loft;
 mod machining;
 mod pattern;
@@ -38,12 +39,15 @@ fn radius(c: &Call) -> Result<f64> {
 }
 pub struct Builder<'a, K: Kernel> {
     pub kernel: &'a K,
+    pub sketches: &'a crate::sketch::Cache,
     pub tags: BTreeMap<String, u32>,
     pub cache: cache::FeatureCache<'a, K::Shape>,
     pub budget: std::cell::Cell<usize>,
+    pub projection_depth: usize,
+    pub links: Option<&'a dependencies::Links<K::Shape>>,
 }
 impl<K: Kernel> Builder<'_, K> {
-    fn charge(&self, amount: usize) -> Result<()> {
+    pub(crate) fn charge(&self, amount: usize) -> Result<()> {
         let left = self
             .budget
             .get()
@@ -135,5 +139,71 @@ impl<K: Kernel> Builder<'_, K> {
             };
         }
         self.primitive(c)
+    }
+}
+
+/// A projection evaluates a source in its own tag namespace. No source shape or
+/// topology index is embedded in the destination's feature history.
+pub(crate) struct ProjectionSource {
+    tags: BTreeMap<String, u32>,
+    edges: Vec<Edge>,
+    topology: k::Topology,
+}
+impl ProjectionSource {
+    pub fn edge(&self, reference: &str, selector: &Value) -> Result<&k::TopologyEdge> {
+        let ids = selection::matching(&self.edges, selector, &self.tags, Some(reference))?;
+        let id = &ids[0];
+        self.topology
+            .edges
+            .iter()
+            .find(|e| e.id == *id)
+            .ok_or_else(|| sel("missing edge in source topology"))
+    }
+}
+impl<'a, K: Kernel> Builder<'a, K> {
+    pub(crate) fn isolated(
+        kernel: &'a K,
+        sketches: &'a crate::sketch::Cache,
+        budget: usize,
+        projection_depth: usize,
+    ) -> Self {
+        Self {
+            kernel,
+            sketches,
+            tags: BTreeMap::new(),
+            cache: cache::FeatureCache::new(&[]),
+            budget: std::cell::Cell::new(budget),
+            projection_depth,
+            links: None,
+        }
+    }
+    pub(crate) fn projection_source(
+        &self,
+        source: &Value,
+        depth: usize,
+    ) -> Result<ProjectionSource> {
+        let key = std::ptr::from_ref(source.call()?);
+        let (solid, tags) = if let Some(def) = self.links.and_then(|table| table.get(&key)) {
+            // A declared part has already passed validation in this candidate.
+            // Use definition coordinates, not any instance's placement.
+            self.charge(def.cost)?;
+            (def.local.solid.clone(), def.local.tags.clone())
+        } else {
+            let mut child = Self::isolated(self.kernel, self.sketches, self.budget.get(), depth);
+            child.links = self.links;
+            let shape = child.solid(source)?;
+            let solid = crate::ValidatedSolid::check(self.kernel, shape, child.cache.count)?;
+            self.budget.set(child.budget.get());
+            (solid, child.tags)
+        };
+        self.charge(8 + solid.summary().edges as usize)?;
+        let fail = |e| classified("E_SELECTION", e);
+        let edges = self.kernel.edges(solid.shape()).map_err(fail)?;
+        let topology = self.kernel.topology(solid.shape()).map_err(fail)?;
+        Ok(ProjectionSource {
+            tags,
+            edges,
+            topology,
+        })
     }
 }

@@ -44,6 +44,7 @@ impl Model {
         let mut members = Vec::new();
         for member in c.arg("members")?.list()? {
             let id = member.symbol()?;
+            self.require_writable(id)?;
             if !names.insert(id) {
                 return Err(error(format!("duplicate rigid member {id}")));
             }
@@ -60,6 +61,9 @@ impl Model {
                     radii.insert(r);
                 }
             }
+        }
+        if points.iter().any(|p| self.locked.contains(p)) {
+            return Err(error("rigid cannot include read-only projected points"));
         }
         // Pick the widest baseline, independently of member ordering. It sets
         // scale but not the position or absolute direction of the group.

@@ -37,6 +37,9 @@ impl BuildReport {
             }
         }
         let mut reply = json!({"valid":self.valid,"changed":params,"parts":parts,"reused_features":self.reused_features});
+        if !self.sketch_solve.is_empty() {
+            reply["sketch_solve"] = json!(self.sketch_solve);
+        }
         if let Some(scene) = &self.assembly {
             reply["assembly"] = json!(scene);
             reply["rebuilt"] = json!(self.rebuilt);

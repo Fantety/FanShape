@@ -56,6 +56,14 @@ fn predicate(e: &Edge, c: &Call, tags: &BTreeMap<String, u32>) -> Result<bool> {
     Ok(true)
 }
 pub(super) fn select(edges: &[Edge], v: &Value, tags: &BTreeMap<String, u32>) -> Result<Vec<u32>> {
+    matching(edges, v, tags, None)
+}
+pub(super) fn matching(
+    edges: &[Edge],
+    v: &Value,
+    tags: &BTreeMap<String, u32>,
+    projection: Option<&str>,
+) -> Result<Vec<u32>> {
     let mut ids = vec![];
     let mut unique = false;
     for e in edges {
@@ -74,6 +82,19 @@ pub(super) fn select(edges: &[Edge], v: &Value, tags: &BTreeMap<String, u32>) ->
         if yes {
             ids.push(e.id)
         }
+    }
+    if let Some(id) = projection
+        && ids.len() != 1
+    {
+        return Err(Error::selection(
+            &format!("sketch/references/{id}"),
+            ids.len(),
+            edges
+                .iter()
+                .filter(|e| ids.is_empty() || ids.contains(&e.id))
+                .map(|e| format!("{} {:?} center={:?}", e.id, e.kind, e.center)),
+            "inspect source edges; refine project_edge with type, axis, x/y/z or from",
+        ));
     }
     if ids.is_empty() || unique && ids.len() != 1 {
         return Err(sel(format!(

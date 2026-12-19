@@ -392,6 +392,8 @@ pub(super) fn solve(
     mut x: Vec<f64>,
     eqs: &[Equation],
     rigid: &[super::rigid::Group],
+    locked: &BTreeSet<usize>,
+    cache: &super::Cache,
 ) -> Result<Solution> {
     if x.len() > 128 || eqs.len() > MAX_EQUATIONS {
         return Err(Error::new(
@@ -437,8 +439,22 @@ pub(super) fn solve(
     }
     let groups = blocks(x.len(), eqs);
     let mut iterations = 0;
+    let mut fresh = Vec::new();
     for (cols, rows) in &groups {
-        iterations += iterate(eqs, &mut x, cols, rows)?;
+        let key = super::cache::Key::new(&x, eqs, locked, cols, rows);
+        if !cache.restore(&key, &mut x) {
+            // Read-only columns stay exact, including in a conflicting draft.
+            // Keep their identity equations in the full rank and residual tests.
+            let active: Vec<_> = cols
+                .iter()
+                .copied()
+                .filter(|i| !locked.contains(i))
+                .collect();
+            if !active.is_empty() {
+                iterations += iterate(eqs, &mut x, &active, rows)?;
+            }
+            fresh.push(key);
+        }
     }
     let mut basis = Basis::default();
     let mut residuals = vec![];
@@ -463,6 +479,9 @@ pub(super) fn solve(
     } else {
         SolveStatus::FullyConstrained
     };
+    if matches!(status, SolveStatus::FullyConstrained) {
+        cache.record(&x, fresh, groups.len(), iterations);
+    }
     Ok(Solution {
         x,
         dof,

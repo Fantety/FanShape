@@ -103,9 +103,7 @@ impl<K: Kernel> Builder<'_, K> {
         if matches!(c.name.as_str(), "sketch" | "region") {
             let (c, id) = crate::sketch::profile_args(c)?;
             let build = || -> Result<_> {
-                let points = c.arg("points")?.list()?.len();
-                self.charge(8 + points * points + c.arg("geometry")?.list()?.len())?;
-                let sketch = crate::sketch::Sketch::new(c)?;
+                let sketch = crate::sketch::Sketch::new(c, self)?;
                 sketch.require_solution()?;
                 let shape = sketch
                     .contours(

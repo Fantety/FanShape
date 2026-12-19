@@ -43,7 +43,8 @@
 
 - 有实例时，`part` 过滤器和距离/干涉的 `a,b` 均使用实例名。摘要、几何事实、边标签、截面和导出均对应世界坐标。未指定 `part` 时导出所有实例，每个一次，定义不重复导出。只读外部文件不提供 `assembly` 配合查询。
 - `eval` 的 `rebuilt` 和 `reused_features` 按**定义**计，`parts` 和 `validation` 按**实例**计。`assembly` 列出 `definitions`、实例数 `instances`、几何或位姿变化的 `changed_instances` 和自由度摘要。仅 `set` 的差量响应只列出变化实例的尺寸、体积、质心及校验。这里 `rebuilt=[]`，`changed_instances=["pin_b"]`。销肩抬高 3 mm 后，销杆仍在孔内，最小间隙为 0.2 mm。
-- `query={"kind":"assembly"}` 返回 `instances`（定义名、显式固定标志 `grounded`、世界位姿 `pose`）、`components`、`mates`。局部点 `(x,y,z)` 在世界坐标为 `origin + x*u + y*v + z*normal`；变换方向时不加 `origin`。指定 `part` 时只列该实例及直接相关配合，自由度按其**整个连通分量**计。文本最多预览 8 个实例，计算用 `structuredContent`。
+- `query={"kind":"assembly"}` 返回 `instances`（定义名、显式固定标志 `grounded`、世界位姿 `pose`、8 位 sRGB 三元组 `color_rgb`）、`components`、`mates`。局部点 `(x,y,z)` 在世界坐标为 `origin + x*u + y*v + z*normal`；变换方向时不加 `origin`。指定 `part` 时只列该实例及直接相关配合，自由度按其**整个连通分量**计。文本最多预览 8 个实例，计算用 `structuredContent`。
+- PNG 和 STEP 对可见实例自动分色。MCP 的实例行附 `#RRGGBB`，与 `color_rgb` 对应；PNG 表面另有明暗着色。单独导出同名实例沿用全景颜色。不要用颜色代替名称或推断零件定义。
 - `dof` 是当前线性化的剩余自由度，包含 `drift_dof`（每个无固定件的分量 6）。两销各留一个轴向自转，夹具 `dof=2,drift_dof=0`。先消除不需要的整体漂移，再检查相对运动。`mates` 提供源行、方程数、独立秩增量 `rank_gain` 和最大绝对残差 `residual_mm`、`residual_rad`。先计入固定件，再按声明顺序计算。`redundant` 表示局部秩增量为零；部分重合时增量小于方程数但非零。奇异位姿下的秩不证明全局冗余或唯一性。
 - `E_ASSEMBLY_CONFLICT` 表示检测到刚体不变量矛盾或固定件之间的冲突。`E_ASSEMBLY_CONVERGENCE` 仅表示未在迭代预算内满足残差；调整初值、方向、`flip` 或分步加约束。两者均不提交，检查 `error.assembly.object_path`、`error.assembly.mates`（至多 8 条相关配合，非最小冲突集）和行号。上次有效设计可直接继续改参。
 
@@ -123,6 +124,20 @@ induforge inspect supplier.step --member 1 --sha256 $digest --query '{"kind":"fa
 ```
 
 此例应有两个端面，各含一个外环和两个孔环。端面环数不能单独证明孔道对应；建模时还检查孔道之间及与外侧壁的间隙。变径孔不属于 `features` 的标准直孔，不要以直孔数量代替开口检查。见 `topic=profiles`。
+
+## 关联改参与增量求解
+
+在同一个 MCP 会话中运行[盖板示例](../examples/projected-cover.iforge)。第一步同时建模和预览，第二步改变上游孔距与中心孔直径，最后检查下游草图：
+
+```json
+{"file":"examples/projected-cover.iforge","out":["cover.png","cover.step"],"view":"iso"}
+{"set":{"pitch":48,"outlet":14}}
+{"query":{"kind":"sketch","name":"profile"}}
+```
+
+前两条发给 `eval`，第三条发给 `inspect`。检查 `points.b.xy` 为 `[24,0]`、`curves.flow.radius` 为 7 mm。`projected=true` 标记只读点和构造曲线，与只读距离字段 `references` 不同。`E_SELECTION` 先查 `error.selection` 和源零件的边，再按标签、类型或位置细化选择。见[投影语法](ForgeScript.md#只读投影与增量求解)。
+
+`eval` 的 `sketch_solve.<定义名>` 汇总这次构建中实际访问的草图及其上游：`solved_components`、`reused_components` 和 `iterations`。若复用了整个定义或特征，没有访问草图，则不列该条。只改 `gap` 时局部坐标不变，可以复用所有分量，但盖板仍需重新放置并验证。草稿查询使用独立临时求解，不更新已提交缓存；新进程或重放不保证命中次数相同。修改后需要重新导出文件。
 
 ## 只读草图查询
 

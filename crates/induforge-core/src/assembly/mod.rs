@@ -28,6 +28,7 @@ pub(super) struct Instance {
     pub definition: String,
     pub pose: Frame,
     pub grounded: bool,
+    pub color_rgb: [u8; 3],
 }
 #[derive(Serialize)]
 struct Component {
@@ -258,6 +259,7 @@ impl Assembly {
                     definition,
                     pose: poses[i],
                     grounded: grounded[i],
+                    color_rgb: induforge_render::color(i),
                 },
             );
         }

@@ -38,6 +38,7 @@ fn receipt(t: f64) -> BuildReport {
         rebuilt: vec!["p".into()],
         validation: BTreeMap::from([("p".into(), validation)]),
         reused_features: BTreeMap::from([("p".into(), 0)]),
+        sketch_solve: BTreeMap::new(),
     }
 }
 #[test]

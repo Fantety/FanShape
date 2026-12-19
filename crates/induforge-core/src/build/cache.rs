@@ -39,7 +39,7 @@ impl<K: Kernel> Builder<'_, K> {
             .iter()
             .enumerate()
             .rev()
-            .find(|(_, n)| n.before == self.tags && n.expr == *v)
+            .find(|(_, n)| n.before == self.tags && dependencies::same(&n.expr, v))
         {
             // Charge the same logical cost so a committed model can always be
             // replayed by a fresh worker under the same budget.

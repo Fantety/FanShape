@@ -93,7 +93,7 @@ part boss = extrude(disk,10)
 
 ### 图元和尺寸
 
-`sketch(points,geometry,constraints=[],origin=...,u=...,v=...,frame=...)` 的前三项是列表。点名和曲线名在本草图中共用一个独立命名空间，按字面标识符引用。初值、尺寸和坐标可使用参数表达式。方向采用度。
+`sketch(points,geometry,constraints=[],origin=...,u=...,v=...,frame=...,references=[])` 的前三项是列表。点名和曲线名在本草图中共用一个独立命名空间，按字面标识符引用。初值、尺寸和坐标可使用参数表达式。方向采用度。
 
 | 写法 | 语义 |
 | --- | --- |
@@ -140,6 +140,30 @@ part sector = extrude(outline,5)
 - `rigid(members=[...])` 接受非空的局部标识符列表，可混用点、线段、圆弧、整圆和构造几何。线段带入两端点，圆弧带入两端点与圆心，整圆带入圆心和初始半径。只列圆心不会锁住圆半径。显式成员不能重名，共用的点只计算一次。展开后至少需要两个位置不同的点；仅有一个整圆时请直接用 `radius`。
 - 每次构建都从本次参数求值后的初始形状确定组内尺寸，不沿用上一次解。若把圆弧整体编入组，其初始两端必须等半径，不能再用不同的弧长改变形状。示例只把 `arm` 和 `bore` 编入组，所以 `travel` 仍可调。各组共享一个点时，仍可绕该点相对旋转。
 - 独立自由组有 3 个自由度。`fix` 一个成员点后剩 1 个，再用两点 `direction` 定向。含 N 个不同点 ID 和 M 个整圆的组生成 `2*N-3+M` 个标量方程，计入草图预算。组外的辅助点和构造几何仍需约束。
+
+### 只读投影与增量求解
+
+把参考放在 `references` 列表里，在本地几何和约束中直接使用生成的名字。下面的轴套跟随轴的实际顶圆，`r` 改变时内孔一起变化；`shaft` 是设计内的实体，不是外部文件路径。
+
+```text
+param r = 6
+part shaft = cyl(r,20,z0=0)
+let s = sketch([pt(o,0,0)], [scircle(outer,o,10),scircle(inner,o,5)],
+  [concentric(inner,rim),equal_radius(inner,rim),radius(outer,10)],
+  origin=(0,0,22), references=[project_edge(rim,shaft,edges(type=circle,z=20))])
+part collar = extrude(s,5)
+```
+
+| 操作 | 生成的只读几何 |
+|---|---|
+| `project(id,source,member)` | 上游草图中的一个点、线段、整圆或圆弧（包括构造几何）。点直接命名为 `id`；曲线名为 `id`，端点名为 `id_a`、`id_b`，圆心名为 `id_center`（按类型提供）。 |
+| `project_boundary(id,source,member)` | `member` 所在的一条闭环，不包含其他环。保留共享点，全部点名和曲线名变为 `id_原名`，如 `project_boundary(ref,s,rim)` 产生 `ref_rim`。 |
+| `project_edge(id,source,selector)` | 上游实体定义或表达式中唯一匹配的直线边或完整圆边。端点和圆心按 `project` 规则命名；直线端点按投影后的 X、再按 Y 排序。支持 `edges(...,from=标签)`，始终要求唯一，拒绝接缝、退化边和裁剪圆弧。 |
+
+- 从源坐标系到世界，再正交投影到目标草图的局部 XY。省略坐标系按世界 XY 解释。装配中使用**定义**的坐标，不跟随某个实例位姿。圆与圆弧要求平行平面；法向反向时翻转圆弧方向。斜投影不近似成圆，投影成点的线段和侧向压扁的闭环也会被拒绝。
+- 源草图必须完全约束。单个投影不要求源构成实体；整环投影要求闭合。源依赖允许前向引用，循环报 `E_DEPENDENCY`。源 ID 按源草图局部名称绑定，选择器每次按新几何复核，不保存边号。生成名冲突报错。
+- 参考曲线只用于构造，不参与材料、孔或选区。用 `coincident`、`midpoint`、`concentric`、`equal_radius` 等约束本地几何；不要对只读参考直接使用 `fix`、`rigid`、`radius`、`diameter` 或 `arc_length`。即使约束冲突，投影坐标也不会被迭代移动。每张草图最多 128 项投影，展开后的点、曲线、坐标、半径和固定方程均计入草图预算。
+- 同一会话的重建先尝试复用完整零件和特征，再按方程连通分量比较种子、投影锁定状态、项、权重和目标。完全匹配才复用数值解；变化分量从源码初值求解。仍检查自由度、秩、冲突、残差与轮廓。失败的候选不会替换成功修订的缓存。见[法兰与盖板](../examples/projected-cover.iforge)。
 
 ### 轮廓和坐标系
 
@@ -268,7 +292,7 @@ MCP：
 
 ## 导出和限制
 
-支持 `.iforge`、`.step`/`.stp`、`.brep`、`.stl` 和 `.png`。STEP/BREP 直接来自 B-Rep；STL/PNG 由独立三角化生成。v0.1 不生成 FCStd，不提供任意 Python，也不支持运动仿真、交互式草图编辑器或完整曲面工作台。
+支持 `.iforge`、`.step`/`.stp`、`.brep`、`.stl` 和 `.png`。STEP/BREP 直接来自 B-Rep；STL/PNG 由独立三角化生成。多零件和显式装配在 PNG 中自动分色，STEP/STP 同时写入名称和表面颜色；BREP/STL 不携带这些样式。按全场景可见名排序后分色，再应用 `part` 过滤。相同定义的不同实例也可区分；改尺寸、位姿或视角不换色，增删、改名可能重排。颜色不参与几何计算，也不作为选择器。v0.1 不生成 FCStd，不提供任意 Python，也不支持运动仿真、交互式草图编辑器或完整曲面工作台。
 
 ## 坐标细节
 

@@ -18,7 +18,9 @@ use std::{collections::BTreeMap, path::Path, rc::Rc};
 
 struct Definition<S> {
     expr: Value,
+    cost: usize,
     features: Vec<build::cache::Node<S>>,
+    sketches: sketch::Entries,
     local: Part<S>,
 }
 #[derive(Clone)]
@@ -88,21 +90,34 @@ impl<K: Kernel> Engine<K> {
         let mut next = BTreeMap::new();
         let mut rebuilt = vec![];
         let mut reused = BTreeMap::new();
-        for (name, expr) in d.parts {
-            let part = if let Some(p) = self.definitions.get(&name).filter(|p| p.expr == expr) {
+        let mut sketch_solve = BTreeMap::new();
+        let mut links = build::dependencies::Links::new();
+        for name in build::dependencies::order(&d.parts)? {
+            let expr = &d.parts[name];
+            let key = std::ptr::from_ref(expr.call()?);
+            let part = if let Some(p) = self
+                .definitions
+                .get(name)
+                .filter(|p| build::dependencies::same(&p.expr, expr))
+            {
                 p.clone()
             } else {
+                let sketches =
+                    sketch::Cache::from_previous(self.definitions.get(name).map(|d| &d.sketches));
                 let mut b = build::Builder {
+                    sketches: &sketches,
+                    projection_depth: 0,
+                    links: Some(&links),
                     kernel: &self.kernel,
                     tags: BTreeMap::new(),
                     cache: build::cache::FeatureCache::new(
                         self.definitions
-                            .get(&name)
+                            .get(name)
                             .map_or(&[], |p| p.features.as_slice()),
                     ),
                     budget: std::cell::Cell::new(32768),
                 };
-                let shape = b.solid(&expr).map_err(|mut e| {
+                let shape = b.solid(expr).map_err(|mut e| {
                     if let Some(line) = d.source.lines().nth(e.line.saturating_sub(1)) {
                         e.feature = line.trim().chars().take(180).collect();
                     }
@@ -110,21 +125,31 @@ impl<K: Kernel> Engine<K> {
                 })?;
                 let line = expr.call()?.line;
                 let solid = ValidatedSolid::check(&self.kernel, shape, b.cache.count)
-                    .map_err(|e| e.at(line, &name))?;
+                    .map_err(|e| e.at(line, name))?;
                 rebuilt.push(name.clone());
                 reused.insert(name.clone(), b.cache.reused);
+                let cost = 32768 - b.budget.get();
+                let (features, tags) = (b.cache.nodes, b.tags);
+                let (sketches, stats) = sketches.finish();
+                if stats.solved_components + stats.reused_components > 0 {
+                    sketch_solve.insert(name.clone(), stats);
+                }
                 Rc::new(Definition {
-                    expr,
-                    features: b.cache.nodes,
+                    sketches,
+                    cost,
+                    expr: expr.clone(),
+                    features,
                     local: Part {
                         solid,
-                        tags: b.tags,
+                        tags,
                         analysis: Default::default(),
                     },
                 })
             };
-            next.insert(name, part);
+            links.insert(key, part.clone());
+            next.insert(name.clone(), part);
         }
+        rebuilt.sort();
         let mut visible = BTreeMap::new();
         let summary = if let Some(scene) = &assembly {
             let mut changed = vec![];
@@ -188,6 +213,7 @@ impl<K: Kernel> Engine<K> {
             params: d.params,
             rebuilt,
             reused_features: reused,
+            sketch_solve,
             parts: self
                 .parts
                 .iter()
@@ -344,6 +370,47 @@ impl<K: Kernel> Engine<K> {
             .and_then(|x| x.to_str())
             .unwrap_or("")
             .to_ascii_lowercase();
+        if ext == "png"
+            || (matches!(ext.as_str(), "step" | "stp")
+                && (self.parts.len() > 1 || self.assembly.is_some()))
+        {
+            if let Some(name) = part {
+                self.part(name)?;
+            }
+            let items = self
+                .parts
+                .iter()
+                .enumerate()
+                .filter(|(_, (name, _))| part.is_none_or(|p| p == name.as_str()))
+                .map(|(i, (name, p))| induforge_kernel::StyledShape {
+                    name,
+                    shape: p.solid.shape(),
+                    rgb: induforge_render::color(i),
+                })
+                .collect::<Vec<_>>();
+            if items.is_empty() {
+                return Err(invalid("no active parts"));
+            }
+            if ext == "png" {
+                let meshes = items
+                    .iter()
+                    .map(|p| self.kernel.mesh(p.shape, MESH_TOL))
+                    .collect::<induforge_kernel::Result<Vec<_>>>()
+                    .map_err(|e| Error::new("E_EXPORT", e.message))?;
+                let layers = meshes
+                    .iter()
+                    .zip(&items)
+                    .map(|(mesh, p)| (mesh.as_slice(), p.rgb))
+                    .collect::<Vec<_>>();
+                induforge_render::png_scene(path, &layers, view, size)
+                    .map_err(|e| Error::new("E_EXPORT", e.to_string()))?;
+            } else {
+                self.kernel
+                    .write_step_scene(&items, path)
+                    .map_err(|e| Error::new("E_EXPORT", e.message))?;
+            }
+            return Ok(json!({"path":path,"format":ext}));
+        }
         let shape = self.selected(part)?;
         match ext.as_str() {
             "step" | "stp" => self
@@ -360,14 +427,6 @@ impl<K: Kernel> Engine<K> {
                     .mesh(&shape, MESH_TOL)
                     .map_err(|e| Error::new("E_EXPORT", e.message))?;
                 induforge_render::stl(path, &mesh)
-                    .map_err(|e| Error::new("E_EXPORT", e.to_string()))?;
-            }
-            "png" => {
-                let mesh = self
-                    .kernel
-                    .mesh(&shape, MESH_TOL)
-                    .map_err(|e| Error::new("E_EXPORT", e.message))?;
-                induforge_render::png(path, &mesh, view, size)
                     .map_err(|e| Error::new("E_EXPORT", e.to_string()))?;
             }
             _ => {

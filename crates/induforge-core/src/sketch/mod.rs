@@ -1,5 +1,8 @@
 //! Constraint-driven planar geometry. All names are local to a single sketch.
+mod cache;
+pub(crate) use cache::{Cache, Entries, Stats};
 mod constraints;
+mod projection;
 mod report;
 pub(crate) use report::inspect;
 mod region;
@@ -64,6 +67,8 @@ struct Model {
     points: BTreeMap<String, (usize, usize)>,
     entities: Vec<Entity>,
     seed: Vec<f64>,
+    locked: std::collections::BTreeSet<usize>,
+    projected: std::collections::BTreeSet<String>,
     eqs: Vec<Equation>,
     incidences: Vec<(usize, usize, Curve)>,
     tangencies: Vec<(usize, Curve, Curve)>,
@@ -139,7 +144,12 @@ impl Model {
         });
         Ok(())
     }
-    fn read(c: &Call) -> Result<Self> {
+    fn read<K: Kernel>(
+        c: &Call,
+        frame: Option<Frame>,
+        sources: &mut projection::Sources<K>,
+        depth: usize,
+    ) -> Result<Self> {
         let mut model = Self::default();
         let points = c.arg("points")?.list()?;
         let geometry = c.arg("geometry")?.list()?;
@@ -155,9 +165,6 @@ impl Model {
                 "sketch exceeds 64 points, 128 curves or 256 constraints",
             ));
         }
-        if points.is_empty() {
-            return Err(error("expected at least one sketch point"));
-        }
         for p in points {
             let p = p.call()?;
             if p.name != "pt" {
@@ -172,6 +179,27 @@ impl Model {
                 return Err(error(format!("duplicate point {id}")).at(p.line, id));
             }
             model.seed.extend([p.num("x")?, p.num("y")?]);
+        }
+        if let Some(refs) = c.args.get("references") {
+            let refs = refs.list()?;
+            if refs.len() > 128 {
+                return Err(Error::new("E_BUDGET", "at most 128 projections"));
+            }
+            for item in refs {
+                let r = item.call()?;
+                sources
+                    .project(&mut model, frame, r, depth)
+                    .map_err(|e| e.at(r.line, &r.name))?;
+            }
+        }
+        if model.points.is_empty() {
+            return Err(error("expected at least one sketch point"));
+        }
+        if model.entities.len() + geometry.len() > 128 {
+            return Err(Error::new(
+                "E_BUDGET",
+                "sketch exceeds 128 curves including projections",
+            ));
         }
         for curve in geometry {
             let t = curve.call()?;
@@ -198,13 +226,32 @@ pub(crate) struct Sketch {
     line: usize,
 }
 impl Sketch {
-    pub fn new(c: &Call) -> Result<Self> {
+    pub fn new<K: Kernel>(c: &Call, builder: &crate::build::Builder<K>) -> Result<Self> {
+        Self::resolve(
+            c,
+            &mut projection::Sources::new(builder),
+            builder.projection_depth,
+        )
+    }
+    fn resolve<K: Kernel>(
+        c: &Call,
+        sources: &mut projection::Sources<K>,
+        depth: usize,
+    ) -> Result<Self> {
+        if depth > 16 {
+            return Err(Error::new("E_BUDGET", "projection depth exceeds 16"));
+        }
         let frame = read_frame(c)?;
-        let mut model = Model::read(c)?;
+        let mut model = Model::read(c, frame, sources, depth)?;
+        sources
+            .builder
+            .charge(8 + model.points.len().pow(2) + model.entities.len())?;
         let solution = solver::solve(
             std::mem::take(&mut model.seed),
             &model.eqs,
             &model.rigid_groups,
+            &model.locked,
+            sources.builder.sketches,
         )?;
         Ok(Self {
             model,

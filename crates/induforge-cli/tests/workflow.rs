@@ -925,12 +925,19 @@ fn assembly_edits_export_and_replay_preserve_only_committed_occurrences() {
     let summary = info["content"][0]["text"].as_str().unwrap();
     assert!(
         summary.contains("DOF=2 drift=0")
-            && summary.contains("pin_b: dowel")
+            && summary.contains("pin_b: dowel #47BEA5")
             && !summary.contains("rank_gain"),
         "{summary}"
     );
     let valid = &info["structuredContent"];
     assert_eq!(valid["mates"]["bore_b"]["rank_gain"], 4);
+    assert_eq!(
+        valid["instances"]["pin_b"]["color_rgb"],
+        json!([71, 190, 165])
+    );
+    let step = fs::read_to_string(dir.path().join("fixture.step")).unwrap();
+    assert_eq!(step.matches("COLOUR_RGB(").count(), 3);
+    assert_eq!(step.matches("STYLED_ITEM(").count(), 3);
     assert!(
         (valid["instances"]["pin_b"]["pose"]["origin"][2]
             .as_f64()
@@ -1080,4 +1087,56 @@ fn read_machined_insert_and_size_an_independent_guide() {
         assert_eq!(r["state"], "separated", "{r}");
         assert!((r["distance"].as_f64().unwrap() - 0.2).abs() < 0.001);
     }
+}
+
+#[test]
+fn projected_components_follow_edits_and_recover_in_real_worker() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut m = Mcp::new(dir.path());
+    let src = include_str!("../../../examples/projected-cover.iforge");
+    let q = json!({"query":{"kind":"sketch","name":"profile"}});
+    let first = m.call("eval", json!({"code":src}));
+    assert_eq!(
+        first["sketch_solve"]["cover"]["reused_components"], 0,
+        "{first}"
+    );
+    m.call("tx", json!({"action":"checkpoint","tag":"before"}));
+    let changed = m.call("eval", json!({"set":{"outlet":14,"pitch":48}}));
+    let stats = &changed["sketch_solve"]["cover"];
+    assert!(
+        stats["reused_components"].as_u64().unwrap() > 0
+            && stats["solved_components"].as_u64().unwrap() > 0,
+        "{changed}"
+    );
+    let after = m.call("inspect", q.clone());
+    assert_eq!(after["ready"], true);
+    assert_eq!(after["curves"]["port"]["projected"], true);
+    assert!((after["points"]["b"]["xy"][0].as_f64().unwrap() - 24.).abs() < 1e-6);
+    assert!((after["curves"]["flow"]["radius"].as_f64().unwrap() - 7.).abs() < 1e-6);
+    let broken = m.call(
+        "eval",
+        json!({"code":src.replace("from=port,z=0","from=port")}),
+    );
+    assert_eq!(broken["error"]["code"], "E_SELECTION", "{broken}");
+    assert_eq!(broken["error"]["selection"]["candidate_count"], 2);
+    assert_eq!(broken["state_changed"], false);
+    stop_test_worker(&m);
+    assert_eq!(
+        m.call("eval", json!({"set":{"gap":22}}))["error"]["code"],
+        "E_KERNEL"
+    );
+    assert_eq!(m.call("inspect", q.clone()), after);
+    let moved = m.call("eval", json!({"set":{"gap":15}}));
+    assert_eq!(
+        moved["sketch_solve"]["cover"]["solved_components"], 0,
+        "{moved}"
+    );
+    assert_eq!(moved["parts"].as_object().unwrap().len(), 1);
+    assert_eq!(
+        m.call("tx", json!({"action":"rollback","tag":"before"}))["revision"],
+        4
+    );
+    let restored = m.call("inspect", q);
+    assert!((restored["points"]["b"]["xy"][0].as_f64().unwrap() - 22.).abs() < 1e-6);
+    assert!((restored["curves"]["flow"]["radius"].as_f64().unwrap() - 6.).abs() < 1e-6);
 }

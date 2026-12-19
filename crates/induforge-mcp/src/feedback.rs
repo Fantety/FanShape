@@ -224,8 +224,11 @@ pub(super) fn inspect(data: &Value) -> Option<String> {
         let mut text = assembly(data);
         for (name, i) in instances.iter().take(8) {
             let pose = &i["pose"];
+            let color = serde_json::from_value::<[u8; 3]>(i["color_rgb"].clone())
+                .map(|[r, g, b]| format!(" #{r:02X}{g:02X}{b:02X}"))
+                .unwrap_or_default();
             text.push_str(&format!(
-                "\n{name}: {}{} at={} mm X={} Z={}",
+                "\n{name}: {}{}{color} at={} mm X={} Z={}",
                 i["definition"].as_str()?,
                 if i["grounded"] == true { " fixed" } else { "" },
                 vector(&pose["origin"]),

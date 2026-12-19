@@ -16,6 +16,7 @@ $sector = Get-Content -Raw -Encoding UTF8 "$root/examples/sketch-sector.iforge"
 $tray = Get-Content -Raw -Encoding UTF8 "$root/examples/shell-tray.iforge"
 $adapter = Get-Content -Raw -Encoding UTF8 "$root/examples/twin-reducer.iforge"
 $insert = Get-Content -Raw -Encoding UTF8 "$root/examples/machined-insert.iforge"
+$cover = Get-Content -Raw -Encoding UTF8 "$root/examples/projected-cover.iforge"
 $fixture = Get-Content -Raw -Encoding UTF8 "$root/examples/fixture.iforge"
 $scene = $plate + "`n" + (Get-Content -Raw -Encoding UTF8 "$root/examples/enclosure.iforge")
 $timings = [ordered]@{}
@@ -40,7 +41,7 @@ function Invoke-Protocol([string]$Method, [hashtable]$Parameters, [string]$Label
         if (!$data.result.isError -or $data.result.structuredContent.state_changed) { throw 'invalid design committed' }
         $stats.expectedFailures++
     } elseif ($data.result.isError) { throw $data.result.content[0].text }
-    if ($Label -in 'firstEval','edit','invalid','featuresCold','featuresWarm','compoundSlot','adjacency','externalFeatures','sketchDraft','sectorEdit','shellModel','loftPassages','assemblyBuild','assemblyEdit','assemblyInspect' -and !$messages.Contains($Label)) {
+    if ($Label -in 'firstEval','edit','invalid','featuresCold','featuresWarm','compoundSlot','adjacency','externalFeatures','sketchDraft','sectorEdit','shellModel','loftPassages','assemblyBuild','assemblyEdit','assemblyInspect','coverBuild','coverEdit','coverMove' -and !$messages.Contains($Label)) {
         $messages[$Label] = $data.result.content[0].text
         $structured = ConvertTo-Json -InputObject $data.result.structuredContent -Depth 20 -Compress
         $structuredBytes[$Label] = [Text.Encoding]::UTF8.GetByteCount($structured)
@@ -99,6 +100,13 @@ try {
         $modified = Invoke-Tool eval @{set=@{bearing=-35;travel=104}} sectorEdit
         $volume = 5 * (24 * 104 / 2 - 4 * [math]::PI)
         if ([math]::Abs($modified.parts.sector.volume / $volume - 1) -gt 1e-6) { throw 'Sector edit volume mismatch' }
+        $built = Invoke-Tool eval @{code=$cover} coverBuild
+        $edited = Invoke-Tool eval @{set=@{outlet=14;pitch=48}} coverEdit
+        $moved = Invoke-Tool eval @{set=@{gap=12}} coverMove
+        if ($built.sketch_solve.cover.solved_components -lt 1 -or $edited.sketch_solve.cover.reused_components -lt 1 -or
+            $edited.sketch_solve.cover.solved_components -lt 1 -or $moved.sketch_solve.cover.reused_components -lt 1 -or
+            $moved.sketch_solve.cover.solved_components -ne 0 -or $moved.parts.Count -ne 1 -or
+            [math]::Abs($moved.parts.cover.volume/$edited.parts.cover.volume-1) -gt 1e-6) { throw 'Projected component reuse mismatch' }
         $housing = Invoke-Tool eval @{code=$tray} shellModel
         $cornerLoss = 4 - [math]::PI
         $net = (76*50 - $cornerLoss*49)*26 - (72*46 - $cornerLoss*25)*24
@@ -151,6 +159,7 @@ $report = [ordered]@{
     version=(& $exe --version); archive_sha256=(Get-FileHash -LiteralPath $archive.FullName).Hash.ToLowerInvariant()
     cpu=(Get-CimInstance Win32_Processor | Select-Object -First 1 -ExpandProperty Name); os=[Environment]::OSVersion.VersionString
     bytes=[ordered]@{sdk=$bytes; zip=$archive.Length;unpacked=$unpacked}; working_set_bytes=$memory
+    cover_components=[ordered]@{build=$built.sketch_solve.cover;edit=$edited.sketch_solve.cover;move=$moved.sketch_solve.cover}
     ms=$metrics; messages_utf8_bytes=$lengths; messages_o200k_base=$tokens; structured_utf8_bytes=$structuredBytes
     requests=$stats.id;expected_rejections=$stats.expectedFailures;unexpected_errors=0;recognition=$quality
 }

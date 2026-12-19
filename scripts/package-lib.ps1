@@ -2,7 +2,7 @@
 function Get-ReleaseAssets($Root) {
     Get-Item -LiteralPath "$Root/README.md", "$Root/mcp-config.example.json"
     Get-ChildItem -LiteralPath "$Root/examples" -File -Filter '*.iforge'
-    Get-ChildItem -LiteralPath "$Root/docs" -File -Filter '*.md'
+    Get-ChildItem -LiteralPath "$Root/docs" -Recurse -File | Where-Object Extension -In '.md', '.png'
     Get-ChildItem -LiteralPath "$Root/grammar" -File -Filter '*.ebnf'
     Get-ChildItem -LiteralPath "$Root/licenses" -File | Where-Object Name -Match '\.(md|txt|LGPLv2\.1)$'
 }

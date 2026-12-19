@@ -26,7 +26,8 @@ comment     = "#", { ? any UTF-8 character except LF ? } ;
    grammar above, including named arguments and let references. The
    following operations are identifiers, not reserved words. Signatures
    below apply after positional argument binding. *)
-sketch_op   = "sketch" | "pt" | "segment" | "sarc" | "scircle" | "region" ;
+sketch_op   = "sketch" | "pt" | "segment" | "sarc" | "scircle" | "region"
+              | "project" | "project_boundary" | "project_edge" ;
 section_op  = "datum" | "section" | "path" | "sweep" | "loft" ;
 shell_op    = "shell" | "faces" ;
 assembly_op = "place" | "ground" | "mate_point" | "mate_plane" | "mate_axis"
@@ -47,7 +48,13 @@ constraint_op = "fix" | "coincident" | "horizontal" | "vertical"
               | "equal_length" | "equal_radius" | "concentric" | "diameter"
               | "midpoint" | "on_curve" | "signed_distance" | "symmetric"
               | "tangent" | "reference" | "arc_length" | "rigid" ;
-(* sketch(points, geometry, [constraints], [origin], [u], [v], [frame])
+(* sketch(points, geometry, [constraints], [origin], [u], [v], [frame], [references])
+   references is a list of read-only projections. project(id,source,member)
+   maps a point or curve from another solved sketch. project_boundary(id,source,member)
+   maps the loop containing member with id_ prefixed to its local names.
+   project_edge(id,source,selector) maps one straight or fully circular edge
+   from a solid expression. source is a dependency, id and member are literal
+   local symbols. Round curves require parallel or antiparallel normals.
    pt(id,x,y), segment(id,a,b,[construction]), scircle(id,center,initial,[construction]),
    sarc(id,a,b,center,[clockwise],[construction]). Names id, a, b, center are
    sketch-local symbols. Boolean flags default to false. Orthogonal axes u,v

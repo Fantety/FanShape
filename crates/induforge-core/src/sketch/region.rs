@@ -30,6 +30,13 @@ fn arc_mid(p: Point3, q: Point3, o: Point3, cw: bool) -> Point3 {
     [o[0] + r * mid.cos(), o[1] + r * mid.sin(), 0.]
 }
 impl Sketch {
+    pub(super) fn boundary_ids(&self, member: &str) -> Result<Vec<&str>> {
+        self.loops()?
+            .into_iter()
+            .find(|(ids, _)| ids.contains(&member))
+            .map(|(ids, _)| ids)
+            .ok_or_else(|| error(format!("{member} is not on a closed sketch boundary")))
+    }
     fn loops(&self) -> Result<Vec<(Vec<&str>, Region)>> {
         let x = &self.solution.x;
         let point = |i: usize| [x[i], x[i + 1], 0.];
@@ -281,7 +288,7 @@ impl Curve {
 }
 impl Sketch {
     // The infinite supporting curves may be tangent beyond a trimmed end.
-    fn check_contacts(&self) -> Result<()> {
+    pub(super) fn check_contacts(&self) -> Result<()> {
         let x = &self.solution.x;
         for &(line, p, curve) in &self.model.incidences {
             if !curve.contains_contact(x, [x[p], x[p + 1]]) {

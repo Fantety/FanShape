@@ -197,6 +197,12 @@ pub enum Format {
 }
 mod error;
 pub use error::{KernelError, KernelErrorKind, Result};
+/// World-space occurrence and presentation-only sRGB color.
+pub struct StyledShape<'a, S> {
+    pub name: &'a str,
+    pub shape: &'a S,
+    pub rgb: [u8; 3],
+}
 /// Opaque shapes are immutable and owned by a single session. Angles in degrees.
 pub trait Kernel {
     type Shape: Clone;
@@ -225,5 +231,10 @@ pub trait Kernel {
     ) -> Result<(f64, f64)>;
     fn mesh(&self, s: &Self::Shape, deflection: f64) -> Result<TriangleMesh>;
     fn write(&self, s: &Self::Shape, path: &Path, format: Format) -> Result<()>;
+    fn write_step_scene(&self, parts: &[StyledShape<'_, Self::Shape>], path: &Path) -> Result<()> {
+        let shapes = parts.iter().map(|p| p.shape).collect::<Vec<_>>();
+        let compound = self.make(&Op::Compound, &shapes, 0)?;
+        self.write(&compound, path, Format::Step)
+    }
     fn read(&self, path: &Path, format: Format) -> Result<Self::Shape>;
 }

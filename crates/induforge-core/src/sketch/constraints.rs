@@ -126,6 +126,14 @@ impl Model {
         Ok(())
     }
     pub(super) fn constrain(&mut self, c: &Call) -> Result<()> {
+        let driven = match c.name.as_str() {
+            "fix" => Some(symbol(c, "a")?),
+            "radius" | "diameter" | "arc_length" => Some(symbol(c, "id")?),
+            _ => None,
+        };
+        if let Some(id) = driven {
+            self.require_writable(id)?;
+        }
         match c.name.as_str() {
             "tangent" => return self.tangent(c),
             "rigid" => return self.rigid(c),

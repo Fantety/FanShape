@@ -16,6 +16,8 @@ pub struct BuildReport {
     pub assembly: Option<Box<crate::assembly::Summary>>,
     pub validation: BTreeMap<String, ValidationReport>,
     pub reused_features: BTreeMap<String, usize>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub sketch_solve: BTreeMap<String, crate::sketch::Stats>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -33,6 +35,10 @@ impl BuildReport {
             || self.parts.is_empty()
             || !self.parts.keys().eq(self.validation.keys())
             || !self.rebuilt.iter().eq(self.reused_features.keys())
+            || !self
+                .sketch_solve
+                .keys()
+                .all(|name| self.reused_features.contains_key(name))
         {
             return false;
         }

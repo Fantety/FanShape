@@ -1,0 +1,78 @@
+//! Resolved `Value`s share their source nodes. Walk each node once even when
+//! several projections refer to a common layout, itself a projection of others.
+use super::*;
+use std::{collections::BTreeSet, sync::Arc};
+
+// These addresses identify live nodes only during this compilation. Keep the
+// resolved design alive until the last dependent definition has been built.
+pub(crate) type Links<S> = BTreeMap<*const Call, std::rc::Rc<crate::Definition<S>>>;
+
+pub(crate) fn order(parts: &BTreeMap<String, Value>) -> Result<Vec<&String>> {
+    let mut roots = BTreeMap::<_, Vec<_>>::new();
+    for (name, v) in parts {
+        roots
+            .entry(std::ptr::from_ref(v.call()?))
+            .or_default()
+            .push(name);
+    }
+    let mut ordered = Vec::new();
+    let mut calls = BTreeSet::new();
+    let mut lists = BTreeSet::new();
+    let mut pending: Vec<_> = parts.values().rev().map(|v| (v, false)).collect();
+    while let Some((v, done)) = pending.pop() {
+        match v {
+            Value::List(items) if lists.insert(Arc::as_ptr(items)) => {
+                pending.extend(items.iter().map(|v| (v, false)));
+            }
+            Value::Call(c) => {
+                let key = Arc::as_ptr(c);
+                if done {
+                    if let Some(names) = roots.remove(&key) {
+                        ordered.extend(names);
+                    }
+                } else if calls.insert(key) {
+                    pending.push((v, true));
+                    pending.extend(c.input.iter().chain(c.args.values()).map(|v| (v, false)));
+                }
+            }
+            _ => (),
+        }
+    }
+    Ok(ordered)
+}
+
+/// Structural comparison across two compilations, without expanding a shared
+/// subtree exponentially. Addresses avoid duplicate work; they never decide
+/// equality between revisions. Keep line numbers for feature diagnostics.
+pub(crate) fn same(a: &Value, b: &Value) -> bool {
+    let mut seen = BTreeSet::new();
+    let mut lists = BTreeSet::new();
+    let mut pairs = vec![(a, b)];
+    while let Some((a, b)) = pairs.pop() {
+        match (a, b) {
+            (Value::Num(x), Value::Num(y)) if x.to_bits() == y.to_bits() => (),
+            (Value::Symbol(x), Value::Symbol(y)) if x == y => (),
+            (Value::List(x), Value::List(y)) if x.len() == y.len() => {
+                if lists.insert((Arc::as_ptr(x), Arc::as_ptr(y))) {
+                    pairs.extend(x.iter().zip(y.iter()));
+                }
+            }
+            (Value::Call(x), Value::Call(y)) => {
+                if !seen.insert((Arc::as_ptr(x), Arc::as_ptr(y))) {
+                    continue;
+                }
+                if x.name != y.name
+                    || x.line != y.line
+                    || x.input.is_some() != y.input.is_some()
+                    || !x.args.keys().eq(y.args.keys())
+                {
+                    return false;
+                }
+                pairs.extend(x.input.iter().zip(y.input.iter()));
+                pairs.extend(x.args.values().zip(y.args.values()));
+            }
+            _ => return false,
+        }
+    }
+    true
+}
