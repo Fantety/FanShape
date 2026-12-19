@@ -128,6 +128,34 @@ impl Model {
     pub(super) fn constrain(&mut self, c: &Call) -> Result<()> {
         match c.name.as_str() {
             "tangent" => return self.tangent(c),
+            "rigid" => return self.rigid(c),
+            "arc_length" => {
+                let id = symbol(c, "id")?;
+                let Curve::Arc {
+                    a,
+                    b,
+                    center,
+                    clockwise,
+                } = self.curve(id)?
+                else {
+                    return Err(error(format!("arc_length requires a sarc, got {id}")));
+                };
+                let (dx, dy) = delta(&self.seed, a, b);
+                if dx.hypot(dy) <= TOL.fuzzy {
+                    return Err(Error::new(
+                        "E_SKETCH_DEGENERATE",
+                        format!("{id}: start and end must differ; use scircle for a full turn"),
+                    ));
+                }
+                // Swapping the endpoints and reversing sense gives the same arc.
+                let term = if a < b {
+                    ArcLength(a, b, center, clockwise)
+                } else {
+                    ArcLength(b, a, center, !clockwise)
+                };
+                self.equation(c, vec![(term, 1.)], c.positive("value")?);
+                return Ok(());
+            }
             "parallel" | "perpendicular" | "angle" | "collinear" | "equal_length"
             | "equal_radius" | "concentric" => return self.relate(c),
             "midpoint" | "signed_distance" | "on_curve" => return self.point_curve(c),

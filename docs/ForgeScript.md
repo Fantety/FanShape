@@ -48,7 +48,7 @@ part plate = box(100, 60, 10)
 
 ## 约束草图
 
-用 `let` 为草图命名，方便先检查再建模。坐标初值只帮助迭代选取解，尺寸由约束驱动。示例中的圆心从 `(1,1)` 移至原点，半径从 4 mm 求解为 5 mm。
+用 `let` 为草图命名，方便先检查再建模。除 `rigid` 显式保留的组内形状外，坐标初值只帮助迭代选取解，尺寸由约束驱动。示例中的圆心从 `(1,1)` 移至原点，半径从 4 mm 求解为 5 mm。
 
 ```text
 param r = 5
@@ -74,6 +74,8 @@ part boss = extrude(disk,10)
 | `dx(a,b,value)`、`dy(a,b,value)` | 从 a 到 b 的带符号坐标差 |
 | `distance(a,b,value)`、`direction(a,b,angle)` | 正距离和从局部 +X 轴逆时针量起的有向角 |
 | `radius(id,value)`、`diameter(id,value)` | 驱动圆或圆弧的正半径或正直径 |
+| `arc_length(id,value)` | 仅用于 `sarc`。按从 a 到 b 的指定方向驱动正弧长（mm），不取最短弧，也不折算整圈 |
+| `rigid([a,b,curve,...])` | 保持成员初始形状及相对位置，可整体平移和旋转，不允许翻转或缩放 |
 | `parallel(a,b)`、`perpendicular(a,b)` | 两线段平行或垂直，反向也成立，角残差以 180° 为周期 |
 | `angle(a,b,value)` | 第一条有向线段转至第二条的逆时针角，周期 360° |
 | `collinear(a,b)`、`equal_length(a,b)` | 两条线段的支撑直线重合、两条线段等长 |
@@ -86,6 +88,26 @@ part boss = extrude(disk,10)
 | `reference(a,b)` | 只读距离，在检查报告中返回，不参与求解 |
 
 三种曲线均可用 `construction=true` 参与约束并排除在轮廓之外。相切检查要求切点落在实际线段或圆弧范围内。多个离散解可能都满足约束，优先用 `dx`、`dy`、`direction`、`clockwise` 和相切分支表达意图。距离、方向和圆弧半径涉及的两点初值应互异。
+
+### 弧长与刚性组
+
+[扇形板示例](../examples/sketch-sector.iforge)把一个孔与起始径向边编为刚性组，终止边由外缘弧长确定：
+
+```text
+param r = 24
+param travel = 48
+param bearing = 15
+let outline = sketch(
+  [pt(o,0,0),pt(a,r,0),pt(b,0,r),pt(h,r/2,r/5)],
+  [segment(arm,o,a),sarc(rim,a,b,o),segment(stop,b,o),scircle(bore,h,2)],
+  [rigid([arm,bore]),fix(o,0,0),direction(o,a,bearing),arc_length(rim,travel)])
+part sector = extrude(outline,5)
+```
+
+- `arc_length` 的目标是 `r × θ`，θ 为正扫角（弧度），从局部 +Z 看默认逆时针，`clockwise=true` 则顺时针。比如从 +X 到 +Y 的半径 10 mm 圆弧，两种方向的弧长分别为 `5*pi` 和 `15*pi`。起点、终点和圆心初值应互异；整圆用 `scircle`。半径未定时也可用弧长与扫角反求半径。
+- `rigid(members=[...])` 接受非空的局部标识符列表，可混用点、线段、圆弧、整圆和构造几何。线段带入两端点，圆弧带入两端点与圆心，整圆带入圆心和初始半径。只列圆心不会锁住圆半径。显式成员不能重名，共用的点只计算一次。展开后至少需要两个位置不同的点；仅有一个整圆时请直接用 `radius`。
+- 每次构建都从本次参数求值后的初始形状确定组内尺寸，不沿用上一次解。若把圆弧整体编入组，其初始两端必须等半径，不能再用不同的弧长改变形状。示例只把 `arm` 和 `bore` 编入组，所以 `travel` 仍可调。各组共享一个点时，仍可绕该点相对旋转。
+- 独立自由组有 3 个自由度。`fix` 一个成员点后剩 1 个，再用两点 `direction` 定向。含 N 个不同点 ID 和 M 个整圆的组生成 `2*N-3+M` 个标量方程，计入草图预算。组外的辅助点和构造几何仍需约束。
 
 ### 轮廓和坐标系
 

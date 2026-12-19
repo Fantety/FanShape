@@ -12,6 +12,7 @@ try { $unpacked = ($zip.Entries | Measure-Object -Property Length -Sum).Sum } fi
 $sdk = if ($env:INDUFORGE_OCCT_DIR) { $env:INDUFORGE_OCCT_DIR } else { "$root/target/occt" }
 $bytes = (Get-ChildItem $sdk -Recurse -File | Where-Object Extension -NE '.zip' | Measure-Object -Property Length -Sum).Sum
 $plate = Get-Content -Raw -Encoding UTF8 "$root/examples/plate.iforge"
+$sector = Get-Content -Raw -Encoding UTF8 "$root/examples/sketch-sector.iforge"
 $scene = $plate + "`n" + (Get-Content -Raw -Encoding UTF8 "$root/examples/enclosure.iforge")
 $timings = [ordered]@{}
 $messages = [ordered]@{}
@@ -35,7 +36,7 @@ function Invoke-Protocol([string]$Method, [hashtable]$Parameters, [string]$Label
         if (!$data.result.isError -or $data.result.structuredContent.state_changed) { throw 'invalid design committed' }
         $stats.expectedFailures++
     } elseif ($data.result.isError) { throw $data.result.content[0].text }
-    if ($Label -in 'firstEval','edit','invalid','featuresCold','featuresWarm','adjacency','externalFeatures' -and !$messages.Contains($Label)) {
+    if ($Label -in 'firstEval','edit','invalid','featuresCold','featuresWarm','adjacency','externalFeatures','sketchDraft','sectorEdit' -and !$messages.Contains($Label)) {
         $messages[$Label] = $data.result.content[0].text
         $structured = ConvertTo-Json -InputObject $data.result.structuredContent -Depth 20 -Compress
         $structuredBytes[$Label] = [Text.Encoding]::UTF8.GetByteCount($structured)
@@ -87,6 +88,13 @@ try {
         $null = Invoke-Tool export @{paths=@('array.step')} ''
         $fromFile = Invoke-Tool inspect @{file='array.step';query=@{kind='features';type='pattern';unique=$true}} externalFeatures
         if ($fromFile.features[0]['count'] -ne 12 -or $fromFile.revision -ne $facts.revision) { throw 'STEP recognition or revision mismatch' }
+        $draft = Invoke-Tool inspect @{query=@{kind='sketch';name='outline';code=$sector}} sketchDraft
+        if (!$draft.ready -or $draft.dof -ne 0 -or $draft.rigid_groups.Count -ne 1 -or $draft.revision -ne $facts.revision -or
+            [math]::Abs($draft.curves.rim['length']-48) -gt 1e-6) { throw 'Sketch diagnosis or revision mismatch' }
+        $null = Invoke-Tool eval @{code=$sector} ''
+        $modified = Invoke-Tool eval @{set=@{bearing=-35;travel=104}} sectorEdit
+        $volume = 5 * (24 * 104 / 2 - 4 * [math]::PI)
+        if ([math]::Abs($modified.parts.sector.volume / $volume - 1) -gt 1e-6) { throw 'Sector edit volume mismatch' }
     }
     $null = Invoke-Tool eval @{code=$scene} ''
     for($i=0; $i -lt 32; $i++){ $null = Invoke-Tool eval @{set=@{width=140+($i%2)}} warmEdit }

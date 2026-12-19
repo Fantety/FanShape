@@ -96,7 +96,54 @@ fn features(data: &Value, items: &[Value]) -> String {
     lines.join("\n")
 }
 
+fn sketch(data: &Value) -> Option<String> {
+    let mut text = format!(
+        "sketch {} {} dof={} ready={}",
+        data["name"].as_str()?,
+        data["status"].as_str()?,
+        data["dof"],
+        data["ready"]
+    );
+    if let Some(groups) = data["rigid_groups"].as_array() {
+        text.push_str(&format!(" rigid={}", groups.len()));
+    }
+    if let Some(err) = data.get("diagnostic") {
+        let reason: String = err["reason"].as_str()?.chars().take(240).collect();
+        text.push_str(&format!(
+            "\n{} line {}: {reason}\n{}",
+            err["code"].as_str()?,
+            err["line"],
+            err["suggestion"].as_str()?
+        ));
+    }
+    let arcs = data["curves"]
+        .as_object()?
+        .iter()
+        .filter(|(_, v)| v["kind"] == "arc");
+    for (i, (id, arc)) in arcs.enumerate() {
+        if i == 4 {
+            text.push_str("\n… see structuredContent");
+            break;
+        }
+        let sense = if arc["clockwise"].as_bool()? {
+            "CW"
+        } else {
+            "CCW"
+        };
+        text.push_str(&format!(
+            "\n{id} {sense} {}° r={} length={} mm",
+            num(&arc["sweep_deg"]),
+            num(&arc["radius"]),
+            num(&arc["length"])
+        ));
+    }
+    Some(text)
+}
+
 pub(super) fn inspect(data: &Value) -> Option<String> {
+    if data["equations"].is_array() {
+        return sketch(data);
+    }
     let target = if let Some(part) = data["part"].as_str() {
         format!("part {part}")
     } else if let Some(i) = data["members"][0]["member"].as_u64() {

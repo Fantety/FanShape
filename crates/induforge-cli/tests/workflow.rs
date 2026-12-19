@@ -389,6 +389,69 @@ fn stop_test_worker(server: &Mcp) {
     assert!(status.unwrap().success());
 }
 #[test]
+fn arc_travel_and_rigid_bore_rebuild_and_roundtrip() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut m = Mcp::new(dir.path());
+    let src = include_str!("../../../examples/sketch-sector.iforge");
+    let spec = m.call("inspect", json!({"topic":"sketches"}));
+    for signature in ["arc_length(id,value)", "rigid(members)"] {
+        assert!(spec["spec"].as_str().unwrap().contains(signature));
+    }
+    let initial = m.call("eval", json!({"code":src}));
+    assert_eq!(initial["revision"], 1, "{initial}");
+    let q = json!({"query":{"kind":"sketch","name":"outline"}});
+    let result = m.rpc("tools/call", json!({"name":"inspect","arguments":q}));
+    let text = result["content"][0]["text"].as_str().unwrap();
+    assert!(
+        text.contains("rigid=1") && text.contains("length=48 mm") && text.len() < 220,
+        "{text}"
+    );
+    let first = &result["structuredContent"];
+    assert!(first["equations"].as_array().unwrap().len() > 5);
+    let changed=m.call("eval",json!({"set":{"travel":104,"bearing":-35,"r":26,"bore_r":2.5},"out":["sector.iforge","sector.step"]}));
+    assert_eq!(changed["revision"], 2, "{changed}");
+    let expected = 5. * (26. * 104. / 2. - std::f64::consts::PI * 2.5_f64.powi(2));
+    assert!((changed["parts"]["sector"]["volume"].as_f64().unwrap() / expected - 1.).abs() < 1e-6);
+    let solved = m.call("inspect", q.clone());
+    assert_eq!(solved["ready"], true);
+    let arc = &solved["curves"]["rim"];
+    assert!((arc["sweep_deg"].as_f64().unwrap() - 4_f64.to_degrees()).abs() < 1e-7);
+    let step = m.call(
+        "inspect",
+        json!({"file":"sector.step","query":{"kind":"features","type":"hole","unique":true}}),
+    );
+    let hole = &step["features"][0];
+    assert!((hole["diameter"].as_f64().unwrap() - 5.).abs() < 1e-6);
+    let (s, c) = (-35_f64).to_radians().sin_cos();
+    for (i, v) in [13. * c - 5.2 * s, 13. * s + 5.2 * c]
+        .into_iter()
+        .enumerate()
+    {
+        assert!((hole["start"][i].as_f64().unwrap() - v).abs() < 1e-6);
+    }
+    let bad = m.call("eval", json!({"set":{"travel":170}}));
+    assert_eq!(bad["error"]["code"], "E_SKETCH_CONFLICT", "{bad}");
+    assert_eq!(bad["state_changed"], false);
+    assert_eq!(m.call("inspect", q.clone()), solved);
+    m.call("tx", json!({"action":"undo"}));
+    assert_eq!(m.call("inspect", q.clone())["points"], first["points"]);
+    let cli = Command::new(EXE)
+        .current_dir(dir.path())
+        .args([
+            "inspect",
+            "sector.iforge",
+            "--query",
+            r#"{"kind":"sketch","name":"outline"}"#,
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(cli.status.success());
+    let reopened: Json = serde_json::from_slice(&cli.stdout).unwrap();
+    assert_eq!(reopened["curves"], solved["curves"]);
+}
+
+#[test]
 fn sketch_inspection_and_recovery_are_revision_local() {
     let dir = tempfile::tempdir().unwrap();
     let sketch = include_str!("../../../examples/sketch-bracket.iforge");

@@ -23,9 +23,9 @@ impl Region {
 }
 fn arc_mid(p: Point3, q: Point3, o: Point3, cw: bool) -> Point3 {
     let t = (p[1] - o[1]).atan2(p[0] - o[0]);
-    let end = (q[1] - o[1]).atan2(q[0] - o[0]);
+    let angle = solver::sweep((p[0] - o[0], p[1] - o[1]), (q[0] - o[0], q[1] - o[1]), cw);
     let sign = if cw { -1. } else { 1. };
-    let mid = t + 0.5 * sign * ((end - t) * sign).rem_euclid(TAU);
+    let mid = t + 0.5 * sign * angle;
     let r = (p[0] - o[0]).hypot(p[1] - o[1]);
     [o[0] + r * mid.cos(), o[1] + r * mid.sin(), 0.]
 }
@@ -250,13 +250,10 @@ impl Curve {
                 clockwise,
             } => {
                 let (u, v) = delta(x, center, a);
-                let (w, z) = delta(x, center, b);
-                let start = v.atan2(u);
-                let sign = if clockwise { -1. } else { 1. };
-                let angle = |t: f64| ((t - start) * sign).rem_euclid(TAU);
-                let at = angle((py - x[center + 1]).atan2(px - x[center]));
+                let angle = |end| solver::sweep((u, v), end, clockwise);
+                let at = angle((px - x[center], py - x[center + 1]));
                 let tol = TOL.length / u.hypot(v);
-                at <= angle(z.atan2(w)) + tol || TAU - at <= tol
+                at <= angle(delta(x, center, b)) + tol || TAU - at <= tol
             }
         }
     }

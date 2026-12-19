@@ -24,6 +24,7 @@ enum Input {
     Num,
     Comparable,
     Symbol,
+    Symbols,
     Flag,
     Axis,
     List,
@@ -53,12 +54,18 @@ impl Parameter {
     pub fn literal(&self) -> bool {
         matches!(self.kind, Input::Symbol | Input::Axis | Input::Flag)
     }
+    pub fn literal_list(&self) -> bool {
+        self.kind == Input::Symbols
+    }
     pub fn accepts(&self, v: &Value) -> bool {
         use Input::*;
         match self.kind {
             Num | Comparable => matches!(v, Value::Num(_)),
             List => matches!(v, Value::List(_)),
             Symbol => matches!(v, Value::Symbol(_)),
+            Symbols => {
+                matches!(v, Value::List(ids) if !ids.is_empty() && ids.iter().all(|id| matches!(id, Value::Symbol(_))))
+            }
             Flag => matches!(v,Value::Symbol(s) if matches!(s.as_str(),"true"|"false")),
             Axis => matches!(v,Value::Symbol(s) if matches!(s.as_str(),"x"|"y"|"z")),
             Depth => matches!(v, Value::Num(_)) || matches!(v,Value::Symbol(s) if s=="through"),
@@ -173,6 +180,8 @@ const OPS: &[Operation] = &[
     op!(sketches, distance => Constraint; a: Symbol, b: Symbol, value: Num),
     op!(sketches, direction => Constraint; a: Symbol, b: Symbol, angle: Num),
     op!(sketches, radius => Constraint; id: Symbol, value: Num),
+    op!(sketches, arc_length => Constraint; id: Symbol, value: Num),
+    op!(sketches, rigid => Constraint; members: Symbols),
     op!(sketches, tangent => Constraint; a: Symbol, b: Symbol, side: Symbol Optional,
         internal: Flag Optional),
     op!(sketches, parallel => Constraint; a: Symbol, b: Symbol),
@@ -242,7 +251,7 @@ pub fn spec(topic: &str) -> Option<String> {
             "Read only. Use part for one active solid, or file for STEP/STP/BREP (member: 1-based, sha256 optional). For multiple members first omit query. Strict query: {kind:features,type?,detail?,unique?,offset?,limit?}; type=hole|boss|pattern|plane|cylinder. Counts cover the solid. Hole start/end in mm, blind axis goes inward. Pattern members match hole IDs. Plane datum=(origin,u,v); centroid need not lie inside. For uncertain cylinders use detail=true for evidence. {kind:adjacency,face?,offset?,limit?} returns face rows, direct neighbors and shared edges. Negative loop edge IDs mean reversed. Pages start at offset 0; limit 1..128 (default 32); follow next_offset until null. IDs only within this part/revision or file digest/member. Other queries: {kind:faces,type?,normal?|axis?,radius?,x?,y?,z?,area?,wires?,unique?}, {kind:edges}, {kind:section,axis?,offset?}, {kind:distance|interference,a,b} (active parts only), {kind:sketch,name,code?|file?}. Omit unused fields, not null."
         }
         "sketches" => {
-            "Local XY. let s=sketch([pt(o,0,0)],[scircle(c,o,4)],[fix(o,0,0),radius(c,5)]); part p=extrude(s,10). Initial values are seeds. IDs are local. Closed loops only, no auto-close. Even nesting depths are material. Use region(s,outerCurveId) for multiple regions. dx/dy are signed b-a. direction is degrees. tangent side=left|right for directed line, internal=true for circles. Flags true/false. parallel/perpendicular/collinear/equal_length take segments; angle is directed from a to b. concentric/equal_radius take circles or arcs. on_curve and midpoint take point,curve. symmetric uses a segment axis. Optional origin,u,v or frame=datum(...) defines placement. Inspect query {kind:sketch,name:s} for diagnostics."
+            "Local XY. let s=sketch([pt(o,0,0)],[scircle(c,o,4)],[fix(o,0,0),radius(c,5)]); part p=extrude(s,10). IDs are local. Initial values are seeds except rigid([a,b,curve]) preserves the initial shape, including listed circle radii. Needs two distinct positions; fix one point and drive direction to place. arc_length(id,value) drives positive mm along sarc a to b (CCW unless clockwise=true), including major arcs. Closed loops only, no auto-close. Even nesting depths are material. Use region(s,outerCurveId) for multiple regions. dx/dy are signed b-a. direction is degrees. tangent side=left|right for directed line, internal=true for circles. Flags true/false. parallel/perpendicular/collinear/equal_length take segments; angle is directed from a to b. concentric/equal_radius take circles or arcs. on_curve and midpoint take point,curve. symmetric uses a segment axis. Optional origin,u,v or frame=datum(...) defines placement. Inspect query {kind:sketch,name:s} for diagnostics."
         }
         "profiles" => {
             "XY closed loops. circle requires r or d. profile([(0,0),line((5,0)),arc((6,2),(5,4)),(0,4)]). extrude(profile,h,axis=z) from 0. pocket and revolve require local z=0. revolve uses (radius,height), angle=360, axis=z. sweep(profile,path([start,line(end),arc(mid,end)])) uses an open tangent path. loft([section(circle(4)),section(circle(2),datum((0,0,8)))],ruled=true) uses single-loop sections."

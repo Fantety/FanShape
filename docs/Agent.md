@@ -97,11 +97,14 @@ CLI 使用位置参数提供文件。PowerShell 7.3 及以上可直接传递 JSO
 
 ```powershell
 induforge inspect examples/sketch-bracket.iforge --query '{"kind":"sketch","name":"outline"}' --json
+induforge inspect examples/sketch-sector.iforge --query '{"kind":"sketch","name":"outline"}' --json
 ```
 
 - `ready` 表示可直接使用该草图或选区。`closed` 表示轮廓闭合且通过边界分类；多个材料区域时可为 `true` 而 `ready=false`。检查 `regions` 中的 `outer`、`depth`、`holes`，用 `let r=region(s,id)` 指定外边界，再用 `name=r` 检查该选区。`chains` 列出各链的曲线名和闭合情况，`profile_error` 指出轮廓问题。
 - `status` 取值为 `fully_constrained`、`underconstrained`、`conflict`、`singular` 或 `not_converged`。`dof` 由当前雅可比矩阵的数值秩 `rank` 估计。奇异检测通过扰动比较秩，无法证明解的全局唯一性。未收敛时仅报告本次尝试的结果。
 - `points` 包含局部 `xy`、草图坐标系下的 `world` 和两个坐标是否可移动的 `free`。`movable` 汇总仍可变的点和圆半径。`curves` 包含曲线类型和半径，`references` 列出只读距离。
+- `curves` 中的圆弧另有 `length`（mm）、`sweep_deg`（正扫角）和 `clockwise`。用 `arc_length(id,value)` 沿指定方向驱动。已知半径时弧长须小于整周长；整圆改用 `scircle`。未收敛的结果仅供诊断。
+- 使用 `rigid([arm,bore])` 时，`rigid_groups` 列出成员、源行、首个标量方程索引和方程数。用 `id` 对照 `equations[].constraint`。自由组通常需再固定一点和一个方向。尺寸冲突时检查[组内初始形状](ForgeScript.md#弧长与刚性组)，不要反复添加相同尺寸。MCP 文本只列状态、自由度、诊断及前四条圆弧，精确坐标和完整方程读 `structuredContent`。
 - `equations` 的行号从 1 开始，标量方程索引从 0 开始。`dependent` 列出当前局部线性相关的方程，`redundant` 仅在收敛且未判奇异时标记局部冗余，`conflict` 列出发现的第一组矛盾所涉及的方程，可能包含辅助方程。`max_residual_mm` 和 `max_residual_rad` 分别报告两种单位的最大绝对残差。
 - 成功分析未完成的草图也会返回检查结果。请读取 `ready` 和 `diagnostic`。语法错误、未知图元、无法计算导数的初值和超限输入会直接产生 `error`。正式建模失败时检查 `E_SKETCH_DOF`、`E_SKETCH_CONFLICT`、`E_SKETCH_SINGULAR`、`E_SKETCH_CONVERGENCE`、`E_SKETCH_OPEN`、`E_SKETCH_REGION`、`E_SKETCH_DEGENERATE` 和 `E_SKETCH`，必要时携带失败的完整源文本重做只读查询。
 

@@ -12,6 +12,8 @@
 - `requests` 包含协议握手和工具清单，不含无响应通知。只统计预期的失败改参，出现其他错误时脚本直接失败。`tools` 统计紧凑序列化的四工具数组，回复统计 `content[0].text`。完整 JSON-RPC 消息还包含高精度结构化数据和可能的内联图像。SDK 字节数排除嵌套 ZIP。
 - 在 `arrayModel` 上分别测量首次 `featuresCold`、同修订重复 `featuresWarm` 和单孔壁面 `adjacency`。再独立导出 STEP，用一次 `externalFeatures` 只读调用识别矩形孔组并校验数量、修订。前三者不读文件，最后一项包含读取、校验及识别。`structured_utf8_bytes` 为首次采样的 `structuredContent` 紧凑重序列化大小，不包含 MCP 外层。对比文本大小、Token、耗时和工作集时须使用相同模型与过滤器。
 
+- `sketchDraft` 在活动零件不变时只读检查 `examples/sketch-sector.iforge`，校验刚性组、弧长、自由度和修订。随后构建扇形板，`sectorEdit` 同时将起始角改为 −35°、弧长改为 104 mm，核对体积 `(半径 × 弧长 / 2 − 孔面积) × 厚度`。这两项分别记录精简文本和完整结构化数据的大小。
+
 测量结果用于同机、同模型的版本对比。改变硬件、后端版本、负载或设计后需重新测量。
 
 ## 识别回归

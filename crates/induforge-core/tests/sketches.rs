@@ -24,6 +24,193 @@ fn draft(source: &str, name: &str) -> Value {
 fn blank() -> String {
     BRACKET.split("  | mirror").next().unwrap().to_owned()
 }
+
+#[test]
+fn directed_arc_length_solves_minor_major_and_seam_crossing_sectors() {
+    for cw in [false, true] {
+        let sign = if cw { -1. } else { 1. };
+        for (start, sweep, seed, r) in [
+            (170., 35., 50., 7.),
+            (-173., 180., 159., 13.),
+            (18., 270., 90., 9.),
+            (10., 65., 280., 15.),
+            (42., 345., 325., 2.),
+            (-36., 2., 20., 40.),
+        ] {
+            let src = format!("param r={r}; param start={start}; param guess=start+{sign}*{seed};
+                let s=sketch([pt(o,0,0),pt(a,r*cos(start),r*sin(start)),pt(b,r*cos(guess),r*sin(guess))],
+                [segment(end,b,o),sarc(edge,a,b,o,clockwise={cw}),segment(begin,o,a)],
+                [fix(o,0,0),direction(o,a,start),radius(edge,r),arc_length(edge,r*pi*{sweep}/180)],
+                u=(1,1,0),v=(1,-1,2));part p=extrude(s,3)");
+            let d = draft(&src, "s");
+            assert_eq!(d["ready"], true, "{src}: {d}");
+            let arc = &d["curves"]["edge"];
+            assert_eq!(arc["clockwise"], cw);
+            close(&arc["sweep_deg"], sweep);
+            let length = r * PI * sweep / 180.;
+            close(&arc["length"], length);
+            let eq = d["equations"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|e| e["constraint"] == "arc_length(edge)")
+                .unwrap();
+            assert_eq!(eq["unit"], "mm");
+            close(&eq["target"], length);
+            let angle = (start + sign * sweep) * PI / 180.;
+            close(&d["points"]["b"]["xy"][0], r * angle.cos());
+            close(&d["points"]["b"]["xy"][1], r * angle.sin());
+            let built = engine().rebuild(src).unwrap();
+            close(&built["parts"]["p"]["volume"], 1.5 * r * length);
+        }
+    }
+}
+
+#[test]
+fn arc_length_can_drive_radius_and_invalid_arcs_do_not_commit() {
+    let src = "let s=sketch([pt(o,0,0),pt(a,4,0),pt(b,0,4)],
+        [sarc(edge,a,b,o),segment(chord,b,a)],
+        [fix(o,0,0),direction(o,a,0),direction(o,b,90),arc_length(edge,5*pi)])";
+    let d = draft(src, "s");
+    assert_eq!(d["ready"], true, "{d}");
+    close(&d["curves"]["edge"]["radius"], 10.);
+    let mut s = Session::new(engine());
+    let initial = s.call("eval", json!({"code":format!("{src};part p=extrude(s,2)")}));
+    assert_eq!(initial["revision"], 1, "{initial}");
+    for (from, to, code) in [
+        ("5*pi", "0", "E_TYPE"),
+        ("5*pi", "-3", "E_TYPE"),
+        ("arc_length(edge", "arc_length(chord", "E_SKETCH"),
+        ("arc_length(edge", "arc_length(missing", "E_SKETCH"),
+        ("pt(b,0,4)", "pt(b,4,0)", "E_SKETCH_DEGENERATE"),
+        ("5*pi)", "5*pi),arc_length(edge,15)", "E_SKETCH_CONFLICT"),
+    ] {
+        let bad = s.call(
+            "eval",
+            json!({"code":format!("{};part p=extrude(s,2)",src.replace(from,to))}),
+        );
+        assert_eq!(bad["error"]["code"], code, "{bad}");
+        assert_eq!(bad["state_changed"], false);
+    }
+    assert_eq!(s.call("inspect", json!({}))["parts"], initial["parts"]);
+}
+
+#[test]
+fn only_a_proven_radius_limits_arc_length() {
+    for size in [
+        "radius(edge,4)",
+        "diameter(edge,8)",
+        "distance(o,b,4)",
+        "fix(o,0,0),fix(a,4,0)",
+        "rigid([a,o,b])",
+    ] {
+        let src = format!(
+            "let s=sketch([pt(o,0,0),pt(a,4,0),pt(b,0,4)],
+            [sarc(edge,a,b,o),segment(chord,b,a)],
+            [arc_length(edge,8*pi),{size}])"
+        );
+        let d = draft(&src, "s");
+        assert_eq!(d["status"], "conflict", "{size}: {d}");
+        assert!(
+            d["diagnostic"]["reason"]
+                .as_str()
+                .unwrap()
+                .contains("circumference")
+        );
+    }
+    let free = "let s=sketch([pt(o,0,0),pt(a,1,0),pt(b,0,1)],
+        [sarc(edge,a,b,o),segment(chord,b,a)],
+        [fix(o,0,0),direction(o,a,0),direction(o,b,90),arc_length(edge,8*pi)])";
+    let d = draft(free, "s");
+    assert_eq!(d["ready"], true, "{d}");
+    close(&d["curves"]["edge"]["radius"], 16.);
+}
+
+#[test]
+fn rigid_groups_preserve_handedness_and_leave_only_pose_free() {
+    // The local ID b is not the global parameter b. Shared endpoints are
+    // counted once even when referred to both directly and through curves.
+    let src = "param b=99; let s=sketch([pt(a,0,0),pt(b,8,0),pt(c,2,3),pt(d,2,0)],
+        [segment(ab,a,b),segment(bc,b,c),segment(ca,c,a),scircle(guide,d,1,construction=true)],
+        [rigid([ab,c,ca,guide])])";
+    let free = draft(src, "s");
+    assert_eq!(free["status"], "underconstrained", "{free}");
+    assert_eq!(free["dof"], 3);
+    assert_eq!(free["movable"], json!(["a", "b", "c", "d"]));
+    assert_eq!(free["rigid_groups"][0]["equation_count"], 6);
+    assert_eq!(
+        free["rigid_groups"][0]["members"],
+        json!(["ab", "c", "ca", "guide"])
+    );
+    let pinned = src.replace("guide])", "guide]),fix(a,7,-3)");
+    assert_eq!(draft(&pinned, "s")["dof"], 1);
+    for relation in ["parallel(ab,bc)", "radius(guide,2)", "equal_length(bc,ca)"] {
+        let incompatible = src.replace("guide])", &format!("guide]),{relation}"));
+        assert_eq!(draft(&incompatible, "s")["status"], "conflict");
+    }
+    for angle in [0_f64, 48., -87., 165., 270.] {
+        let posed = pinned.replace(
+            "fix(a,7,-3)",
+            &format!("fix(a,7,-3),direction(a,b,{angle})"),
+        );
+        let d = draft(&posed, "s");
+        assert_eq!(d["ready"], true, "{angle}: {d}");
+        let (sin, cos) = angle.to_radians().sin_cos();
+        for (id, x, y) in [("b", 8., 0.), ("c", 2., 3.), ("d", 2., 0.)] {
+            close(&d["points"][id]["xy"][0], 7. + x * cos - y * sin);
+            close(&d["points"][id]["xy"][1], -3. + x * sin + y * cos);
+        }
+        close(&d["curves"]["guide"]["radius"], 1.);
+        let solid = engine()
+            .rebuild(format!("{posed};part p=extrude(s,4)"))
+            .unwrap();
+        close(&solid["parts"]["p"]["volume"], 48.);
+    }
+}
+
+#[test]
+fn rigid_arcs_overlapping_groups_and_degeneracy() {
+    let src = "let s=sketch([pt(a,4,0),pt(o,0,0),pt(b,0,4)],
+        [sarc(edge,a,b,o,clockwise=true),segment(chord,b,a)],[rigid([edge])])";
+    let free = draft(src, "s");
+    assert_eq!(free["dof"], 3, "{free}");
+    assert_eq!(free["status"], "underconstrained", "{free}");
+    let posed = src.replace(
+        "[edge])",
+        "[edge]),fix(o,1,3),direction(o,a,71),arc_length(edge,6*pi)",
+    );
+    let d = draft(&posed, "s");
+    assert_eq!(d["ready"], true, "{d}");
+    close(&d["curves"]["edge"]["sweep_deg"], 270.);
+    for constraint in ["distance(a,o,5)", "arc_length(edge,2*pi)", "radius(edge,5)"] {
+        let bad = draft(
+            &src.replace("[edge])", &format!("[edge]),{constraint}")),
+            "s",
+        );
+        assert_eq!(bad["status"], "conflict", "{bad}");
+        assert_eq!(bad["diagnostic"]["code"], "E_SKETCH_CONFLICT");
+    }
+    let line = "let s=sketch([pt(a,0,0),pt(b,5,0),pt(c,10,0),pt(d,5,0)],[],[rigid([a,b,c,d])])";
+    assert_eq!(draft(line, "s")["dof"], 3);
+    let hinge = line.replace("rigid([a,b,c,d])", "rigid([a,b,d]),rigid([b,c])");
+    assert_eq!(draft(&hinge, "s")["dof"], 4);
+    for (members, code) in [
+        ("b,d", "E_SKETCH_DEGENERATE"),
+        ("a", "E_SKETCH_DEGENERATE"),
+        ("a,a,b", "E_SKETCH"),
+        ("a,missing", "E_SKETCH"),
+    ] {
+        assert_eq!(
+            draft(&line.replace("a,b,c,d", members), "s")["error"]["code"],
+            code
+        );
+    }
+    let many = vec!["rigid([a,b,c,d])"; 52].join(",");
+    assert_eq!(
+        draft(&line.replace("rigid([a,b,c,d])", &many), "s")["error"]["code"],
+        "E_BUDGET"
+    );
+}
 #[test]
 fn solved_bracket_agrees_with_analytic_blank_and_explicit_features() {
     let mut e = engine();

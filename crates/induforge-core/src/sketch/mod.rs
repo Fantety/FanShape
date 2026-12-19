@@ -4,6 +4,7 @@ mod frame;
 mod report;
 pub(crate) use report::inspect;
 mod region;
+mod rigid;
 mod solver;
 pub(crate) use frame::read as read_frame;
 use induforge_kernel::geometry::Frame;
@@ -67,6 +68,7 @@ struct Model {
     incidences: Vec<(usize, usize, Curve)>,
     tangencies: Vec<(usize, Curve, Curve)>,
     references: Vec<(usize, usize, usize)>,
+    rigid_groups: Vec<rigid::Group>,
 }
 impl Model {
     fn point(&self, name: &str) -> Result<usize> {
@@ -89,7 +91,11 @@ impl Model {
             .collect::<Vec<_>>();
         self.eqs.push(Equation {
             line: c.line,
-            label: format!("{}({})", c.name, ids.join(",")),
+            label: if c.name == "rigid" {
+                format!("rigid#{}", self.rigid_groups.len() + 1)
+            } else {
+                format!("{}({})", c.name, ids.join(","))
+            },
             terms,
             target,
             undirected: matches!(c.name.as_str(), "parallel" | "perpendicular"),
@@ -174,6 +180,12 @@ impl Model {
         for v in constraints {
             let t = v.call()?;
             model.constrain(t).map_err(|e| e.at(t.line, &t.name))?;
+            if model.eqs.len() > solver::MAX_EQUATIONS {
+                return Err(
+                    Error::new("E_BUDGET", "sketch exceeds 256 scalar equations")
+                        .at(t.line, &t.name),
+                );
+            }
         }
         Ok(model)
     }
@@ -189,7 +201,11 @@ impl Sketch {
     pub fn new(c: &Call) -> Result<Self> {
         let frame = read_frame(c)?;
         let mut model = Model::read(c)?;
-        let solution = solver::solve(std::mem::take(&mut model.seed), &model.eqs)?;
+        let solution = solver::solve(
+            std::mem::take(&mut model.seed),
+            &model.eqs,
+            &model.rigid_groups,
+        )?;
         Ok(Self {
             model,
             solution,
@@ -224,7 +240,7 @@ impl Sketch {
             .map(|(i, _)| &self.model.eqs[i]);
         let msg = match s.status {
             SolveStatus::Conflict => {
-                let list = s
+                let mut list = s
                     .conflicts
                     .iter()
                     .map(|&i| {
@@ -232,6 +248,10 @@ impl Sketch {
                         format!("{} line {}", e.label, e.line)
                     })
                     .collect::<Vec<_>>();
+                list.dedup();
+                if let Some(reason) = &s.conflict_reason {
+                    list.push(reason.clone());
+                }
                 let last = s
                     .conflicts
                     .last()

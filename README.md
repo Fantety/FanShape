@@ -54,9 +54,12 @@ part plate = box(width, length, thickness)
 
 可以先检查草图的自由度、冲突和轮廓，再用尺寸驱动零件。详见[草图语法](docs/ForgeScript.md#约束草图)、[支架](examples/sketch-bracket.iforge)和[圆弧长圆槽](examples/sketch-slot.iforge)。
 
+[扇形板](examples/sketch-sector.iforge)用 `rigid([arm,bore])` 保持孔与起始边的相对位置，用 `arc_length(rim,travel)` 改变外缘弧长。将 `travel` 从 48 改为 104 mm，圆弧从小弧变成大弧。
+
 ```powershell
 .\induforge.exe spec --topic sketches
 .\induforge.exe eval examples\sketch-bracket.iforge --set height=55 --out bracket.step
+.\induforge.exe eval examples\sketch-sector.iforge --set travel=104 --out sector.step
 ```
 
 ## 扫掠、放样与检查

@@ -336,6 +336,23 @@ impl Graph<'_> {
             }
             let v = match &expr.kind {
                 Kind::Name(sym) if param.literal() => Value::Symbol(sym.clone()),
+                Kind::List(items) if param.literal_list() => {
+                    // Sketch IDs are local literals even when a parameter or let
+                    // with the same spelling exists in the surrounding program.
+                    let ids = items
+                        .iter()
+                        .map(|item| match &item.kind {
+                            Kind::Name(id) => Ok(Value::Symbol(id.clone())),
+                            _ => Err(invalid(format!("{n}: expected local IDs in {key}"))),
+                        })
+                        .collect::<Result<_>>()?;
+                    Value::List(Arc::new(ids))
+                }
+                _ if param.literal_list() => {
+                    return Err(invalid(format!(
+                        "{n}: expected a list of local IDs in {key}"
+                    )));
+                }
                 _ => self.eval(expr)?,
             };
             if !param.accepts(&v) {
@@ -470,6 +487,12 @@ mod sketch_tests {
             "section(circle(2),frame=(0,0,0))",
             "sweep(rect(2,2),profile([(1,2),(2,2),(2,1)]))",
             "symmetric(a,b,2)",
+            "arc_length(a)",
+            "arc_length(1,2)",
+            "rigid(a)",
+            "rigid([])",
+            "rigid([a,2])",
+            "rigid([a,b+1])",
             "fix(a,0,0,x=1)",
         ] {
             assert!(

@@ -52,7 +52,10 @@ A failed candidate leaves the last committed design intact. An `E_EXPORT` can fo
 
 ## Constraint sketches
 
-Name each sketch with `let`. Check a draft with `inspect` and `query={"kind":"sketch","name":"s","code":"let s=sketch([pt(o,0,0)],[scircle(c,o,4)],[fix(o,0,0),radius(c,5)])"}`. Omit code to inspect a committed sketch. This query never commits. Inspect `ready`, `dof`, `movable`, `equations` and `profile_error` before building. The initial coordinates and radii only seed the solver. Use fully constrained boundaries. Even-depth contours are material, immediate child loops are holes. When multiple regions exist inspect `regions` and select `region(s,outerCurveId)`. Use a construction segment for symmetry axes. Named `datum(origin,u,v)` frames can place sketches for extrude or loft. See sketch-bracket and sketch-slot.
+Name each sketch with `let`. Check a draft with `inspect` and `query={"kind":"sketch","name":"s","code":"let s=sketch([pt(o,0,0)],[scircle(c,o,4)],[fix(o,0,0),radius(c,5)])"}`. Omit code to inspect a committed sketch. This query never commits. Read `ready`, `dof`, `movable`, `equations` and `profile_error` from `structuredContent`. Use fully constrained boundaries. Even-depth contours are material, immediate child loops are holes. When multiple regions exist inspect `regions` and select `region(s,outerCurveId)`. Use a construction segment for symmetry axes. Named `datum(origin,u,v)` frames can place sketches for extrude or loft. See sketch-bracket and sketch-slot.
+
+- `arc_length(id,value)` drives a positive length in mm along a `sarc` from start to end, CCW unless `clockwise=true`. Check `length` and `sweep_deg`, not just the chord. Full circles use `scircle`.
+- Initial coordinates and radii are seeds except in `rigid([arm,bore])`, which preserves the specified points and curves as a shape, including listed circle radii. Include two distinct point positions. Fix one point and drive `direction` to remove the group's three free DOF. Leave a moving endpoint outside the group. See `examples/sketch-sector.iforge`.
 
 ## Sections and read-only inspection
 

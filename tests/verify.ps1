@@ -93,9 +93,10 @@ try {
         '{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"export","arguments":{"paths":["rpc.iforge"]}}}'
         '{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"inspect","arguments":{"file":"flange.step","query":{"kind":"features","type":"pattern","unique":true}}}}'
         '{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"inspect","arguments":{"part":"plate","query":{"kind":"adjacency","limit":1}}}}'
+        '{"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"name":"inspect","arguments":{"query":{"kind":"sketch","name":"outline","file":"sketch-sector.iforge"}}}}'
     )
     $replies = @($messages | & $exe mcp | ForEach-Object { $_ | ConvertFrom-Json })
-    if ($LASTEXITCODE -or $replies.Count -ne 11) { throw 'MCP transport failure' }
+    if ($LASTEXITCODE -or $replies.Count -ne 12) { throw 'MCP transport failure' }
     for ($i=0; $i -lt $replies.Count; $i++) {
         $reply = $replies[$i]
         if ($reply.id -ne $i+1 -or $reply.error -or ($reply.result.isError -and $reply.id -ne 6)) { throw "MCP request $($i+1) failed" }
@@ -107,6 +108,9 @@ try {
     $graph = $replies[10].result.structuredContent
     if ($pattern.kind -ne 'circular' -or [math]::Abs($pattern.pcd-76) -gt 0.001 -or $pattern.members.Count -ne 6) { throw 'STEP pattern inspection failed' }
     if ($graph.adjacency.Count -ne 1 -or !$graph.edges.Count -or $graph.revision -ne $replies[7].result.structuredContent.revision) { throw 'Adjacency or revision mismatch' }
+    $draft = $replies[11].result.structuredContent
+    if (!$draft.ready -or $draft.dof -ne 0 -or $draft.rigid_groups.Count -ne 1 -or $draft.revision -ne $graph.revision -or
+        [math]::Abs($draft.curves.rim.length-48) -gt 1e-6) { throw 'Arc length or rigid sketch inspection failed' }
     Write-Host "PASS $($manifest.kind): $($manifest.files.Count) checksums, spec, doctor, $($examples.Count) examples, parameter replay, MCP. Output $work"
 } finally {
     foreach ($key in $oldEnvironment.Keys) { [Environment]::SetEnvironmentVariable($key, $oldEnvironment[$key]) }

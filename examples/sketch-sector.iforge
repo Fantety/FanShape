@@ -1,0 +1,12 @@
+# A pivoting sector. One radial arm and the mounting bore move as a rigid group.
+# The other arm is free to follow the required length along the rim, in mm.
+param r = 24
+param travel = 48
+param bearing = 15
+param bore_r = 2
+param thickness = 5
+let outline = sketch(
+  [pt(o,0,0), pt(a,r,0), pt(b,0,r), pt(h,r/2,r/5)],
+  [segment(arm,o,a), sarc(rim,a,b,o), segment(stop,b,o), scircle(bore,h,bore_r)],
+  [rigid([arm,bore]), fix(o,0,0), direction(o,a,bearing), arc_length(rim,travel)])
+part sector = extrude(outline,thickness)

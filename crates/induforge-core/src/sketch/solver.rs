@@ -8,6 +8,8 @@ use std::collections::{BTreeMap, BTreeSet};
 pub(super) enum Term {
     Coordinate(usize),
     Length(usize, usize),
+    // Start, end, center, clockwise. This is a length, not a periodic angle row.
+    ArcLength(usize, usize, usize, bool),
     Direction(usize, usize),
     // Signed distance from the directed line ab to p.
     Offset(usize, usize, usize),
@@ -20,12 +22,28 @@ pub(super) fn length(a: usize, b: usize) -> Term {
 pub(super) fn delta(x: &[f64], a: usize, b: usize) -> (f64, f64) {
     (x[b] - x[a], x[b + 1] - x[a + 1])
 }
+// The sense is relative to the local sketch normal. Use the same directed
+// interval for constraints, trimming, reports and exact three-point arcs.
+pub(super) fn sweep((u, v): (f64, f64), (x, y): (f64, f64), cw: bool) -> f64 {
+    let cross = u * y - v * x;
+    (if cw { -cross } else { cross })
+        .atan2(u * x + v * y)
+        .rem_euclid(std::f64::consts::TAU)
+}
+pub(super) fn arc_measure(x: &[f64], a: usize, b: usize, o: usize, cw: bool) -> (f64, f64) {
+    let (u, v) = delta(x, o, a);
+    let (p, q) = delta(x, o, b);
+    // sarc enforces equal radii. The mean is symmetric even at an unsolved iterate.
+    ((u.hypot(v) + p.hypot(q)) * 0.5, sweep((u, v), (p, q), cw))
+}
 impl Term {
     fn variables(self) -> Vec<usize> {
         match self {
             Self::Coordinate(i) => vec![i],
             Self::Length(a, b) | Self::Direction(a, b) => vec![a, a + 1, b, b + 1],
-            Self::Offset(a, b, p) | Self::Projection(a, b, p) => vec![a, a + 1, b, b + 1, p, p + 1],
+            Self::Offset(a, b, p) | Self::Projection(a, b, p) | Self::ArcLength(a, b, p, _) => {
+                vec![a, a + 1, b, b + 1, p, p + 1]
+            }
         }
     }
     // Add the exact first derivative, accumulating shared endpoint terms.
@@ -34,6 +52,20 @@ impl Term {
             Self::Coordinate(i) => {
                 j[i] += weight;
                 return Some(x[i]);
+            }
+            Self::ArcLength(a, b, o, cw) => {
+                let (r, theta) = arc_measure(x, a, b, o, cw);
+                if theta <= 0. || theta >= std::f64::consts::TAU {
+                    return None;
+                }
+                // d(r θ) = θ dr + r dθ. Differentiation of the directed
+                // interval is valid on both sides of π, not across its zero seam.
+                let angular = if cw { -r } else { r } * weight;
+                for (p, sign) in [(a, -1.), (b, 1.)] {
+                    Self::Length(o, p).evaluate(x, j, 0.5 * theta * weight)?;
+                    Self::Direction(o, p).evaluate(x, j, sign * angular)?;
+                }
+                return Some(r * theta);
             }
             Self::Length(a, b)
             | Self::Direction(a, b)
@@ -96,7 +128,7 @@ impl Equation {
                 Error::new(
                     "E_SKETCH_SINGULAR",
                     format!(
-                        "{}: coincident points have no direction; change initial coordinates",
+                        "{}: undefined direction or sweep; use distinct initial positions",
                         self.label
                     ),
                 )
@@ -127,6 +159,7 @@ fn norm(v: &[f64]) -> f64 {
 }
 const RANK_EPS: f64 = 1e-9;
 const RESIDUAL: f64 = 1e-8;
+pub(super) const MAX_EQUATIONS: usize = 256;
 
 // Modified Gram-Schmidt with a second pass. Source order makes dependent
 // constraint reports deterministic. Test consistency only on the symbolic
@@ -208,6 +241,58 @@ fn conflicts(eqs: &[Equation]) -> Vec<usize> {
         }
     }
     Vec::new()
+}
+
+// The seed radius alone never bounds an arc: it can itself be the unknown.
+// Require an explicit dimension, two fixed points or a rigid distance.
+fn arc_conflict(
+    x: &[f64],
+    eqs: &[Equation],
+    groups: &[super::rigid::Group],
+) -> Option<(Vec<usize>, String)> {
+    let arcs = eqs
+        .iter()
+        .enumerate()
+        .filter_map(|(i, e)| match e.terms.as_slice() {
+            [(Term::ArcLength(a, b, o, _), _)] => Some((i, *a, *b, *o)),
+            _ => None,
+        });
+    for (i, a, b, o) in arcs {
+        for p in [a, b] {
+            let dimension = |term| {
+                eqs.iter()
+                    .enumerate()
+                    .find_map(|(k, e)| match e.terms.as_slice() {
+                        [(t, w)] if *t == term => Some((k, e.target / w)),
+                        _ => None,
+                    })
+            };
+            let radial = length(o, p);
+            let (mut proof, r) = if let Some((k, r)) = dimension(radial) {
+                (vec![k], r)
+            } else if let Some(g) = groups.iter().find(|g| g.fixes(radial)) {
+                let (u, v) = delta(x, o, p);
+                (g.equations.clone().collect(), u.hypot(v))
+            } else if let [Some((j, ox)), Some((k, oy)), Some((m, px)), Some((n, py))] =
+                [o, o + 1, p, p + 1].map(|v| dimension(Term::Coordinate(v)))
+            {
+                (vec![j, k, m, n], (px - ox).hypot(py - oy))
+            } else {
+                continue;
+            };
+            let circumference = std::f64::consts::TAU * r;
+            if eqs[i].target >= circumference {
+                proof.push(i);
+                proof.sort_unstable();
+                let reason = format!(
+                    "{}={} mm must be less than one circumference ({circumference} mm at radius {r} mm); use scircle for a full turn",
+                    eqs[i].label, eqs[i].target
+                );
+                return Some((proof, reason));
+            }
+        }
+    }
+    None
 }
 // Partition by structural dependencies, including derivatives that happen
 // to vanish at the seed. Free variables with no rows need no iteration.
@@ -383,13 +468,18 @@ pub(super) struct Solution {
     pub mobile: Vec<bool>,
     pub dependent: Vec<usize>,
     pub conflicts: Vec<usize>,
+    pub conflict_reason: Option<String>,
     pub residuals: Vec<f64>,
     pub status: SolveStatus,
     pub iterations: usize,
     pub components: usize,
 }
-pub(super) fn solve(mut x: Vec<f64>, eqs: &[Equation]) -> Result<Solution> {
-    if x.len() > 128 || eqs.len() > 256 {
+pub(super) fn solve(
+    mut x: Vec<f64>,
+    eqs: &[Equation],
+    rigid: &[super::rigid::Group],
+) -> Result<Solution> {
+    if x.len() > 128 || eqs.len() > MAX_EQUATIONS {
         return Err(Error::new(
             "E_BUDGET",
             "sketch exceeds 128 coordinates/radii or 256 scalar equations",
@@ -404,7 +494,33 @@ pub(super) fn solve(mut x: Vec<f64>, eqs: &[Equation]) -> Result<Solution> {
             "coordinate or dimension outside ±1e9",
         ));
     }
-    let conflicts = conflicts(eqs);
+    let (mut conflicts, mut conflict_reason) =
+        if let Some((indices, reason)) = arc_conflict(&x, eqs, rigid) {
+            (indices, Some(reason))
+        } else {
+            (conflicts(eqs), None)
+        };
+    if conflicts.is_empty() {
+        // A mismatched internal dimension cannot be repaired by changing pose.
+        // Never infer a conflict just from a failed nonlinear iteration.
+        'groups: for group in rigid {
+            for (i, e) in eqs.iter().enumerate() {
+                if !group.equations.contains(&i)
+                    && group.fixes_relation(e)
+                    && e.row(&x)?.f.abs() > RESIDUAL
+                {
+                    conflicts.extend(group.equations.clone());
+                    conflicts.push(i);
+                    conflicts.sort_unstable();
+                    conflict_reason = Some(format!(
+                        "{} contradicts the initial shape of {}; change group dimensions or membership",
+                        e.label, eqs[group.equations.start].label
+                    ));
+                    break 'groups;
+                }
+            }
+        }
+    }
     let groups = blocks(x.len(), eqs);
     let mut iterations = 0;
     for (cols, rows) in &groups {
@@ -439,6 +555,7 @@ pub(super) fn solve(mut x: Vec<f64>, eqs: &[Equation]) -> Result<Solution> {
         mobile,
         dependent: basis.dependent,
         conflicts,
+        conflict_reason,
         residuals,
         status,
         iterations,
@@ -456,6 +573,8 @@ mod tests {
             Term::Coordinate(3),
             length(0, 2),
             Term::Direction(0, 2),
+            Term::ArcLength(0, 2, 4, false),
+            Term::ArcLength(0, 2, 4, true),
             Term::Offset(2, 0, 4),
             Term::Offset(0, 2, 0),
             Term::Projection(0, 2, 4),

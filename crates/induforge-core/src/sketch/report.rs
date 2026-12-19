@@ -17,16 +17,23 @@ impl Sketch {
                 json!({"line":line,"xy":xy,"world":world,"free":[s.mobile[i],s.mobile[i+1]]});
         }
         for e in &m.entities {
-            let (kind, radius) = match e.curve {
-                Curve::Circle { r, .. } => ("circle", Some(s.x[r])),
-                Curve::Arc { a, center, .. } => {
-                    let (u, v) = delta(&s.x, center, a);
-                    ("arc", Some(u.hypot(v)))
+            let mut info = match e.curve {
+                Curve::Circle { r, .. } => json!({"kind":"circle", "radius":s.x[r]}),
+                Curve::Arc {
+                    a,
+                    b,
+                    center,
+                    clockwise,
+                } => {
+                    let (r, angle) = solver::arc_measure(&s.x, a, b, center, clockwise);
+                    json!({"kind":"arc", "radius":r, "clockwise":clockwise,
+                        "sweep_deg":angle.to_degrees(), "length":r*angle})
                 }
-                Curve::Line(..) => ("line", None),
+                Curve::Line(..) => json!({"kind":"line", "radius":null}),
             };
-            curves[&e.id] =
-                json!({"kind":kind,"line":e.line,"radius":radius,"construction":e.construction});
+            info["line"] = json!(e.line);
+            info["construction"] = json!(e.construction);
+            curves[&e.id] = info;
         }
         let mut max_mm = 0_f64;
         let mut max_rad = 0_f64;
@@ -65,13 +72,28 @@ impl Sketch {
         } else {
             &[]
         };
-        json!({
+        let mut out = json!({
             "chains":self.chains(), "status":s.status, "dof":s.dof, "rank":s.x.len()-s.dof,
             "components":s.components, "iterations":s.iterations, "points":points, "curves":curves,
             "movable":self.movable(), "references":refs, "equations":equations,
             "max_residual_mm":max_mm, "max_residual_rad":max_rad,
             "conflict":s.conflicts, "dependent":s.dependent, "redundant":redundant
-        })
+        });
+        if !m.rigid_groups.is_empty() {
+            out["rigid_groups"] = Json::Array(
+                m.rigid_groups
+                    .iter()
+                    .enumerate()
+                    .map(|(i, g)| {
+                        json!({
+                            "id":format!("rigid#{}",i+1), "line":g.line, "members":g.members,
+                            "first_equation":g.equations.start, "equation_count":g.equations.len()
+                        })
+                    })
+                    .collect(),
+            );
+        }
+        out
     }
 }
 
