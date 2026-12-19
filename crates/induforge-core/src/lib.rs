@@ -1,6 +1,9 @@
 mod analysis;
+mod assembly;
+mod datum;
 mod diagnostic;
 mod external;
+mod numeric;
 mod query;
 pub use query::{Axis, FaceQuery, FeatureType, Query};
 use session::BuildReport;
@@ -11,26 +14,34 @@ mod build;
 use induforge_kernel::{Format, Kernel, KernelError, MESH_TOL, Op};
 use induforge_lang::{Error, Result, Value, compile, invalid};
 use serde_json::{Value as Json, json};
-use std::{collections::BTreeMap, path::Path};
+use std::{collections::BTreeMap, path::Path, rc::Rc};
 
+struct Definition<S> {
+    expr: Value,
+    features: Vec<build::cache::Node<S>>,
+    local: Part<S>,
+}
 #[derive(Clone)]
 struct Part<S> {
-    expr: Value,
     solid: ValidatedSolid<S>,
-    features: Vec<build::cache::Node<S>>,
     tags: BTreeMap<String, u32>,
-    analysis: std::rc::Rc<analysis::Cache>,
+    analysis: Rc<analysis::Cache>,
 }
 
 pub mod session;
 pub struct Engine<K: Kernel> {
     kernel: K,
+    definitions: BTreeMap<String, Rc<Definition<K::Shape>>>,
+    assembly: Option<assembly::Assembly>,
+    // The sole world-space selection table for query, interference and export.
     parts: BTreeMap<String, Part<K::Shape>>,
 }
 impl<K: Kernel> Engine<K> {
     pub fn new(kernel: K) -> Self {
         Self {
             kernel,
+            definitions: BTreeMap::new(),
+            assembly: None,
             parts: BTreeMap::new(),
         }
     }
@@ -73,18 +84,21 @@ impl<K: Kernel> Engine<K> {
     }
     fn build(&mut self, source: String) -> Result<BuildReport> {
         let d = compile(source)?;
+        let assembly = assembly::Assembly::solve(&d)?;
         let mut next = BTreeMap::new();
         let mut rebuilt = vec![];
         let mut reused = BTreeMap::new();
         for (name, expr) in d.parts {
-            let part = if let Some(p) = self.parts.get(&name).filter(|p| p.expr == expr) {
+            let part = if let Some(p) = self.definitions.get(&name).filter(|p| p.expr == expr) {
                 p.clone()
             } else {
                 let mut b = build::Builder {
                     kernel: &self.kernel,
                     tags: BTreeMap::new(),
                     cache: build::cache::FeatureCache::new(
-                        self.parts.get(&name).map_or(&[], |p| p.features.as_slice()),
+                        self.definitions
+                            .get(&name)
+                            .map_or(&[], |p| p.features.as_slice()),
                     ),
                     budget: std::cell::Cell::new(32768),
                 };
@@ -99,19 +113,78 @@ impl<K: Kernel> Engine<K> {
                     .map_err(|e| e.at(line, &name))?;
                 rebuilt.push(name.clone());
                 reused.insert(name.clone(), b.cache.reused);
-                Part {
+                Rc::new(Definition {
                     expr,
-                    solid,
                     features: b.cache.nodes,
-                    tags: b.tags,
-                    analysis: Default::default(),
-                }
+                    local: Part {
+                        solid,
+                        tags: b.tags,
+                        analysis: Default::default(),
+                    },
+                })
             };
             next.insert(name, part);
         }
-        self.parts = next;
+        let mut visible = BTreeMap::new();
+        let summary = if let Some(scene) = &assembly {
+            let mut changed = vec![];
+            for (name, instance) in &scene.instances {
+                let definition = &next[&instance.definition];
+                let unchanged = self
+                    .assembly
+                    .as_ref()
+                    .and_then(|a| a.instances.get(name))
+                    .is_some_and(|old| {
+                        old.definition == instance.definition && old.pose == instance.pose
+                    })
+                    && !reused.contains_key(&instance.definition);
+                let part = if unchanged {
+                    self.parts[name].clone()
+                } else {
+                    changed.push(name.clone());
+                    let local = &definition.local;
+                    let pose = instance.pose;
+                    let op = Op::Place {
+                        origin: pose.origin(),
+                        u: pose.u(),
+                        v: pose.v(),
+                    };
+                    let line = d.instances[name].call()?.line;
+                    let shape = self
+                        .kernel
+                        .make(&op, &[local.solid.shape()], 0)
+                        .map_err(|e| diagnostic::query_error(e).at(line, name))?;
+                    let solid = ValidatedSolid::check(
+                        &self.kernel,
+                        shape,
+                        local.solid.report().feature_count,
+                    )
+                    .map_err(|e| e.at(line, name))?;
+                    Part {
+                        solid,
+                        tags: local.tags.clone(),
+                        analysis: Default::default(),
+                    }
+                };
+                visible.insert(name.clone(), part);
+            }
+            Some(Box::new(
+                scene.summary(next.keys().cloned().collect(), changed),
+            ))
+        } else {
+            visible.extend(
+                next.iter()
+                    .map(|(name, def)| (name.clone(), def.local.clone())),
+            );
+            None
+        };
+        // Publish all three together; no partial scene survives a failed placement.
+        self.definitions = next;
+        self.assembly = assembly;
+        self.parts = visible;
         Ok(BuildReport {
             valid: true,
+            assembly: summary,
             params: d.params,
             rebuilt,
             reused_features: reused,
@@ -128,9 +201,26 @@ impl<K: Kernel> Engine<K> {
         })
     }
     fn part(&self, name: &str) -> Result<&Part<K::Shape>> {
-        self.parts
-            .get(name)
-            .ok_or_else(|| invalid(format!("no such part: {name}")))
+        self.parts.get(name).ok_or_else(|| {
+            if let Some(scene) = &self.assembly {
+                let matches = scene
+                    .instances
+                    .iter()
+                    .filter(|(_, i)| i.definition == name)
+                    .map(|(n, _)| n.clone())
+                    .collect::<Vec<_>>();
+                let mut e = Error::selection(
+                    &format!("assembly/instances/{name}"),
+                    matches.len(),
+                    matches.into_iter(),
+                    "inspect kind=assembly and select an instance name, not a part definition",
+                );
+                e.reason = format!("not a visible instance: {name}");
+                e
+            } else {
+                invalid(format!("no such part: {name}"))
+            }
+        })
     }
     fn selected(&self, part: Option<&str>) -> Result<K::Shape> {
         if let Some(n) = part {
@@ -191,6 +281,16 @@ impl<K: Kernel> Engine<K> {
             return Err(invalid("use lint and query in separate requests"));
         }
         match q {
+            Query::Assembly {} => {
+                let scene = self
+                    .assembly
+                    .as_ref()
+                    .ok_or_else(|| invalid("no assembly; declare instance name=place(part)"))?;
+                if let Some(n) = part {
+                    self.part(n)?;
+                }
+                Ok(scene.inspect(part))
+            }
             Query::Distance { a, b } => {
                 if let Some(name) = part {
                     self.part(name)?;

@@ -3,7 +3,7 @@ param([string]$Package = $PSScriptRoot, [string]$Output)
 $ErrorActionPreference = 'Stop'
 $Package = (Resolve-Path -LiteralPath $Package).Path
 $manifest = Get-Content -Raw -Encoding UTF8 -LiteralPath "$Package/manifest.json" | ConvertFrom-Json
-$required = @('SKILL.md','README.md','verify.ps1','examples/plate.iforge','examples/shell-tray.iforge','examples/twin-reducer.iforge',
+$required = @('SKILL.md','README.md','verify.ps1','examples/plate.iforge','examples/shell-tray.iforge','examples/twin-reducer.iforge','examples/fixture.iforge',
               'docs/ForgeScript.md','docs/Agent.md',
               'docs/Build.md','grammar/ForgeScript.ebnf','licenses/cargo.json','licenses/OCCT_LGPL_EXCEPTION.txt','mcp-config.example.json')
 switch ($manifest.kind) {
@@ -99,9 +99,14 @@ try {
         '{"jsonrpc":"2.0","id":14,"method":"tools/call","params":{"name":"inspect","arguments":{"file":"twin-reducer.step","query":{"kind":"faces","type":"plane","wires":3}}}}'
         '{"jsonrpc":"2.0","id":15,"method":"tools/call","params":{"name":"inspect","arguments":{"file":"shell-tray.brep","query":{"kind":"faces","normal":"z","wires":2,"unique":true}}}}'
         '{"jsonrpc":"2.0","id":16,"method":"tools/call","params":{"name":"inspect","arguments":{"file":"twin-reducer.brep","query":{"kind":"faces","type":"plane","wires":3}}}}'
+        '{"jsonrpc":"2.0","id":17,"method":"tools/call","params":{"name":"eval","arguments":{"file":"fixture.iforge"}}}'
+        '{"jsonrpc":"2.0","id":18,"method":"tools/call","params":{"name":"eval","arguments":{"set":{"lift":3}}}}'
+        '{"jsonrpc":"2.0","id":19,"method":"tools/call","params":{"name":"inspect","arguments":{"query":{"kind":"assembly"}}}}'
+        '{"jsonrpc":"2.0","id":20,"method":"tools/call","params":{"name":"inspect","arguments":{"file":"fixture.step"}}}'
+        '{"jsonrpc":"2.0","id":21,"method":"tools/call","params":{"name":"inspect","arguments":{"file":"fixture.brep"}}}'
     )
     $replies = @($messages | & $exe mcp | ForEach-Object { $_ | ConvertFrom-Json })
-    if ($LASTEXITCODE -or $replies.Count -ne 16) { throw 'MCP transport failure' }
+    if ($LASTEXITCODE -or $replies.Count -ne 21) { throw 'MCP transport failure' }
     for ($i=0; $i -lt $replies.Count; $i++) {
         $reply = $replies[$i]
         if ($reply.id -ne $i+1 -or $reply.error -or ($reply.result.isError -and $reply.id -ne 6)) { throw "MCP request $($i+1) failed" }
@@ -120,6 +125,16 @@ try {
         $rim = $replies[$i].result.structuredContent
         $caps = $replies[$i+1].result.structuredContent
         if ($rim.count -ne 1 -or $caps.count -ne 2 -or $caps.revision -ne $draft.revision) { throw 'Shell/loft exchange or revision mismatch' }
+    }
+    $placed = $replies[16].result.structuredContent
+    $lifted = $replies[17].result.structuredContent
+    $poses = $replies[18].result.structuredContent
+    if ($placed.rebuilt.Count -ne 2 -or $placed.assembly.instances -ne 3 -or $lifted.rebuilt.Count -ne 0 -or
+        $lifted.assembly.changed_instances.Count -ne 1 -or $lifted.assembly.changed_instances[0] -ne 'pin_b' -or
+        $poses.dof -ne 2 -or $poses.drift_dof -ne 0 -or $poses.revision -ne $lifted.revision -or
+        [math]::Abs($poses.instances.pin_b.pose.origin[2]-3) -gt 0.001) { throw 'Static assembly solve or reuse failed' }
+    foreach ($i in 19,20) {
+        if ($replies[$i].result.structuredContent.asset.solids -ne 3) { throw 'Assembly exchange duplicated or lost an instance' }
     }
     Write-Host "PASS $($manifest.kind): $($manifest.files.Count) checksums, spec, doctor, $($examples.Count) examples, parameter replay, MCP. Output $work"
 } finally {

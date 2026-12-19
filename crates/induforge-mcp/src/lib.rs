@@ -15,7 +15,7 @@ fn tools() -> Value {
     let tool = |name: &str, description: &str, properties: Value, required: &[&str]| json!({"name":name,"description":description,"inputSchema":{"type":"object","properties":properties,"required":required,"additionalProperties":false}});
     json!({"tools":[
     tool("eval","Build full code/file or edit via set. Optional out exports on success. mm, degrees, Z up. param t=6; part p=box(80,60,t) | hole(d=8). For syntax and topics inspect topic=core.",json!({"code":string,"file":string,"set":{"type":"object","minProperties":1,"additionalProperties":{"type":"number"}},"out":paths,"view":view,"size":size,"part":string}),&[]),
-    tool("inspect","Read-only summary, lint or query {kind:features|adjacency|faces|edges|section|distance|interference|sketch}. Use part or external STEP/BREP file (member 1-based). For exact query fields request topic=inspection. See structuredContent for full precision.",json!({"file":string,"sha256":{"type":"string","pattern":"^[a-fA-F0-9]{64}$"},"member":{"type":"integer","minimum":1,"maximum":256},"part":string,"lint":{"type":"boolean"},"query":{"type":"object"},"topic":string}),&[]),
+    tool("inspect","Read-only summary, lint or query {kind:features|adjacency|faces|edges|section|distance|interference|assembly|sketch}. Use part or external STEP/BREP file (member 1-based). For exact query fields request topic=inspection. See structuredContent for full precision.",json!({"file":string,"sha256":{"type":"string","pattern":"^[a-fA-F0-9]{64}$"},"member":{"type":"integer","minimum":1,"maximum":256},"part":string,"lint":{"type":"boolean"},"query":{"type":"object"},"topic":string}),&[]),
     tool("tx","Named checkpoint or rollback, undo last revision, or reset session.",json!({"action":{"enum":["checkpoint","rollback","undo","reset"]},"tag":string}),&["action"]),
     tool("export","Save .iforge, exact STEP/BREP, STL or inline PNG. All parts unless part specified.",json!({"paths":paths,"part":string,"view":view,"size":size}),&["paths"])
     ]})
@@ -40,6 +40,9 @@ fn feedback(name: &str, data: &Value) -> String {
         if let Some(failures) = data.get("failures") {
             text.push_str(&format!("\n{failures}"));
         }
+        if let Some(mates) = e["assembly"].get("mates") {
+            text.push_str(&format!("\nmates: {mates}"));
+        }
         if let Some(selection) = e.get("selection") {
             text.push_str(&format!("\ncandidates: {}", selection["candidates"]));
         }
@@ -57,13 +60,29 @@ fn feedback(name: &str, data: &Value) -> String {
         return data.to_string();
     }
     let mut text = format!("OK rev={} valid=true", data["revision"]);
+    if let Some(a) = data.get("assembly") {
+        text.push_str(&format!(
+            "\n{} rebuilt={} changed={}",
+            feedback::assembly(a),
+            data["rebuilt"].as_array().map_or(0, Vec::len),
+            a["changed_instances"].as_array().map_or(0, Vec::len)
+        ));
+    }
     if let Some(changes) = data["changed"].as_object() {
         for (param, pair) in changes {
             text.push_str(&format!("\n~ {param}: {} -> {}", pair[0], pair[1]));
         }
     }
     if let Some(parts) = data["parts"].as_object() {
-        for (name, part) in parts {
+        let limit = if data.get("assembly").is_some() {
+            8
+        } else {
+            parts.len()
+        };
+        if parts.len() > limit {
+            text.push_str("\nfirst 8 instances:");
+        }
+        for (name, part) in parts.iter().take(limit) {
             let size = (0..3)
                 .map(|i| {
                     let value = part["size"][i].as_f64().unwrap_or_default();
@@ -76,6 +95,9 @@ fn feedback(name: &str, data: &Value) -> String {
                 .join(",");
             let volume = part["volume"].as_f64().unwrap_or_default();
             text.push_str(&format!("\n{name} [{size}] mm {volume:.6} mm³"));
+            if data.get("assembly").is_some() && part["centroid"].is_array() {
+                text.push_str(&format!(" center={}", feedback::vector(&part["centroid"])));
+            }
             if let Some(prev) = part["previous_volume"].as_f64() {
                 text.push_str(&format!(" ({:+.2}%)", (volume / prev - 1.) * 100.));
             }

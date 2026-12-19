@@ -3,7 +3,7 @@
    declarations unless a semicolon is present. Expressions may span lines. *)
 source      = declaration, { separator, declaration }, [ ";" ] ;
 separator   = ";" | ? a line break between complete declarations ? ;
-declaration = ("param" | "let" | "part"), name, "=", expression ;
+declaration = ("param" | "let" | "part" | "instance" | "mate"), name, "=", expression ;
 expression  = sum, { "|", call } ;
 sum         = product, { ("+" | "-"), product } ;
 product     = unary, { ("*" | "/"), unary } ;
@@ -11,7 +11,7 @@ unary       = ("+" | "-"), unary | power ;
 power       = atom, [ "^", unary ] ;
 atom        = number | name | call | "(", [ items ], ")" | "[", [ items ], "]" ;
 items       = expression, { ",", expression }, [ "," ] ;
-call        = (name | sketch_op | constraint_op | section_op | shell_op), "(", [ argument, { ",", argument }, [ "," ] ], ")" ;
+call        = (name | sketch_op | constraint_op | section_op | shell_op | assembly_op), "(", [ argument, { ",", argument }, [ "," ] ], ")" ;
 argument    = [ name, comparison ], expression ;
 comparison  = "=" | "<" | ">" | "<=" | ">=" ;
 number      = (digits, [ ".", [ digits ] ] | ".", digits),
@@ -29,6 +29,18 @@ comment     = "#", { ? any UTF-8 character except LF ? } ;
 sketch_op   = "sketch" | "pt" | "segment" | "sarc" | "scircle" | "region" ;
 section_op  = "datum" | "section" | "path" | "sweep" | "loft" ;
 shell_op    = "shell" | "faces" ;
+assembly_op = "place" | "ground" | "mate_point" | "mate_plane" | "mate_axis"
+            | "mate_parallel" | "mate_angle" | "mate_offset" ;
+(* instance name = place(part,[at],[axis],[angle],[frame])
+   mate name = ground(a) or one of:
+   mate_point(a,b,[pa],[pb]), mate_plane(a,b,da,db,[pa],[pb],[offset],[flip]),
+   mate_axis(a,b,da,db,[pa],[pb],[flip]), mate_parallel(a,b,da,db,[flip]),
+   mate_angle(a,b,da,db,value), mate_offset(a,b,da,value,[pa],[pb]).
+   part names a part definition; a,b are distinct instance names. At least
+   one instance makes parts definitions only. frame excludes at/axis/angle.
+   Points are local XYZ triples; directions are x/y/z or nonzero triples.
+   Plane normals oppose by default, axes and parallel directions agree.
+   flip reverses that sense. Offsets are (world B - world A) along world da. *)
 constraint_op = "fix" | "coincident" | "horizontal" | "vertical"
               | "dx" | "dy" | "distance" | "direction" | "radius"
               | "parallel" | "perpendicular" | "collinear" | "angle"

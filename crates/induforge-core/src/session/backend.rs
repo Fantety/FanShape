@@ -12,6 +12,8 @@ pub struct BuildReport {
     pub params: Params,
     pub parts: BTreeMap<String, ShapeSummary>,
     pub rebuilt: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assembly: Option<Box<crate::assembly::Summary>>,
     pub validation: BTreeMap<String, ValidationReport>,
     pub reused_features: BTreeMap<String, usize>,
 }
@@ -27,12 +29,31 @@ pub enum Response {
 impl BuildReport {
     // A receipt must describe the whole committed model, not a partial diff.
     fn complete(&self) -> bool {
-        self.valid
-            && !self.parts.is_empty()
-            && self.parts.keys().eq(self.validation.keys())
-            // Engine visits part definitions in BTreeMap order, once each.
-            && self.rebuilt.iter().eq(self.reused_features.keys())
-            && self.rebuilt.iter().all(|n| self.parts.contains_key(n))
+        if !self.valid
+            || self.parts.is_empty()
+            || !self.parts.keys().eq(self.validation.keys())
+            || !self.rebuilt.iter().eq(self.reused_features.keys())
+        {
+            return false;
+        }
+        let Some(a) = &self.assembly else {
+            return self.rebuilt.iter().all(|n| self.parts.contains_key(n));
+        };
+        // In instance mode the rebuild list names definitions, never occurrences.
+        a.instances == self.parts.len()
+            && !a.definitions.is_empty()
+            && a.definitions.windows(2).all(|w| w[0] < w[1])
+            && a.definitions.iter().all(|n| !self.parts.contains_key(n))
+            && self
+                .rebuilt
+                .iter()
+                .all(|n| a.definitions.binary_search(n).is_ok())
+            && a.changed_instances
+                .iter()
+                .all(|n| self.parts.contains_key(n))
+            && a.changed_instances.windows(2).all(|w| w[0] < w[1])
+            && a.drift_dof <= a.dof
+            && a.dof <= 6 * a.instances
     }
 }
 impl Response {
@@ -131,6 +152,8 @@ impl<K: Kernel> Backend for Engine<K> {
                 .map(Response::Report),
             Request::Clear => {
                 self.parts.clear();
+                self.definitions.clear();
+                self.assembly = None;
                 Ok(Response::Cleared)
             }
             Request::Inspect { part, lint, query } => self

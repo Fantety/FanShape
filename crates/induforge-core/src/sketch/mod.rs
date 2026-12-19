@@ -1,13 +1,12 @@
 //! Constraint-driven planar geometry. All names are local to a single sketch.
 mod constraints;
-mod frame;
 mod report;
 pub(crate) use report::inspect;
 mod region;
 pub(crate) use region::Boundaries;
 mod rigid;
 mod solver;
-pub(crate) use frame::read as read_frame;
+use crate::datum::read as read_frame;
 use induforge_kernel::geometry::Frame;
 use induforge_kernel::{Kernel, Op, TOL};
 use induforge_lang::{Call, Error, Result, Value, invalid};

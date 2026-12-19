@@ -283,6 +283,21 @@ void dispatch(Reply *res, Operation op, const Shape *const *input, size_t n,
       check(f.IsDone(), "chamfer failed");
       result = history(f, src, tag);
     }
+  } else if (op == Operation::place) {
+    check(detailed && n == 1 && count == 12, Status::Feature,
+          "place expects one shape and a rigid frame");
+    gp_Trsf t;
+    t.SetValues(v(3), v(6), v(9), v(0), v(4), v(7), v(10), v(1), v(5), v(8),
+                v(11), v(2));
+    check(!t.IsNegative() && std::abs(t.ScaleFactor() - 1) < 1e-12,
+          Status::Feature, "invalid rigid transform");
+    // A distinct location per occurrence, including coincident instances.
+    // Use the same location datum for tags so IsSame still finds each edge.
+    const TopLoc_Location location(t);
+    result = shape(0);
+    result.body.Move(location);
+    for (auto &entry : result.tags)
+      entry.first.Move(location);
   } else if (op == Operation::move || op == Operation::rotate ||
              op == Operation::mirror) {
     gp_Trsf t;

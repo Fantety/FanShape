@@ -56,6 +56,13 @@ impl Kernel for OcctKernel {
                 (name, v)
             }
             Op::Extrude(v) => (Operation::Extrude, v.to_vec()),
+            Op::Place { origin, u, v } => {
+                let f = geometry::Frame::new(*origin, *u, *v).ok_or("invalid instance frame")?;
+                (
+                    Operation::Place,
+                    [f.origin(), f.u(), f.v(), f.normal()].concat(),
+                )
+            }
             Op::Move(v) => (Operation::Move, v.to_vec()),
             Op::Mirror(v) => (Operation::Mirror, v.to_vec()),
             Op::Rotate(a, d) | Op::Revolve(a, d) => {

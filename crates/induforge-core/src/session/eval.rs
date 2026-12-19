@@ -23,13 +23,33 @@ impl BuildReport {
                 params[k] = json!([prev, v]);
             }
         }
-        for name in &self.rebuilt {
+        let changed = self
+            .assembly
+            .as_ref()
+            .map_or(&self.rebuilt, |a| &a.changed_instances);
+        for name in changed {
             if let Some(cur) = self.parts.get(name) {
                 let prev = old.parts.get(name).map(|s| s.volume);
                 parts[name] = json!({"size":cur.size,"volume":cur.volume,"previous_volume":prev});
+                if self.assembly.is_some() {
+                    parts[name]["centroid"] = json!(cur.centroid);
+                }
             }
         }
-        json!({"valid":self.valid,"changed":params,"parts":parts,"validation":self.validation,"reused_features":self.reused_features})
+        let mut reply = json!({"valid":self.valid,"changed":params,"parts":parts,"reused_features":self.reused_features});
+        if let Some(scene) = &self.assembly {
+            reply["assembly"] = json!(scene);
+            reply["rebuilt"] = json!(self.rebuilt);
+            reply["validation"] = json!(
+                changed
+                    .iter()
+                    .map(|n| (n, &self.validation[n]))
+                    .collect::<BTreeMap<_, _>>()
+            );
+        } else {
+            reply["validation"] = json!(self.validation);
+        }
+        reply
     }
 }
 impl<B: Backend> Session<B> {

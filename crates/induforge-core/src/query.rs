@@ -47,6 +47,7 @@ pub enum Query {
         #[serde(default = "page_size")]
         limit: usize,
     },
+    Assembly {},
     Edges {},
     Section {
         #[serde(default)]
@@ -349,6 +350,7 @@ mod tests {
     fn queries_round_trip_through_the_worker_schema() {
         for q in [
             json!("edges"),
+            json!({"kind":"assembly"}),
             json!("faces"),
             json!("section"),
             json!("features"),

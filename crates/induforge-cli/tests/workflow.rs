@@ -896,3 +896,117 @@ fn shells_and_lofted_passages_survive_exchange_and_failed_edits() {
     );
     assert_eq!(m.call("inspect", json!({}))["parts"], first["parts"]);
 }
+
+#[test]
+fn assembly_edits_export_and_replay_preserve_only_committed_occurrences() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut m = Mcp::new(dir.path());
+    let src = include_str!("../../../examples/fixture.iforge");
+    let help = m.call("inspect", json!({"topic":"assembly"}));
+    assert!(
+        help["spec"]
+            .as_str()
+            .unwrap()
+            .contains("mate_plane(a,b,da,db,pa?,pb?,offset?,flip?)")
+    );
+    let first = m.call("eval", json!({"code":src}));
+    assert_eq!(first["assembly"]["dof"], 2, "{first}");
+    m.call("tx", json!({"action":"checkpoint","tag":"seated"}));
+    let edit = m.call(
+        "eval",
+        json!({"set":{"lift":4},"out":["fixture.step","fixture.brep","fixture.iforge"]}),
+    );
+    assert_eq!(edit["rebuilt"], json!([]), "{edit}");
+    assert_eq!(edit["assembly"]["changed_instances"], json!(["pin_b"]));
+    let query = json!({"query":{"kind":"assembly"}});
+    let info = m.rpc("tools/call", json!({"name":"inspect","arguments":query}));
+    let summary = info["content"][0]["text"].as_str().unwrap();
+    assert!(
+        summary.contains("DOF=2 drift=0")
+            && summary.contains("pin_b: dowel")
+            && !summary.contains("rank_gain"),
+        "{summary}"
+    );
+    let valid = &info["structuredContent"];
+    assert_eq!(valid["mates"]["bore_b"]["rank_gain"], 4);
+    assert!(
+        (valid["instances"]["pin_b"]["pose"]["origin"][2]
+            .as_f64()
+            .unwrap()
+            - 4.)
+            .abs()
+            < 1e-6
+    );
+    for file in ["fixture.step", "fixture.brep"] {
+        let facts = m.call("inspect", json!({"file":file}));
+        assert_eq!(facts["asset"]["solids"], 3, "{facts}");
+        for id in ["base", "pin_a", "pin_b"] {
+            let c = &m.call("inspect", json!({"part":id}))["parts"][id]["centroid"];
+            assert!(
+                facts["members"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(
+                        |part| (0..3).all(|k| (part["summary"]["centroid"][k].as_f64().unwrap()
+                            - c[k].as_f64().unwrap())
+                        .abs()
+                            < 0.001)
+                    )
+            );
+        }
+    }
+    let single = m.call("export", json!({"paths":["single.brep"],"part":"pin_b"}));
+    assert_eq!(single["exports"], json!(["single.brep"]));
+    assert_eq!(
+        m.call("inspect", json!({"file":"single.brep"}))["asset"]["solids"],
+        1
+    );
+    assert!(
+        m.call(
+            "inspect",
+            json!({"file":"single.brep","query":{"kind":"assembly"}})
+        )["error"]
+            .is_object()
+    );
+    let bad = m.call(
+        "eval",
+        json!({"code":format!("{src}\nmate jam=mate_offset(base,pin_b,z,7)")}),
+    );
+    assert_eq!(bad["error"]["code"], "E_ASSEMBLY_CONFLICT", "{bad}");
+    assert_eq!(bad["error"]["assembly"]["mates"], json!(["jam", "seat_b"]));
+    assert_eq!(bad["state_changed"], false);
+    stop_test_worker(&m);
+    let failed = m.call("eval", json!({"set":{"lift":10}}));
+    assert_eq!(failed["error"]["code"], "E_KERNEL");
+    assert_eq!(failed["revision"], 2);
+    assert_eq!(&m.call("inspect", query.clone()), valid);
+    assert_eq!(m.call("tx", json!({"action":"undo"}))["revision"], 3);
+    assert_eq!(m.call("inspect", query.clone())["params"]["lift"], 0.);
+    assert_eq!(
+        m.call("eval", json!({"file":"fixture.iforge"}))["params"]["lift"],
+        4.
+    );
+    assert_eq!(
+        m.call("tx", json!({"action":"rollback","tag":"seated"}))["revision"],
+        5
+    );
+    assert_eq!(m.call("inspect", query)["params"]["lift"], 0.);
+    let cli = Command::new(EXE)
+        .current_dir(dir.path())
+        .args([
+            "inspect",
+            "fixture.iforge",
+            "--part",
+            "pin_b",
+            "--query",
+            r#"{"kind":"assembly"}"#,
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(cli.status.success());
+    let data: Json = serde_json::from_slice(&cli.stdout).unwrap();
+    assert_eq!(data["instances"].as_object().unwrap().len(), 1);
+    assert_eq!(data["instances"]["pin_b"], valid["instances"]["pin_b"]);
+}

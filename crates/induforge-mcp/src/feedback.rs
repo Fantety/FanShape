@@ -15,7 +15,7 @@ fn num(n: &Value) -> String {
         .trim_end_matches('.')
         .into()
 }
-fn vector(v: &Value) -> String {
+pub(super) fn vector(v: &Value) -> String {
     let Some(values) = v.as_array() else {
         return num(v);
     };
@@ -140,7 +140,62 @@ fn sketch(data: &Value) -> Option<String> {
     Some(text)
 }
 
+pub(super) fn assembly(data: &Value) -> String {
+    let n = data["instances"].as_object().map_or_else(
+        || data["instances"].as_u64().unwrap_or(0) as usize,
+        |v| v.len(),
+    );
+    let mut text = format!(
+        "assembly {n} instances DOF={} drift={}",
+        data["dof"], data["drift_dof"]
+    );
+    if let Some(ids) = data["redundant"].as_array().filter(|ids| !ids.is_empty()) {
+        text.push_str(&format!(
+            " redundant={} ({})",
+            ids.len(),
+            ids.iter()
+                .take(4)
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>()
+                .join(",")
+        ));
+    }
+    text
+}
 pub(super) fn inspect(data: &Value) -> Option<String> {
+    if let Some(instances) = data["instances"].as_object() {
+        let mut text = assembly(data);
+        for (name, i) in instances.iter().take(8) {
+            let pose = &i["pose"];
+            text.push_str(&format!(
+                "\n{name}: {}{} at={} mm X={} Z={}",
+                i["definition"].as_str()?,
+                if i["grounded"] == true { " fixed" } else { "" },
+                vector(&pose["origin"]),
+                axis(&pose["u"]),
+                axis(&pose["normal"])
+            ));
+        }
+        if instances.len() > 8 {
+            text.push_str("\n… use part to focus");
+        }
+        return Some(text);
+    }
+    if let Some(parts) = data["parts"].as_object().filter(|items| items.len() > 8) {
+        let mut text = format!(
+            "rev={} {} solids; first 8 (see structuredContent)",
+            data["revision"],
+            parts.len()
+        );
+        for (name, item) in parts.iter().take(8) {
+            text.push_str(&format!(
+                "\n{name} size={} center={} mm",
+                vector(&item["size"]),
+                vector(&item["centroid"])
+            ));
+        }
+        return Some(text);
+    }
     if data["equations"].is_array() {
         return sketch(data);
     }

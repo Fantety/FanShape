@@ -250,8 +250,14 @@ pub fn parse(s: &str) -> Result<BTreeMap<String, Def>> {
     while !p.peek().is_empty() {
         let line = p.token().line;
         let decl = p.name()?;
-        if !matches!(decl.as_str(), "param" | "let" | "part") {
-            return Err(Error::parse(line, "expected param, let or part"));
+        if !matches!(
+            decl.as_str(),
+            "param" | "let" | "part" | "instance" | "mate"
+        ) {
+            return Err(Error::parse(
+                line,
+                "expected param, let, part, instance or mate",
+            ));
         }
         let name = p.name()?;
         p.need("=")?;

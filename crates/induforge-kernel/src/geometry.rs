@@ -34,7 +34,7 @@ pub fn canonical(v: Vector3) -> Vector3 {
     }
 }
 
-#[derive(Debug, Clone, Copy, Serialize)]
+#[derive(Debug, Clone, Copy, Serialize, PartialEq)]
 pub struct Frame {
     origin: Point3,
     u: Vector3,
@@ -54,6 +54,25 @@ impl Frame {
             v: cross(normal, u),
             normal,
         })
+    }
+    /// Right-handed rotation about the local origin, followed by translation.
+    pub fn axis_angle(origin: Point3, axis: Vector3, radians: f64) -> Option<Self> {
+        let axis = unit(axis)?;
+        let (s, c) = radians.sin_cos();
+        let rotate = |p: Vector3| {
+            along(
+                along(p.map(|x| x * c), cross(axis, p), s),
+                axis,
+                dot(axis, p) * (1. - c),
+            )
+        };
+        Self::new(origin, rotate([1., 0., 0.]), rotate([0., 1., 0.]))
+    }
+    pub fn u(self) -> Vector3 {
+        self.u
+    }
+    pub fn v(self) -> Vector3 {
+        self.v
     }
     pub fn from_normal(origin: Point3, normal: Vector3) -> Option<Self> {
         let n = unit(normal)?;

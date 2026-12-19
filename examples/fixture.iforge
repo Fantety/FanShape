@@ -1,0 +1,18 @@
+# Locating fixture. Each round pin deliberately retains one free spin.
+param pitch = 48
+param lift = 0
+param tilt = 0
+param diameter = 8
+let half = pitch/2
+part plate = box(pitch+32,36,8,z0=-8) | fillet(vertical,5)
+  | hole(d=8.4,at=[(-half,0),(half,0)],tag=bores)
+part dowel = cyl(d=diameter,h=20,z0=-8) | add(cyl(7,4,z0=0)) | chamfer(top_outer,0.6)
+
+instance base = place(plate,axis=y,angle=tilt)
+instance pin_a = place(dowel,at=(-half,0,2))
+instance pin_b = place(dowel,at=(half,0,2))
+mate anchor = ground(base)
+mate bore_a = mate_axis(base,pin_a,z,z,pa=(-half,0,0))
+mate seat_a = mate_plane(base,pin_a,z,(0,0,-1))
+mate bore_b = mate_axis(base,pin_b,z,z,pa=(half,0,0))
+mate seat_b = mate_plane(base,pin_b,z,(0,0,-1),offset=lift)

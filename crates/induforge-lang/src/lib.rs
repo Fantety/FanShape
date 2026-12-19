@@ -16,6 +16,11 @@ pub struct Selection {
     pub candidates: Vec<String>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MateDiagnostic {
+    pub object_path: String,
+    pub mates: Vec<String>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Error {
     pub code: String,
     pub line: usize,
@@ -24,12 +29,18 @@ pub struct Error {
     pub suggestion: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub selection: Option<Box<Selection>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assembly: Option<Box<MateDiagnostic>>,
 }
 impl Error {
     pub fn new(code: &str, reason: impl Into<String>) -> Self {
         let suggestion = match code {
             "E_SKETCH" | "E_SKETCH_OPEN" | "E_SKETCH_DEGENERATE" => {
                 "inspect the sketch, check endpoints, radii and frame"
+            }
+            "E_ASSEMBLY_CONFLICT" => "correct incompatible mates or release a grounded instance",
+            "E_ASSEMBLY_CONVERGENCE" => {
+                "check mate directions, flip and initial poses; isolate the indicated mates"
             }
             "E_SKETCH_DOF" => "constrain the movable coordinates reported by inspect kind=sketch",
             "E_SKETCH_CONFLICT" => "remove or correct the conflicting dimensions",
@@ -64,6 +75,7 @@ impl Error {
             reason: reason.into(),
             suggestion: suggestion.into(),
             selection: None,
+            assembly: None,
         }
     }
     pub fn selection(
@@ -183,6 +195,9 @@ pub struct Design {
     pub source: String,
     pub params: Params,
     pub parts: BTreeMap<String, Value>,
+    pub instances: BTreeMap<String, Value>,
+    /// In declaration order for deterministic redundancy diagnostics.
+    pub mates: Vec<(String, Value)>,
 }
 pub fn set(source: &str, changes: &Params) -> Result<String> {
     let defs = parser::parse(source)?;
@@ -410,6 +425,8 @@ pub fn compile(source: String) -> Result<Design> {
     };
     let mut params = Params::new();
     let mut parts = BTreeMap::new();
+    let mut instances = BTreeMap::new();
+    let mut mates = vec![];
     for (key, d) in &defs {
         let v = g.resolve(key)?;
         match d.decl.as_str() {
@@ -422,9 +439,52 @@ pub fn compile(source: String) -> Result<Design> {
                 }
                 parts.insert(key.clone(), v);
             }
+            "instance" | "mate" => {
+                let instance = d.decl == "instance";
+                let expected = if instance {
+                    registry::Output::Instance
+                } else {
+                    registry::Output::Mate
+                };
+                if v.output() != Some(expected) {
+                    return Err(invalid(
+                        "instance requires place(...); mate requires a mate operation",
+                    )
+                    .at(d.expr.line, key));
+                }
+                let call = v.call()?;
+                let refs: &[&str] = if instance {
+                    &["part"]
+                } else if call.name == "ground" {
+                    &["a"]
+                } else {
+                    &["a", "b"]
+                };
+                let kind = if instance { "part" } else { "instance" };
+                for field in refs {
+                    let name = call.arg(field)?.symbol()?;
+                    if !defs.get(name).is_some_and(|def| def.decl == kind) {
+                        return Err(
+                            Error::new("E_DEPENDENCY", format!("expected {kind}: {name}"))
+                                .at(d.expr.line, key),
+                        );
+                    }
+                }
+                if instance {
+                    instances.insert(key.clone(), v);
+                } else {
+                    if call.args.get("b") == call.args.get("a") {
+                        return Err(
+                            invalid("mate requires distinct instances").at(d.expr.line, key)
+                        );
+                    }
+                    mates.push((key.clone(), v));
+                }
+            }
             _ => (),
         }
     }
+    mates.sort_by_key(|(key, _)| defs[key].expr.span.start);
     if parts.is_empty() {
         return Err(invalid("declare at least one part"));
     }
@@ -432,11 +492,40 @@ pub fn compile(source: String) -> Result<Design> {
         source,
         params,
         parts,
+        instances,
+        mates,
     })
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn assembly_references_are_typed_declarations_not_geometry_aliases() {
+        let d = compile(
+            "mate anchor=ground(x); instance x=place(y,axis=z); param z=5;part y=box(1,2,z)".into(),
+        )
+        .unwrap();
+        assert_eq!(
+            d.instances["x"].call().unwrap().symbol("axis", "").unwrap(),
+            "z"
+        );
+        assert_eq!(d.mates[0].0, "anchor");
+        for bad in [
+            "instance i=p",
+            "instance i=place(missing)",
+            "mate m=ground(p)",
+            "mate m=place(p)",
+            "part q=place(p)",
+            "instance i=place(p);part q=i|move(1,0,0)",
+            "instance i=place(p);mate m=mate_point(i,i)",
+            "instance i=place(p);mate m=mate_axis(i,p,x,z)",
+            "instance i=place(p,axis=3)",
+            "instance i=place(p);instance j=place(i)",
+            "instance i=place(p);mate m=mate_point(i,missing)",
+        ] {
+            assert!(compile(format!("part p=cyl(3,5);{bad}")).is_err(), "{bad}");
+        }
+    }
     #[test]
     fn changes() {
         let s = "# 尺寸\nparam t = 3 # mm\nparam b=2^3+sin(90)+t\npart a=box(2, b,t)";

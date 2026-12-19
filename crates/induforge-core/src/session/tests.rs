@@ -32,6 +32,7 @@ fn receipt(t: f64) -> BuildReport {
     };
     BuildReport {
         valid: true,
+        assembly: None,
         params: BTreeMap::from([("t".into(), t)]),
         parts: BTreeMap::from([("p".into(), shape)]),
         rebuilt: vec!["p".into()],
@@ -126,4 +127,33 @@ fn worker_does_not_accept_a_different_response_kind() {
             .check_response(serde_json::from_slice(&data).unwrap())
             .is_ok()
     );
+}
+
+#[test]
+fn assembly_receipts_separate_rebuilt_definitions_and_changed_instances() {
+    let mut report = receipt(1.);
+    report.rebuilt = vec!["stock".into()];
+    report.reused_features = BTreeMap::from([("stock".into(), 0)]);
+    report.assembly = Some(Box::new(crate::assembly::Summary {
+        definitions: vec!["stock".into()],
+        instances: 1,
+        changed_instances: vec!["p".into()],
+        dof: 6,
+        drift_dof: 6,
+        redundant: vec![],
+    }));
+    let request = Request::Build(String::new());
+    let check = |r: &BuildReport| {
+        let copy = serde_json::from_value(json!(r)).unwrap();
+        request.check_response(Response::Built(copy)).is_ok()
+    };
+    assert!(check(&report));
+    report.assembly.as_mut().unwrap().instances = 2;
+    assert!(!check(&report));
+    report.assembly.as_mut().unwrap().instances = 1;
+    report.assembly.as_mut().unwrap().changed_instances = vec!["stock".into()];
+    assert!(!check(&report));
+    report.assembly.as_mut().unwrap().changed_instances.clear();
+    report.assembly.as_mut().unwrap().definitions = vec!["other".into()];
+    assert!(!check(&report));
 }

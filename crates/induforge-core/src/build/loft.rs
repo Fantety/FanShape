@@ -72,7 +72,7 @@ impl<K: Kernel> Builder<'_, K> {
         let (profile, frame, ids) = if c.name == "section" {
             (
                 c.arg("profile")?,
-                crate::sketch::read_frame(c)?,
+                crate::datum::read(c)?,
                 c.args.get("holes"),
             )
         } else {

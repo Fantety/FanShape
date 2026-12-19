@@ -15,6 +15,7 @@ $plate = Get-Content -Raw -Encoding UTF8 "$root/examples/plate.iforge"
 $sector = Get-Content -Raw -Encoding UTF8 "$root/examples/sketch-sector.iforge"
 $tray = Get-Content -Raw -Encoding UTF8 "$root/examples/shell-tray.iforge"
 $adapter = Get-Content -Raw -Encoding UTF8 "$root/examples/twin-reducer.iforge"
+$fixture = Get-Content -Raw -Encoding UTF8 "$root/examples/fixture.iforge"
 $scene = $plate + "`n" + (Get-Content -Raw -Encoding UTF8 "$root/examples/enclosure.iforge")
 $timings = [ordered]@{}
 $messages = [ordered]@{}
@@ -38,7 +39,7 @@ function Invoke-Protocol([string]$Method, [hashtable]$Parameters, [string]$Label
         if (!$data.result.isError -or $data.result.structuredContent.state_changed) { throw 'invalid design committed' }
         $stats.expectedFailures++
     } elseif ($data.result.isError) { throw $data.result.content[0].text }
-    if ($Label -in 'firstEval','edit','invalid','featuresCold','featuresWarm','adjacency','externalFeatures','sketchDraft','sectorEdit','shellModel','loftPassages' -and !$messages.Contains($Label)) {
+    if ($Label -in 'firstEval','edit','invalid','featuresCold','featuresWarm','adjacency','externalFeatures','sketchDraft','sectorEdit','shellModel','loftPassages','assemblyBuild','assemblyEdit','assemblyInspect' -and !$messages.Contains($Label)) {
         $messages[$Label] = $data.result.content[0].text
         $structured = ConvertTo-Json -InputObject $data.result.structuredContent -Depth 20 -Compress
         $structuredBytes[$Label] = [Text.Encoding]::UTF8.GetByteCount($structured)
@@ -104,6 +105,12 @@ try {
         $body = Invoke-Tool eval @{code=$adapter} loftPassages
         $net = [math]::PI * 36/3 * ((24*24 + 24*18 + 18*18) - 2*(6*6 + 6*4 + 4*4))
         if ([math]::Abs($body.parts.reducer.volume / $net - 1) -gt 1e-6) { throw 'Loft volume mismatch' }
+        $placed = Invoke-Tool eval @{code=$fixture} assemblyBuild
+        if ($placed.assembly.instances -ne 3 -or $placed.assembly.dof -ne 2 -or $placed.rebuilt.Count -ne 2) { throw 'Assembly definition/instance mismatch' }
+        $lifted = Invoke-Tool eval @{set=@{lift=3}} assemblyEdit
+        if ($lifted.rebuilt.Count -ne 0 -or $lifted.assembly.changed_instances.Count -ne 1 -or $lifted.assembly.changed_instances[0] -ne 'pin_b') { throw 'Placement rebuilt a definition or another instance' }
+        $poses = Invoke-Tool inspect @{query=@{kind='assembly'}} assemblyInspect
+        if ($poses.drift_dof -ne 0 -or $poses.revision -ne $lifted.revision -or [math]::Abs($poses.instances.pin_b.pose.origin[2]-3) -gt 0.001) { throw 'Solved instance mismatch' }
     }
     $null = Invoke-Tool eval @{code=$scene} ''
     for($i=0; $i -lt 32; $i++){ $null = Invoke-Tool eval @{set=@{width=140+($i%2)}} warmEdit }

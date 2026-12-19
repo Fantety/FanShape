@@ -62,6 +62,19 @@ part plate = box(width, length, thickness)
 .\induforge.exe eval examples\sketch-sector.iforge --set travel=104 --out sector.step
 ```
 
+## 静态装配
+
+[定位夹具](examples/fixture.iforge)用两个零件定义生成三个实例。`ground` 固定底板，同轴和贴合配合定位两根销。`lift` 只抬起其中一根，`tilt` 改变整个夹具的姿态。可用[装配查询](docs/Agent.md#静态装配检查)查看位姿、整体漂移、自由度和冗余配合。下例使用 PowerShell 7.3+：
+
+```powershell
+.\induforge.exe spec --topic assembly
+.\induforge.exe eval examples\fixture.iforge --set lift=3 --save raised.iforge --out raised.step
+.\induforge.exe inspect raised.iforge --query '{"kind":"assembly"}' --json
+.\induforge.exe inspect raised.iforge --query '{"kind":"interference","a":"base","b":"pin_b"}' --json
+```
+
+只有声明 `instance` 才启用装配模式。此时按实例名查询和导出，定义不重复输出。配合不代替干涉检查，也不进行运动仿真。
+
 ## 抽壳、扫掠、放样与检查
 
 用 `box(80,50,26) | shell(2)` 创建顶面开口的等厚壳。见[圆角托盘](examples/shell-tray.iforge)和[双通道变径件](examples/twin-reducer.iforge)：`section(...,holes=[a,b])` 按局部曲线 ID 显式对应不同截面的孔。
@@ -106,4 +119,4 @@ Agent 可以直接读取用户指定的 STEP/BREP，或在当前设计中查询�
 
 ## 适用范围
 
-首版覆盖机械零件的精确实体、参数化迭代和工程交换。机械加工工作面限于六个轴向平面。约束草图拉伸可指定任意正交坐标系，支持多闭环、嵌套孔及显式选区。固定截面扫掠需要开放相切路径，放样要求各截面孔数相同、孔环一一对应。等厚抽壳支持多开口及向内、向外偏置。语义选面和选边会在重建时重新求值，特征标签只追踪仍可识别的后继边。当前没有永久拓扑命名、装配约束、FCStd、GUI 或通用外部模型编辑。提交前检查几何有效性、拓扑、自交和测量一致性。`inspect` 的 `validation` 提供各零件的积分误差估计和内核警告。孔、槽和型腔加工要求封闭入口，数值深度要求完整底面，开口加工使用 `cut`。制造可行性和机械强度需要另行评估。
+首版覆盖机械零件的精确实体、参数化迭代和工程交换。机械加工工作面限于六个轴向平面。约束草图拉伸可指定任意正交坐标系，支持多闭环、嵌套孔及显式选区。固定截面扫掠需要开放相切路径，放样要求各截面孔数相同、孔环一一对应。等厚抽壳支持多开口及向内、向外偏置。语义选面和选边会在重建时重新求值，特征标签只追踪仍可识别的后继边。当前没有永久拓扑命名、运动副与驱动、FCStd、GUI 或通用外部模型编辑。提交前检查几何有效性、拓扑、自交和测量一致性。`inspect` 的 `validation` 提供各零件的积分误差估计和内核警告。孔、槽和型腔加工要求封闭入口，数值深度要求完整底面，开口加工使用 `cut`。制造可行性和机械强度需要另行评估。

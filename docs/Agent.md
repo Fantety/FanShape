@@ -16,7 +16,7 @@
 
 `eval` 的 `code` 和 `file` 互斥，每次表示完整设计。`set` 可以与二者之一合用，也能单独修改当前设计。`part` 只限定几何导出和预览，`.iforge` 始终保存全部源文件。当前加载的源文件路径不接受覆盖。`export` 每个目标单独用同目录临时文件替换。版本变化后，原有导出会在 `stale` 里提示，直至对应路径重新生成或会话重置。
 
-`inspect` 单独使用 `topic` 可在设计加载前查询文档，主题有 `core`、`features`、`inspection`、`profiles`、`sketches`、`selectors`、`patterns`、`parameters`、`validation`、`export`。`topic=features` 说明加工语法，`topic=inspection` 说明只读查询。省略查询可获得参数、尺寸、包围盒、体积、面积、质心和拓扑数量。`lint=true` 加入自交检查。除下述草图查询外，`query` 还支持以下形式。
+`inspect` 单独使用 `topic` 可在设计加载前查询文档，主题有 `core`、`features`、`inspection`、`profiles`、`sketches`、`assembly`、`selectors`、`patterns`、`parameters`、`validation`、`export`。`topic=features` 说明加工语法，`topic=inspection` 说明只读查询。省略查询可获得参数、尺寸、包围盒、体积、面积、质心和拓扑数量。`lint=true` 加入自交检查。除下述草图查询外，`query` 还支持以下形式。
 
 ```jsonl
 {"part":"p","query":{"kind":"edges"}}
@@ -29,6 +29,23 @@
 `query` 按 `kind` 严格校验字段，适用于活动设计、外部 CAD 和草图。未使用的字段请省略，勿传 `null`。例如 `section` 只接受 `kind`、`axis` 和 `offset`，省略时默认沿 Z 轴、偏移 0 mm；误写为 `offest` 会返回 `E_TYPE`，不会改用默认截面。校验失败不改变当前修订。`tx` 仅在 `checkpoint` 和 `rollback` 时传入 `tag`。
 
 截面返回边数和总长度。最小距离使用两个命名零件。对选边问题请指定单一零件查看 `tags` 和当前边候选。`tx` 支持 `checkpoint`、`rollback`、`undo` 和 `reset`。成功回滚和撤销各自增加修订号，重置清除设计、检查点、撤销历史和导出跟踪。退出进程会丢失会话，请及时导出设计源。
+
+## 静态装配检查
+
+先用 `inspect` 的 `topic=assembly` 查[装配语法](ForgeScript.md#实例与静态配合)。以下请求演示在同一会话中载入[夹具](../examples/fixture.iforge)，抬起单根定位销，检查位姿与间隙：
+
+```jsonl
+{"name":"eval","arguments":{"file":"examples/fixture.iforge"}}
+{"name":"eval","arguments":{"set":{"lift":3}}}
+{"name":"inspect","arguments":{"part":"pin_b","query":{"kind":"assembly"}}}
+{"name":"inspect","arguments":{"query":{"kind":"interference","a":"base","b":"pin_b"}}}
+```
+
+- 有实例时，`part` 过滤器和距离/干涉的 `a,b` 均使用实例名。摘要、几何事实、边标签、截面和导出均对应世界坐标。未指定 `part` 时导出所有实例，每个一次，定义不重复导出。只读外部文件不提供 `assembly` 配合查询。
+- `eval` 的 `rebuilt` 和 `reused_features` 按**定义**计，`parts` 和 `validation` 按**实例**计。`assembly` 列出 `definitions`、实例数 `instances`、几何或位姿变化的 `changed_instances` 和自由度摘要。仅 `set` 的差量响应只列出变化实例的尺寸、体积、质心及校验。这里 `rebuilt=[]`，`changed_instances=["pin_b"]`。销肩抬高 3 mm 后，销杆仍在孔内，最小间隙为 0.2 mm。
+- `query={"kind":"assembly"}` 返回 `instances`（定义名、显式固定标志 `grounded`、世界位姿 `pose`）、`components`、`mates`。局部点 `(x,y,z)` 在世界坐标为 `origin + x*u + y*v + z*normal`；变换方向时不加 `origin`。指定 `part` 时只列该实例及直接相关配合，自由度按其**整个连通分量**计。文本最多预览 8 个实例，计算用 `structuredContent`。
+- `dof` 是当前线性化的剩余自由度，包含 `drift_dof`（每个无固定件的分量 6）。两销各留一个轴向自转，夹具 `dof=2,drift_dof=0`。先消除不需要的整体漂移，再检查相对运动。`mates` 提供源行、方程数、独立秩增量 `rank_gain` 和最大绝对残差 `residual_mm`、`residual_rad`。先计入固定件，再按声明顺序计算。`redundant` 表示局部秩增量为零；部分重合时增量小于方程数但非零。奇异位姿下的秩不证明全局冗余或唯一性。
+- `E_ASSEMBLY_CONFLICT` 表示检测到刚体不变量矛盾或固定件之间的冲突。`E_ASSEMBLY_CONVERGENCE` 仅表示未在迭代预算内满足残差；调整初值、方向、`flip` 或分步加约束。两者均不提交，检查 `error.assembly.object_path`、`error.assembly.mates`（至多 8 条相关配合，非最小冲突集）和行号。上次有效设计可直接继续改参。
 
 ## 面查询和静态干涉
 

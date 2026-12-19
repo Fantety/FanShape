@@ -1,6 +1,6 @@
 # ForgeScript v0.1
 
-ForgeScript 是有限、声明式的机械建模语言。它没有任意函数、循环、脚本执行、文件访问、Shell、Python 或动态库加载能力。一个 `.iforge` 文件包含 `param`、`let` 和 `part` 声明；引擎对整个源文件进行确定性求值。
+ForgeScript 是有限、声明式的机械建模语言。它没有任意函数、循环、脚本执行、文件访问、Shell、Python 或动态库加载能力。一个 `.iforge` 文件包含 `param`、`let`、`part` 声明，可追加 `instance` 和 `mate` 声明；引擎对整个源文件进行确定性求值。
 
 ## 坐标和单位
 
@@ -20,6 +20,38 @@ part block = box(width, 40, 10)
 表达式支持数字、命名引用、列表、调用、`+ - * / ^`、括号以及 `sqrt`、`sin`、`cos`、`tan`、`abs`、`min`、`max`、`pi`。前向引用允许，但循环依赖和未定义引用会返回 `E_DEPENDENCY`。
 
 `param` 必须是有限数值；`let` 可为数值、点集、位置模式、轮廓或几何表达式；`part` 的结果必须是一个有效、封闭、正体积实体。
+
+## 实例与静态配合
+
+没有 `instance` 时，每个 `part` 仍是场景中的一个零件。声明任意 `instance` 后，**所有 `part` 都只作定义**；未实例化的定义也须通过实体校验，但不参加场景查询或导出。所有声明共用名称空间。`place` 的第一个参数按定义名绑定；配合的 `a`、`b` 按不同的实例名绑定。它们支持前向引用。实例不能作为布尔运算的实体输入。
+
+```text
+param gap = 1
+part ring = cyl(8,4) | hole(d=6)
+instance lower = place(ring)
+instance upper = place(ring,at=(2,0,9))
+mate fixed = ground(lower)
+mate center = mate_axis(lower,upper,z,z)
+mate seat = mate_plane(lower,upper,z,(0,0,-1),(0,0,2),(0,0,-2),offset=gap)
+```
+
+上环中心解为 `(0,0,4+gap)`，仍可绕同轴线旋转。改变 `gap` 不重建 `ring`。更多参见[双销定位夹具](../examples/fixture.iforge)。
+
+`place(part,at=(0,0,0),axis=z,angle=0)` 先绕穿过定义原点的轴作右手旋转，再平移；也可单独传 `frame=datum(origin,u,v)`。`frame` 与 `at/axis/angle` 互斥。这是刚体位姿，不支持缩放或反射；需要镜像时在定义内使用 `mirror`。未固定的位姿是求解初值，不是硬约束。
+
+下表的 `pa,pb` 是两定义坐标中的点，省略时均为 `(0,0,0)`；`da,db` 是对应局部方向，可写 `x/y/z` 或非零三元组。配合时转换到世界坐标并归一化方向；下文 A、B 分别是变换后的 `pa,pb`。尺寸应与零件定义引用相同的参数或 `let`，不绑定临时面号。可选字段用 `?` 标记。
+
+| `mate 名称 =` 后的调用 | 约束 | 独立时限制的自由度 |
+|---|---|---:|
+| `ground(a)` | 固定在声明的位姿 | 6 |
+| `mate_point(a,b,pa?,pb?)` | A 与 B 重合 | 3 |
+| `mate_plane(a,b,da,db,pa?,pb?,offset?,flip?)` | 默认法向相反，`flip=true` 时同向；沿 A 法向的有符号偏距默认 0 | 3 |
+| `mate_axis(a,b,da,db,pa?,pb?,flip?)` | 过 A、B 的有向轴共线，默认同向，`flip=true` 时反向 | 4 |
+| `mate_parallel(a,b,da,db,flip?)` | 只对齐方向，默认同向，`flip=true` 时反向 | 2 |
+| `mate_angle(a,b,da,db,value)` | 两方向夹角 0° 至 180°，不指定转动分支 | 1；端点为 2 |
+| `mate_offset(a,b,da,value,pa?,pb?)` | `B−A` 在 A 方向的有符号投影为 `value` mm，不约束平行 | 1 |
+
+限制：每个设计至多 128 个实例、256 条配合，每个连通分量最多 16 个参与迭代的刚体。无固定件的分量暂以字典序第一个实例为数值参考，诊断仍计入整体 6 个自由度。欠约束可提交，位姿不保证唯一。相同源码从相同初值重放，不把求解结果写回参数。局部数值求解不保证找到全部解或保持运动分支。请另行用 `interference` 验证指定实例对，配合成功不代表无干涉。几何导出只包含求解后的实例；只有 `.iforge` 保留定义和配合语义。
 
 ## 管道
 
@@ -235,7 +267,7 @@ MCP：
 
 ## 导出和限制
 
-支持 `.iforge`、`.step`/`.stp`、`.brep`、`.stl` 和 `.png`。STEP/BREP 直接来自 B-Rep；STL/PNG 由独立三角化生成。v0.1 不生成 FCStd，不提供任意 Python，也不支持装配、交互式草图编辑器或完整曲面工作台。
+支持 `.iforge`、`.step`/`.stp`、`.brep`、`.stl` 和 `.png`。STEP/BREP 直接来自 B-Rep；STL/PNG 由独立三角化生成。v0.1 不生成 FCStd，不提供任意 Python，也不支持运动仿真、交互式草图编辑器或完整曲面工作台。
 
 ## 坐标细节
 

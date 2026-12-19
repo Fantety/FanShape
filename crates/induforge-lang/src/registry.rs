@@ -19,6 +19,8 @@ pub(super) enum Output {
     Pattern,
     Selector,
     FaceSelector,
+    Instance,
+    Mate,
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Input {
@@ -177,6 +179,14 @@ macro_rules! op {
     };
 }
 const OPS: &[Operation] = &[
+    op!(assembly, place => Instance; part: Symbol, at: List Optional, axis: Direction Optional, angle: Num Optional, frame: Datum Optional),
+    op!(assembly, ground => Mate; a: Symbol),
+    op!(assembly, mate_point => Mate; a: Symbol, b: Symbol, pa: List Optional, pb: List Optional),
+    op!(assembly, mate_plane => Mate; a: Symbol, b: Symbol, da: Direction, db: Direction, pa: List Optional, pb: List Optional, offset: Num Optional, flip: Flag Optional),
+    op!(assembly, mate_axis => Mate; a: Symbol, b: Symbol, da: Direction, db: Direction, pa: List Optional, pb: List Optional, flip: Flag Optional),
+    op!(assembly, mate_parallel => Mate; a: Symbol, b: Symbol, da: Direction, db: Direction, flip: Flag Optional),
+    op!(assembly, mate_angle => Mate; a: Symbol, b: Symbol, da: Direction, db: Direction, value: Num),
+    op!(assembly, mate_offset => Mate; a: Symbol, b: Symbol, da: Direction, value: Num, pa: List Optional, pb: List Optional),
     op!(core, box => Solid; w: Num, l: Num, h: Num, at: Placement Optional, z0: Num Optional),
     op!(core, cyl => Solid; r: Num OneOf, h: Num, d: Num OneOf, at: Placement Optional,
         z0: Num Optional),
@@ -275,10 +285,13 @@ pub(super) fn lookup(name: &str) -> Option<&'static Operation> {
 pub fn spec(topic: &str) -> Option<String> {
     let intro = match topic {
         "core" => {
-            "mm, degrees, Z up. ? = optional field. Centered primitives; at=(x,y,z) or z0=bottom. cyl(r,h) or cyl(d=...,h=...). param t=6; part p=box(80,60,t) | fillet(vertical,3) | hole(d=8). Topics: profiles, sketches, features, patterns, selectors, inspection, parameters, validation, export."
+            "mm, degrees, Z up. ? = optional field. Centered primitives; at=(x,y,z) or z0=bottom. cyl(r,h) or cyl(d=...,h=...). param t=6; part p=box(80,60,t) | fillet(vertical,3) | hole(d=8). Topics: profiles, sketches, features, patterns, selectors, assembly, inspection, parameters, validation, export."
+        }
+        "assembly" => {
+            "part pin=cyl(2,10); instance a=place(pin); instance b=place(pin,at=(10,0,0)); mate anchor=ground(a); mate join=mate_point(a,b,(0,0,5),(0,0,-5)). Any instance makes all parts definitions only. Query/export by instance. place rotates about local origin (axis z by default, degrees), then translates, or use frame=datum(...). Ungrounded poses are seeds. pa,pb are local points (default origins); da,db local directions x/y/z or triples. Plane normals oppose by default; axis and parallel directions agree; flip=true reverses this. Plane offset and mate_offset measure B minus A along A direction in mm; mate_offset does not align. Angle 0..180 degrees. Inspect {kind:assembly} for world poses, drift, local DOF and redundant mates; add part to focus. Static only."
         }
         "inspection" => {
-            "Read only. Use part for one active solid, or file for STEP/STP/BREP (member: 1-based, sha256 optional). For multiple members first omit query. Strict query: {kind:features,type?,detail?,unique?,offset?,limit?}; type=hole|boss|pattern|plane|cylinder. Counts cover the solid. Hole start/end in mm, blind axis goes inward. Pattern members match hole IDs. Plane datum=(origin,u,v); centroid need not lie inside. For uncertain cylinders use detail=true for evidence. {kind:adjacency,face?,offset?,limit?} returns face rows, direct neighbors and shared edges. Negative loop edge IDs mean reversed. Pages start at offset 0; limit 1..128 (default 32); follow next_offset until null. IDs only within this part/revision or file digest/member. Other queries: {kind:faces,type?,normal?|axis?,radius?,x?,y?,z?,area?,wires?,unique?}, {kind:edges}, {kind:section,axis?,offset?}, {kind:distance|interference,a,b} (active parts only), {kind:sketch,name,code?|file?}. Omit unused fields, not null."
+            "Read only. Use part for one active solid, or file for STEP/STP/BREP (member: 1-based, sha256 optional). For multiple members first omit query. Strict query: {kind:features,type?,detail?,unique?,offset?,limit?}; type=hole|boss|pattern|plane|cylinder. Counts cover the solid. Hole start/end in mm, blind axis goes inward. Pattern members match hole IDs. Plane datum=(origin,u,v); centroid need not lie inside. For uncertain cylinders use detail=true for evidence. {kind:adjacency,face?,offset?,limit?} returns face rows, direct neighbors and shared edges. Negative loop edge IDs mean reversed. Pages start at offset 0; limit 1..128 (default 32); follow next_offset until null. IDs only within this part/revision or file digest/member. Other queries: {kind:assembly} (active instances; topic=assembly), {kind:faces,type?,normal?|axis?,radius?,x?,y?,z?,area?,wires?,unique?}, {kind:edges}, {kind:section,axis?,offset?}, {kind:distance|interference,a,b} (active parts only), {kind:sketch,name,code?|file?}. Omit unused fields, not null."
         }
         "sketches" => {
             "Local XY. let s=sketch([pt(o,0,0)],[scircle(c,o,4)],[fix(o,0,0),radius(c,5)]); part p=extrude(s,10). IDs are local. Initial values are seeds except rigid([a,b,curve]) preserves the initial shape, including listed circle radii. Needs two distinct positions; fix one point and drive direction to place. arc_length(id,value) drives positive mm along sarc a to b (CCW unless clockwise=true), including major arcs. Closed loops only, no auto-close. Even nesting depths are material. Use region(s,outerCurveId) for multiple regions. dx/dy are signed b-a. direction is degrees. tangent side=left|right for directed line, internal=true for circles. Flags true/false. parallel/perpendicular/collinear/equal_length take segments; angle is directed from a to b. concentric/equal_radius take circles or arcs. on_curve and midpoint take point,curve. symmetric uses a segment axis. Optional origin,u,v or frame=datum(...) defines placement. Inspect query {kind:sketch,name:s} for diagnostics."

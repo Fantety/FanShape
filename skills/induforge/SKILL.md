@@ -1,6 +1,6 @@
 ---
 name: induforge
-description: Use InduForge ForgeScript and its MCP/CLI interface to create, validate, inspect, modify, and export precise parametric mechanical solids. Use when an Agent needs deterministic B-Rep CAD without a GUI; do not use for assembly solving, external model editing, FCStd editing, or arbitrary Python.
+description: Use InduForge ForgeScript and its MCP/CLI interface to create, validate, inspect, modify, and export precise parametric mechanical solids and static assemblies. Use when an Agent needs deterministic B-Rep CAD without a GUI; do not use for motion simulation, external model editing, FCStd editing, or arbitrary Python.
 ---
 
 # InduForge Agent Skill
@@ -50,6 +50,12 @@ A failed candidate leaves the last committed design intact. An `E_EXPORT` can fo
 - Keep patterns bounded; the engine limits source size, geometry operation depth, pattern count, outputs, and PNG size.
 - Preserve parameter names and source comments so later `set` operations remain stable. Specify explicit output paths. `set` replaces the entire selected parameter expression with a numeric literal. Put dependent formulas in `let`.
 
+## Static assemblies
+
+- Request `inspect` with `topic=assembly`. Declare each `part` once. Add `instance base=place(plate)` and `mate anchor=ground(base)`. Any instance switches *all* parts to definitions only. Query and export using instance names, not definition names. See [fixture](examples/fixture.iforge).
+- Use local points and directions tied to parameters. `mate_axis` and `mate_parallel` align directions; `mate_plane` opposes normals. `flip=true` reverses that convention. `mate_offset` measures B minus A along A's local direction without aligning. `mate_point` and `mate_angle` drive point coincidence and included angle. Never store face numbers.
+- Read `query={"kind":"assembly"}` for world poses, `dof` (includes `drift_dof`), `redundant` and per-mate rank and residuals. `part` focuses on an instance. Add a ground per floating component if required. Verify critical pairs with `interference` separately. With `set`, check `rebuilt` (definitions) and `assembly.changed_instances`. Inspect `error.assembly.mates` on failure; non-convergence alone is not proof of a conflict.
+
 ## Constraint sketches
 
 Name each sketch with `let`. Check a draft with `inspect` and `query={"kind":"sketch","name":"s","code":"let s=sketch([pt(o,0,0)],[scircle(c,o,4)],[fix(o,0,0),radius(c,5)])"}`. Omit code to inspect a committed sketch. This query never commits. Read `ready`, `dof`, `movable`, `equations` and `profile_error` from `structuredContent`. Use fully constrained boundaries. Even-depth contours are material, immediate child loops are holes. When multiple regions exist inspect `regions` and select `region(s,outerCurveId)`. Use a construction segment for symmetry axes. Named `datum(origin,u,v)` frames can place sketches for extrude or loft. See sketch-bracket and sketch-slot.
@@ -79,4 +85,4 @@ part flange = cyl(d=od,h=t)
   | chamfer(top_outer,1)
 ```
 
-For syntax details request `inspect` with `topic` set to `core`, `profiles`, `sketches`, `features` (modeling), `inspection` (read-only queries), `selectors`, `patterns`, `parameters`, `validation`, or `export`. If an operation is unsupported, do not emit arbitrary FreeCAD/Python; redesign with supported ForgeScript primitives or report the boundary.
+For syntax details request `inspect` with `topic` set to `core`, `profiles`, `sketches`, `assembly`, `features` (modeling), `inspection` (read-only queries), `selectors`, `patterns`, `parameters`, `validation`, or `export`. If an operation is unsupported, do not emit arbitrary FreeCAD/Python; redesign with supported ForgeScript primitives or report the boundary.

@@ -147,56 +147,8 @@ fn wrap(angle: f64, undirected: bool) -> f64 {
     let a = factor * angle;
     a.sin().atan2(a.cos()) / factor
 }
-struct Row {
-    j: Vec<f64>,
-    f: f64,
-}
-fn dot(a: &[f64], b: &[f64]) -> f64 {
-    a.iter().zip(b).map(|(x, y)| x * y).sum()
-}
-fn norm(v: &[f64]) -> f64 {
-    dot(v, v).sqrt()
-}
-const RANK_EPS: f64 = 1e-9;
-const RESIDUAL: f64 = 1e-8;
 pub(super) const MAX_EQUATIONS: usize = 256;
-
-// Modified Gram-Schmidt with a second pass. Source order makes dependent
-// constraint reports deterministic. Test consistency only on the symbolic
-// affine combinations of terms, never on a nonlinear linearization.
-#[derive(Default)]
-struct Basis {
-    vectors: Vec<Row>,
-    dependent: Vec<usize>,
-    conflicts: BTreeSet<usize>,
-}
-impl Basis {
-    fn add(&mut self, index: usize, mut row: Row, check: bool) {
-        let size = norm(&row.j);
-        for _ in 0..2 {
-            for q in &self.vectors {
-                let proj = dot(&row.j, &q.j);
-                for (v, g) in row.j.iter_mut().zip(&q.j) {
-                    *v -= proj * g
-                }
-                row.f -= proj * q.f;
-            }
-        }
-        let d = norm(&row.j);
-        if self.vectors.len() == row.j.len() || d <= size * RANK_EPS {
-            self.dependent.push(index);
-            if check && row.f.abs() > RESIDUAL {
-                self.conflicts.insert(index);
-            }
-        } else {
-            for v in &mut row.j {
-                *v /= d
-            }
-            row.f /= d;
-            self.vectors.push(row);
-        }
-    }
-}
+use crate::numeric::{Basis, RANK_EPS, RESIDUAL, Row, cost, dot, step};
 fn conflicts(eqs: &[Equation]) -> Vec<usize> {
     let mut ids = BTreeMap::new();
     for eq in eqs {
@@ -329,44 +281,6 @@ fn blocks(n: usize, eqs: &[Equation]) -> Vec<(Vec<usize>, Vec<usize>)> {
     entries.into_values().collect()
 }
 
-// Factor JᵀJ + λI by Cholesky. Rank and degrees of freedom are computed
-// separately on J, so damping does not count as a geometric constraint.
-fn step(rows: &[Row], cols: &[usize], lambda: f64) -> Option<Vec<f64>> {
-    let n = cols.len();
-    let mut l = vec![vec![0.; n]; n];
-    let mut rhs = vec![0.; n];
-    for row in rows {
-        for (i, &col) in cols.iter().enumerate() {
-            let v = row.j[col];
-            if v == 0. {
-                continue;
-            }
-            rhs[i] -= v * row.f;
-            for (k, &other) in cols[..=i].iter().enumerate() {
-                l[i][k] += v * row.j[other]
-            }
-        }
-    }
-    for i in 0..n {
-        l[i][i] += lambda;
-        for k in 0..=i {
-            let a = l[i][k] - dot(&l[i][..k], &l[k][..k]);
-            if i == k && a <= 0. {
-                return None;
-            }
-            l[i][k] = if i == k { a.sqrt() } else { a / l[k][k] };
-        }
-        rhs[i] = (rhs[i] - dot(&l[i][..i], &rhs[..i])) / l[i][i];
-    }
-    for i in (0..n).rev() {
-        let sum: f64 = (i + 1..n).map(|k| l[k][i] * rhs[k]).sum();
-        rhs[i] = (rhs[i] - sum) / l[i][i];
-    }
-    Some(rhs)
-}
-fn cost(rows: &[Row]) -> f64 {
-    rows.iter().map(|r| r.f * r.f).sum()
-}
 fn iterate(eqs: &[Equation], x: &mut Vec<f64>, cols: &[usize], indices: &[usize]) -> Result<usize> {
     // For optimization express angular error as an arc length at the seed.
     // Keep the weights fixed throughout a solve. Report unscaled radians.

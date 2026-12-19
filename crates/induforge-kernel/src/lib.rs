@@ -166,6 +166,12 @@ pub enum Op {
     Extrude(Vector3),
     Revolve(Vector3, f64),
     Move(Vector3),
+    /// Rigid occurrence of an existing shape; share underlying topology.
+    Place {
+        origin: Point3,
+        u: Vector3,
+        v: Vector3,
+    },
     Rotate(Vector3, f64),
     Mirror(Vector3),
     Boolean(Boolean),

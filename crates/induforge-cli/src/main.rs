@@ -272,6 +272,12 @@ fn main() -> ExitCode {
         eprintln!("{result:#}")
     } else if let Some(parts) = result["parts"].as_object() {
         println!("OK rev={} parts={}", result["revision"], parts.len());
+        if let Some(a) = result.get("assembly") {
+            println!(
+                "assembly: DOF={} drift={} redundant={} rebuilt={}",
+                a["dof"], a["drift_dof"], a["redundant"], result["rebuilt"]
+            );
+        }
         for (name, p) in parts {
             println!(
                 "{name}: size={} mm volume={:.6} mm³ area={:.6} mm²",
