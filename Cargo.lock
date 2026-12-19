@@ -248,6 +248,7 @@ dependencies = [
  "induforge-lang",
  "induforge-mcp",
  "induforge-occt",
+ "libc",
  "serde",
  "serde_json",
  "tempfile",
@@ -304,6 +305,7 @@ name = "induforge-occt"
 version = "0.1.0"
 dependencies = [
  "induforge-kernel",
+ "libc",
  "windows-sys",
 ]
 

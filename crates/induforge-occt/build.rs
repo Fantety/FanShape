@@ -15,6 +15,7 @@ fn main() {
     println!("cargo:rerun-if-env-changed=INDUFORGE_OCCT_DIR");
     println!("cargo:rerun-if-changed=../../native/occt-bridge");
     println!("cargo:rerun-if-changed=../../scripts/runtime.ps1");
+    println!("cargo:rerun-if-changed=../../scripts/runtime-unix.sh");
     let root = env::current_dir()
         .unwrap()
         .parent()
@@ -24,8 +25,17 @@ fn main() {
         .to_owned();
     let sdk = env::var_os("INDUFORGE_OCCT_DIR")
         .map(PathBuf::from)
-        .unwrap_or(root.join("target/occt"));
-    assert!(sdk.is_dir(), "Run scripts/setup-occt.ps1 first");
+        .unwrap_or_else(|| {
+            let local = root.join("target/occt");
+            if local.is_dir() {
+                local
+            } else {
+                root.join("target/occt-source-sdk")
+            }
+        });
+    assert!(sdk.is_dir(), "Prepare OCCT first; see docs/Build.md");
+    let sdk = std::path::absolute(sdk).unwrap();
+    println!("cargo:rerun-if-changed={}", sdk.display());
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     // Keep V2 operation IDs identical on both sides of the ABI. Append only.
     let manifest =
@@ -80,18 +90,20 @@ fn main() {
     .unwrap();
     let dest = out.ancestors().nth(3).unwrap().join("runtime");
     let build = out.to_str().unwrap();
-    run(
-        "cmake",
-        &[
-            "-S",
-            "../../native/occt-bridge",
-            "-B",
-            build,
-            "-A",
-            "x64",
-            &format!("-DSDK={}", sdk.display()).replace('\\', "/"),
-        ],
-    );
+    let windows = env::var("CARGO_CFG_TARGET_OS").unwrap() == "windows";
+    let sdk_arg = format!("-DSDK={}", sdk.display()).replace('\\', "/");
+    let mut args = vec![
+        "-S",
+        "../../native/occt-bridge",
+        "-B",
+        build,
+        "-DCMAKE_BUILD_TYPE=Release",
+        &sdk_arg,
+    ];
+    if windows {
+        args.extend(["-A", "x64"]);
+    }
+    run("cmake", &args);
     run("cmake", &["--build", build, "--config", "Release"]);
     run(
         "cmake",
@@ -104,14 +116,20 @@ fn main() {
             dest.to_str().unwrap(),
         ],
     );
-    run(
-        "pwsh",
-        &[
-            "-NoProfile",
-            "-File",
-            "../../scripts/runtime.ps1",
-            sdk.to_str().unwrap(),
-            dest.to_str().unwrap(),
-        ],
-    );
+    let sdk = sdk.to_str().unwrap();
+    let runtime = dest.to_str().unwrap();
+    if windows {
+        run(
+            "pwsh",
+            &[
+                "-NoProfile",
+                "-File",
+                "../../scripts/runtime.ps1",
+                sdk,
+                runtime,
+            ],
+        );
+    } else {
+        run("bash", &["../../scripts/runtime-unix.sh", sdk, runtime]);
+    }
 }

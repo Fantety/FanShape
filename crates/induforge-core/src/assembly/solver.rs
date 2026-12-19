@@ -13,7 +13,6 @@ struct System<'a> {
 impl System<'_> {
     fn equations(&self, m: &Mate, poses: &[Frame], out: &mut Vec<Row>) -> usize {
         let (a, b) = (poses[m.a], poses[m.b]);
-        let start = out.len();
         let mut row = |f, dir: Vector3, wa: Vector3, wb: Vector3| {
             let mut j = vec![0.; self.width];
             for (body, sign, angular) in [(m.a, -1., wa), (m.b, 1., wb)] {
@@ -50,6 +49,11 @@ impl System<'_> {
                     }
                 }
             }
+            if let Some(joint) = &m.joint {
+                for (dir, target) in joint.translations() {
+                    project(a.direction(dir), target, delta);
+                }
+            }
         }
         if let Some(Angle { da, db, radians }) = m.angle {
             let u = a.direction(da);
@@ -72,7 +76,9 @@ impl System<'_> {
                 rotate(0., cross(u, t));
             }
         }
-        debug_assert!(out.len() - start <= 4);
+        if let Some(joint) = &m.joint {
+            joint.rotations(a, b, |f, n| row(f, ZERO, n.map(|v| -v), n));
+        }
         distances
     }
     fn rows(&self, poses: &[Frame]) -> Vec<Row> {
@@ -326,6 +332,7 @@ pub(super) fn solve(
                 equations,
                 residual_mm,
                 residual_rad,
+                joint: None,
             },
         );
     }
@@ -338,7 +345,13 @@ pub(super) fn solve(
             failed[1..].iter().map(|(m, _, _)| m.name.clone()),
         ));
     }
+    for m in mates {
+        if let Some(joint) = &m.joint {
+            evidence.get_mut(&m.name).unwrap().joint = Some(joint.evidence(m, poses)?);
+        }
+    }
     Ok(Component {
+        bodies: group.to_vec(),
         members: group.iter().map(|&i| names[i].clone()).collect(),
         dof: width - basis.vectors.len() + drift_dof,
         drift_dof,

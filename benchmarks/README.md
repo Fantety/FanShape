@@ -19,6 +19,7 @@
 
 - `compoundSlot` 读取 `examples/machined-insert.iforge` 导出的 STEP，用一次 `slot/obround` 唯一查询提取带轮廓证据的长圆槽，同时校验全实体孔及孔组数量、槽长和活动修订。计时不含导出。
 - `assemblyBuild` 从 `examples/fixture.iforge` 建立两定义、三实例的静态装配。`assemblyEdit` 只抬起 `pin_b` 3 mm，断言 `rebuilt` 为空且只有一个实例变化。`assemblyInspect` 一次调用复核位姿、漂移和只读修订号。三项均记录时间、文本和结构化字节数。
+- `motionPoses` 和 `motionPairs` 在同一分度摆臂修订上分别一次采样 9 帧（0° 到 120°，2 秒），只返回摆臂位姿。前者不检查干涉，后者逐帧检查摆臂与挡块的精确距离和公共体积。校验首个穿透采样点、状态计数、角度和修订。两项均记录时间、文本 Token 和结构化字节数，不含初次建模。
 
 测量结果用于同机、同模型的版本对比。改变硬件、后端版本、负载或设计后需重新测量。
 

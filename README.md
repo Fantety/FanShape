@@ -5,22 +5,29 @@
 让 Agent 通过文本描述构建精确机械实体，在同一套工作流中完成参数迭代、几何检查和工程文件交付。不依赖桌面 CAD 界面，不用三角网格替代精确实体。
 
 <p align="center">
-  <img src="docs/images/fixture.png" alt="InduForge" width="680">
-</p>
-<p align="center">
-  <img src="docs/images/shell-loft.png" alt="InduForge" width="49%">
-  <img src="docs/images/machined-insert.png" alt="InduForge" width="49%">
+  <a href="docs/images/fixture.png"><img src="docs/images/fixture.png" alt="InduForge" width="30%"></a>
+  <a href="docs/images/shell-loft.png"><img src="docs/images/shell-loft.png" alt="InduForge" width="30%"></a>
+  <a href="docs/images/machined-insert.png"><img src="docs/images/machined-insert.png" alt="InduForge" width="30%"></a>
 </p>
 
 ## 开始使用
 
-当前支持 **Windows x64**。推荐使用完整 Agent Skill 包，让能够读写本地文件、执行命令的 Agent 负责建模；你只需要安装一次，然后描述需求、查看结果和提出修改。
+发布目标为 **Windows x64、Linux x64（glibc）、macOS Apple Silicon 和 Intel**。推荐使用完整 Agent Skill 包，让能够读写本地文件、执行命令的 Agent 负责建模；你只需要安装一次，然后描述需求、查看结果和提出修改。
 
 ### 1. 安装完整 Skill
 
-1. 获取 `InduForge-0.1.0-windows-x64-skill.zip`，解压其中的 `induforge/` 文件夹。
+1. 在 [GitHub Releases](https://github.com/Fantety/InduForge/releases) 选择与平台匹配的 `-skill` 包，核对 `SHA256SUMS`，解压得到 `induforge/` 文件夹。
 2. 将整个文件夹放入所用 Agent 的 skills 目录，保留 `SKILL.md`、`bin/`、`docs/` 和其他附带文件。**不要只复制 `SKILL.md`。**
 3. 让 Agent 加载 `induforge` Skill。如果它没有自动识别，就把已安装的 `SKILL.md` 绝对路径告诉它，让它先读取该文件并完成环境自检。
+
+| 系统 | Skill 压缩包后缀 | npm 平台包 |
+|---|---|---|
+| Windows x64 | `windows-x64-skill.zip` | `induforge-mcp-win32-x64` |
+| Linux x64（glibc，构建基线 Ubuntu 22.04） | `linux-x64-skill.tar.gz` | `induforge-mcp-linux-x64-gnu` |
+| macOS Apple Silicon | `macos-arm64-skill.tar.gz` | `induforge-mcp-darwin-arm64` |
+| macOS Intel | `macos-x64-skill.tar.gz` | `induforge-mcp-darwin-x64` |
+
+也可以在解压后的父目录运行 `npx skills add ./induforge`。如果通过 npm 安装 Skill，在项目中运行 `npm install <上表对应的平台包名>`，然后 `npx skills sync`，需要独立副本时加 `--copy`。不要将其他系统的原生包同步到本机。macOS 包采用本地 ad-hoc 签名，没有 Apple 公证；浏览器下载的文件可能触发系统安全提示。
 
 Skill 自带 CLI、OCCT 运行库、手册和示例，不需要另外安装 CAD 软件、配置 PATH 或接入 MCP。模型和导出文件应保存在你指定的可写工作目录，而不是 Skill 安装目录。
 
@@ -57,20 +64,22 @@ Agent 负责将需求转成参数化设计、调用内核建模、检查几何�
 
 如果希望 Agent 使用持续的建模会话、检查点和回滚，可以接入 MCP。完整 Skill 不要求配置 MCP，两种方式按需选择。
 
-完整解压 `InduForge-0.1.0-windows-x64.zip`，保留可执行文件旁的 DLL 和 `runtime/`。在支持 `mcpServers` 配置的客户端中添加以下服务，并将 `command` 替换为实际的绝对路径：
+使用 Node.js 22.20+（推荐 24）和 npm，执行 `npx -y induforge-mcp` 启动 stdio 服务。首次运行需要访问 npm，保留 optional dependencies。支持 `mcpServers` 的客户端配置如下：
 
 ```json
 {
   "mcpServers": {
     "induforge": {
-      "command": "C:/Tools/InduForge/induforge.exe",
-      "args": ["mcp"]
+      "command": "npx",
+      "args": ["-y", "induforge-mcp"]
     }
   }
 }
 ```
 
-其他客户端按各自格式注册同一个 stdio 服务。使用已安装的 Skill 时，也可以将 `command` 指向其中的 `bin/induforge.exe`，无需再安装便携包。
+需要固定版本时使用 `induforge-mcp@0.1.0` 等已发布版本。Windows 客户端如无法直接调用 `npx`，可改用 `"command": "cmd"` 和 `"args": ["/c", "npx", "-y", "induforge-mcp"]`。
+
+**离线或不使用 Node.js**：下载并完整解压不带 `-skill` 的便携包，或复用 Skill。将 `command` 改为包内 `manifest.json` 所列 `cli` 的绝对路径，`args` 改为 `["mcp"]`，保留旁边的运行库和 `runtime/`。各离线包也包含对应的 `mcp-config.example.json`。
 
 连接后仍然直接向 Agent 描述建模需求，它会调用建模、检查、事务和导出工具。首次使用时可让 Agent 先读取 [Skill 指南](skills/induforge/SKILL.md)；其中包含建模规则和检查流程，接口细节见 [Agent 参考](docs/Agent.md)。MCP 服务拥有本地文件访问权限，仅向受信任的客户端开放。
 
@@ -88,9 +97,11 @@ Agent 负责将需求转成参数化设计、调用内核建模、检查几何�
 
 [配套盖板](examples/projected-cover.iforge)通过只读投影跟随上游草图的孔距和法兰的实际孔径。连续改参时，未变化的约束分量可以复用已有解。
 
-### 静态装配
+### 装配与运动采样
 
 将零件定义与实例分离，同一零件可以在装配中复用。通过固定、同轴、平面、角度和偏距等配合求解实例位姿，并提供自由度和静态干涉查询，支持定位、间距和配合关系的检查。
+
+用转动、移动、圆柱、球面或平面运动副描述机构。按角度、位移和时间[只读采样](docs/Agent.md#只读运动采样)，检查指定实例对的接触、穿透和越限帧。示例：[分度摆臂](examples/indexing-lever.iforge)、[直线滑台](examples/linear-stage.iforge)。
 
 PNG 预览和 STEP 导出自动为不同零件分色。[定位夹具](examples/fixture.iforge)中的两根销共享同一定义，但各自有独立颜色，切换视角或单独导出时仍能对应。
 
@@ -124,16 +135,16 @@ Rust 层负责语言解析、参数依赖、约束求解、构建缓存、会话
 
 精确测量基于 B-Rep，预览与 STL 来自独立三角化结果。项目统一采用毫米、度、右手坐标系和 Z 轴向上约定。
 
-当前发布目标为 **Windows x64**，提供便携包和完整 Agent Skill 包。
+构建、验证和发布步骤见[开发与发布](docs/Build.md)。
 
 ## 当前边界
 
-InduForge 聚焦精确机械零件、参数化迭代、静态装配和工程交换，不是通用桌面 CAD 的完整替代品。
+InduForge 聚焦精确机械零件、参数化迭代、装配运动学和工程交换，不是通用桌面 CAD 的完整替代品。
 
-- 支持静态配合，不提供运动仿真；配合成功不等于没有干涉，欠约束装配的位姿也不保证唯一。
+- 运动采样不计算受力，也不能证明连续运动无碰撞；配合成功不等于没有干涉，欠约束装配的位姿也不保证唯一。
 - 支持外部 STEP/BREP 的只读检查，不提供通用外部模型编辑、FCStd 或 GUI。
 - 不提供永久拓扑命名；语义选择器在重建时重新求值，临时拓扑编号不能跨修订复用。
 - 加工工作面、扫掠路径和放样截面仍有适用条件，具体范围见语言手册。
 - 几何检查不能代替制造可行性、机械强度和实际装配安全的独立评估。
 
-项目尚未为自身源码选定许可证；第三方组件及其许可材料见 [licenses](licenses/README.md)。
+InduForge 自有代码采用 [MIT 许可证](LICENSE)。本项目动态链接 Open CASCADE Technology 8.0.2（LGPL 2.1 + Open CASCADE Exception）。第三方许可和对应源码获取方式见 [licenses](licenses/README.md)。

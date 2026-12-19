@@ -1,15 +1,29 @@
 ---
 name: induforge
-description: Use InduForge ForgeScript and its MCP/CLI interface to create, validate, inspect, modify, and export precise parametric mechanical solids and static assemblies. Use when an Agent needs deterministic B-Rep CAD without a GUI; do not use for motion simulation, external model editing, FCStd editing, or arbitrary Python.
+description: Use InduForge ForgeScript and its MCP/CLI interface to create, validate, inspect, modify, and export precise parametric mechanical solids, assemblies and sampled joint motion. Use when an Agent needs deterministic B-Rep CAD without a GUI; do not use for dynamics, continuous collision certification, external model editing, FCStd editing, or arbitrary Python.
 ---
 
 # InduForge Agent Skill
 
 InduForge is a headless, transactional CAD engine. The `.iforge` source is authoritative; STEP/BREP are exact B-Rep exports, while STL/PNG are derived previews.
 
-## Run the bundled CLI (Windows x64)
+## Run the bundled CLI
 
-Resolve `$skill` to the absolute directory of **this SKILL.md**, not the shell working directory. Use `bin/induforge.exe` inside it, never a global `induforge` on PATH. Keep `bin/runtime` and the DLLs beside the executable. No build, SDK, separate CLI install or MCP setup is needed.
+Resolve `$skill` to the absolute directory of **this SKILL.md**, not the shell working directory. Read `manifest.json` and use its relative `cli` path: `bin/induforge.exe` on Windows x64, `bin/induforge` on Linux x64 (glibc) and macOS (Intel or Apple Silicon). Never use an unrelated global CLI on PATH. Keep the complete runtime beside the executable. No build, SDK, separate CLI install or MCP setup is needed.
+
+Linux / macOS:
+
+```sh
+skill='/absolute/path/to/induforge'
+cli="$skill/bin/induforge"
+"$cli" doctor --json
+"$cli" spec --topic features
+"$cli" eval "$skill/examples/plate.iforge" --set width=160 --save plate-v2.iforge --out plate-v2.step --out plate-v2.png --json
+"$cli" inspect plate-v2.iforge --json
+"$cli" lint plate-v2.iforge --json
+```
+
+Windows:
 
 ```powershell
 $skill = Split-Path -LiteralPath 'C:\absolute\path\to\induforge\SKILL.md'
@@ -23,15 +37,15 @@ $cli = Join-Path $skill 'bin\induforge.exe'
 
 - Run in the user's writable project directory. Do not write into the skill. Choose fresh output names unless replacement was requested. The commands above illustrate a plate task, not a required startup sequence.
 - Each CLI call starts a new session. Save an editable `.iforge` and pass it back on later calls. Check the exit code and JSON result. For live state, checkpoints and rollback, use the same MCP stdio session (`$cli` with argument `mcp`); pass absolute file paths.
-- Read [ForgeScript](docs/ForgeScript.md), [grammar](grammar/ForgeScript.ebnf), [examples](examples/) or [Agent protocol](docs/Agent.md) as needed. `verify.ps1` checks the installed package; `source.zip` is only for rebuilding the skill's project.
-- In the portable distribution only, `manifest.json` declares `kind: portable` and the CLI is `induforge.exe` next to this file. If neither layout is present, this is a source template or incomplete installation: request the complete skill, not a separate executable.
+- Read [ForgeScript](docs/ForgeScript.md), [grammar](grammar/ForgeScript.ebnf), [examples](examples/) or [Agent protocol](docs/Agent.md) as needed. `verify.ps1` optionally verifies an unpacked release with PowerShell. The source archive is separate.
+- In the portable distribution only, `manifest.json` declares `kind: portable` and the CLI is `induforge` or `induforge.exe` next to this file. If neither layout is present, this is a source template or incomplete installation: request the complete skill, not a separate executable.
 
 ## MCP workflow
 
 1. Write a compact ForgeScript design with `param`, `let`, and `part`.
 2. Call `eval` once with `code` or `file`; include `out` only for requested artifacts.
 3. Read `structuredContent` and check `valid`, `parts`, volume, size, and any `error`.
-4. Use `inspect` for summaries, `lint`, edge/face candidates, distance, static interference, section, or topic docs.
+4. Use `inspect` for summaries, `lint`, edge/face candidates, distance, interference, joint sampling, section, or topic docs.
 5. Use `eval` with only `set` for parameter iterations. Re-export artifacts after a revision; earlier outputs are reported as `stale`.
 6. Use `tx` before risky edits if a named rollback point is useful.
 7. Use `export` for independent output requests.
@@ -57,6 +71,12 @@ A failed candidate leaves the last committed design intact. An `E_EXPORT` can fo
 - Read `query={"kind":"assembly"}` for world poses, `dof` (includes `drift_dof`), `redundant` and per-mate rank and residuals. `part` focuses on an instance. Add a ground per floating component if required. Verify critical pairs with `interference` separately. With `set`, check `rebuilt` (definitions) and `assembly.changed_instances`. Inspect `error.assembly.mates` on failure; non-convergence alone is not proof of a conflict.
 
 - PNG and STEP color visible names before filtering, including separate instances of one definition. Match `instances[name].color_rgb` to the assembly summary's `#RRGGBB`. Use names, not colors, for selection. BREP/STL do not store these styles.
+
+## Sample joint motion
+
+- Ask for `topic=motion`. Use `mate hinge=revolute(base,arm,angle=swing,angle_limit=[-30,120])` or `prismatic`, `cylindrical`, `spherical`, `planar`. `fa` and `fb` are local datums, not world axes. Get coordinate names, values and limits from `assembly` → `mates` → joint name → `joint.coordinates`.
+- With [indexing lever](examples/indexing-lever.iforge) loaded, inspect `{"query":{"kind":"motion","duration":2,"steps":9,"drives":[{"joint":"hinge","coordinate":"angle","from":0,"to":120}],"instances":["arm"],"pairs":[["arm","stop"]]}}`. For the [linear stage](examples/linear-stage.iforge) drive `slide.travel` in mm; use `rate` per second instead of `to` for constant speed. Multiple drives run together.
+- Check `counts`, `first_issue`, `failed_ranges`, per-frame `dof` and pair states. No pairs means unchecked. Never infer continuous clearance from discrete samples. Sampling never commits. To export a pose, `eval` its parameters and verify first.
 
 ## Constraint sketches
 
@@ -91,4 +111,4 @@ part flange = cyl(d=od,h=t)
   | chamfer(top_outer,1)
 ```
 
-For syntax details request `inspect` with `topic` set to `core`, `profiles`, `sketches`, `assembly`, `features` (modeling), `inspection` (read-only queries), `selectors`, `patterns`, `parameters`, `validation`, or `export`. If an operation is unsupported, do not emit arbitrary FreeCAD/Python; redesign with supported ForgeScript primitives or report the boundary.
+For syntax details request `inspect` with `topic` set to `core`, `profiles`, `sketches`, `assembly`, `motion`, `features` (modeling), `inspection` (read-only queries), `selectors`, `patterns`, `parameters`, `validation`, or `export`. If an operation is unsupported, do not emit arbitrary FreeCAD/Python; redesign with supported ForgeScript primitives or report the boundary.

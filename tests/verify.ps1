@@ -3,29 +3,34 @@ param([string]$Package = $PSScriptRoot, [string]$Output)
 $ErrorActionPreference = 'Stop'
 $Package = (Resolve-Path -LiteralPath $Package).Path
 $manifest = Get-Content -Raw -Encoding UTF8 -LiteralPath "$Package/manifest.json" | ConvertFrom-Json
-$required = @('SKILL.md','README.md','verify.ps1','examples/plate.iforge','examples/shell-tray.iforge','examples/twin-reducer.iforge','examples/fixture.iforge','examples/projected-cover.iforge',
+$required = @('LICENSE','licenses/LICENSE_LGPL_21.txt','SKILL.md','README.md','verify.ps1','examples/plate.iforge','examples/shell-tray.iforge','examples/twin-reducer.iforge','examples/fixture.iforge','examples/projected-cover.iforge',
               'examples/elliptic-aperture.iforge','examples/elliptic-lug.iforge','examples/elliptic-fixture.iforge',
+              'examples/indexing-lever.iforge','examples/linear-stage.iforge',
               'docs/ForgeScript.md','docs/Agent.md',
               'docs/Build.md','grammar/ForgeScript.ebnf','licenses/cargo.json','licenses/OCCT_LGPL_EXCEPTION.txt','mcp-config.example.json')
 switch ($manifest.kind) {
     'portable' { $prefix = '' }
     'skill' {
         $prefix = 'bin/'
-        $required += 'source.zip'
         $skill = Get-Content -Raw -Encoding UTF8 -LiteralPath "$Package/SKILL.md"
         if ($skill -notmatch '(?m)^name: induforge\s*$') { throw 'Invalid skill name' }
     }
     default { throw 'Unknown package kind' }
 }
-$cli = $prefix + 'induforge.exe'
+$windows = [IO.Path]::DirectorySeparatorChar -eq '\'
+$exeName = if ($windows) { 'induforge.exe' } else { 'induforge' }
+$cli = $prefix + $exeName
 if ($manifest.cli -cne $cli) { throw "Invalid CLI layout: $($manifest.cli)" }
 $config = Get-Content -Raw -Encoding UTF8 -LiteralPath "$Package/mcp-config.example.json" | ConvertFrom-Json
 $server = $config.mcpServers.induforge
 if (!$server.command.EndsWith("/$cli") -or ($server.args -join ' ') -ne 'mcp') { throw 'Invalid MCP configuration example' }
-$dlls = @(Get-Content -LiteralPath "$Package/${prefix}runtime/dlls.txt" -Encoding UTF8)
-if ($dlls -notcontains 'forge_occt.dll' -or ($dlls -join ',') -ne ($manifest.dlls -join ',')) { throw 'Invalid DLL list' }
-$required += @($cli, "${prefix}VCRUNTIME140.dll", "${prefix}runtime/dlls.txt")
-$required += @($dlls | ForEach-Object { "${prefix}runtime/bin/$_" })
+$libs = @(Get-Content -LiteralPath "$Package/${prefix}runtime/libraries.txt" -Encoding UTF8)
+$bridge = if ($windows) { 'forge_occt.dll' } elseif ($IsMacOS) { 'libforge_occt.dylib' } else { 'libforge_occt.so' }
+if ($libs -cnotcontains $bridge -or ($libs -join ',') -cne ($manifest.libraries -join ',') -or !($libs -like '*TKernel*')) { throw 'Invalid shared library list' }
+$required += @($cli, "${prefix}runtime/libraries.txt")
+if ($windows) { $required += "${prefix}VCRUNTIME140.dll" }
+$required += @($libs | ForEach-Object { "${prefix}runtime/bin/$_" })
+if (Test-Path "$Package/source.zip") { throw 'Source must be distributed separately' }
 $listed = @{}
 foreach ($item in $manifest.files) {
     if ($item.path -match '(^/|[:\\]|(^|/)\.\.?(/|$))' -or $listed.ContainsKey($item.path)) {
@@ -37,9 +42,39 @@ foreach ($item in $manifest.files) {
         throw "Checksum mismatch for $($item.path)"
     }
 }
+$actual = @(Get-ChildItem -LiteralPath $Package -File -Force -Recurse)
+if ($actual.Count -ne $listed.Count + 1) { throw 'Unlisted files in package' }
+foreach ($file in $actual) {
+    if ($file.LinkType -or $file.Name -match '\.(pdb|lib|obj|rs|cpp|hxx|a|exp|dSYM)$') { throw "Unexpected file: $file" }
+}
 foreach ($path in $required) {
     if (!$listed.ContainsKey($path)) { throw "Not in manifest: $path" }
 }
+# Check the executable and every shipped shared library, including libraries
+# that are only loaded by operations not exercised by doctor. No SDK required.
+function Test-NativeArchitecture($File) {
+    $reader = [IO.BinaryReader]::new([IO.File]::OpenRead($File))
+    try {
+        if ($windows) {
+            if ($reader.ReadUInt16() -ne 0x5a4d) { throw "Invalid DOS header: $File" }
+            $reader.BaseStream.Position = 60
+            $reader.BaseStream.Position = $reader.ReadUInt32()
+            if ($reader.ReadUInt32() -ne 0x4550 -or $reader.ReadUInt16() -ne 0x8664) { throw "Expected PE x64: $File" }
+        } elseif ($IsMacOS) {
+            $cpu = if ($manifest.platform -eq 'macos-arm64') { 0x100000c } else { 0x1000007 }
+            if ($reader.ReadUInt32() -ne 0xfeedfacfL -or $reader.ReadUInt32() -ne $cpu) { throw "Wrong Mach-O architecture: $File" }
+            codesign --verify --strict $File
+            if ($LASTEXITCODE) { throw "Invalid ad-hoc signature: $File" }
+        } else {
+            if ($reader.ReadUInt32() -ne 0x464c457f -or $reader.ReadUInt16() -ne 0x0102) { throw "Expected little-endian ELF64: $File" }
+            $reader.BaseStream.Position = 18
+            if ($reader.ReadUInt16() -ne 62) { throw "Expected ELF x86-64: $File" }
+        }
+    } finally { $reader.Dispose() }
+}
+Test-NativeArchitecture (Join-Path $Package $cli)
+foreach ($lib in $libs) { Test-NativeArchitecture "$Package/${prefix}runtime/bin/$lib" }
+if ($windows) { Test-NativeArchitecture "$Package/${prefix}VCRUNTIME140.dll" }
 if (!$Output) { $Output = Join-Path ([IO.Path]::GetTempPath()) ("InduForge-" + [Guid]::NewGuid().ToString('N')) }
 $work = (New-Item -ItemType Directory -Force -Path $Output).FullName
 $exe = Join-Path $Package $cli
@@ -51,17 +86,17 @@ function Invoke-ForgeCheck([string[]]$Arguments) {
 $oldEnvironment = @{}
 Push-Location -LiteralPath $work
 try {
-    foreach ($key in 'PATH','INDUFORGE_OCCT_DIR','INDUFORGE_TIMEOUT_MS','INDUFORGE_MEMORY_MB','CASROOT','CSF_STEPDefaults','CSF_XSMessage','CSF_UnitsLexicon','CSF_UnitsDefinition','PYTHONHOME','PYTHONPATH') {
+    foreach ($key in 'PATH','LD_LIBRARY_PATH','DYLD_LIBRARY_PATH','DYLD_FALLBACK_LIBRARY_PATH','INDUFORGE_OCCT_DIR','INDUFORGE_TIMEOUT_MS','INDUFORGE_MEMORY_MB','CASROOT','CSF_STEPDefaults','CSF_XSMessage','CSF_UnitsLexicon','CSF_UnitsDefinition','PYTHONHOME','PYTHONPATH') {
         $oldEnvironment[$key] = [Environment]::GetEnvironmentVariable($key)
         [Environment]::SetEnvironmentVariable($key, $null)
     }
-    $env:Path = "$env:SystemRoot\System32;$env:SystemRoot"
+    $env:PATH = if ($windows) { "$env:SystemRoot\System32;$env:SystemRoot" } else { '/usr/bin:/bin' }
     $version = & $exe --version
     if ($LASTEXITCODE -or $version -ne "induforge $($manifest.version)") { throw "Unexpected CLI version: $version" }
     $spec = & $exe spec --topic core
     if ($LASTEXITCODE -or !$spec) { throw 'Missing ForgeScript spec' }
     $probe = Invoke-ForgeCheck @('doctor')
-    if (!$probe.ok -or !$probe.isolated -or $probe.roundtrip.Count -ne 2) { throw 'Missing STEP/BREP readback' }
+    if ($probe.platform -cne $manifest.platform -or !$probe.ok -or !$probe.isolated -or $probe.roundtrip.Count -ne 2) { throw 'Missing STEP/BREP readback' }
     $examples = @(Get-ChildItem -LiteralPath "$Package/examples" -File -Filter '*.iforge')
     if ($examples.Count -ne @($manifest.files.path -like 'examples/*.iforge').Count) { throw 'Unexpected example set' }
     foreach ($example in $examples) {
@@ -75,6 +110,16 @@ try {
         foreach ($part in $result.parts.PSObject.Properties) {
             $restored = $rebuilt.parts.($part.Name)
             if ($restored.solids -ne 1 -or [math]::Abs($restored.volume/$part.Value.volume-1) -gt 1e-6) { throw "Roundtrip failed for $base" }
+        }
+        # Exchange formats need not preserve the original part order or names.
+        $volumes = @($result.parts.PSObject.Properties | ForEach-Object { $_.Value.volume } | Sort-Object)
+        foreach ($format in 'step','brep') {
+            $import = Invoke-ForgeCheck @('inspect',"$base.$format")
+            $actualVolumes = @($import.members | ForEach-Object { $_.summary.volume } | Sort-Object)
+            if ($import.asset.solids -ne $volumes.Count -or $actualVolumes.Count -ne $volumes.Count) { throw "Solid count changed: $base.$format" }
+            for ($j=0; $j -lt $volumes.Count; ++$j) {
+                if ([math]::Abs($actualVolumes[$j]/$volumes[$j]-1) -gt 1e-6) { throw "Volume changed: $base.$format solid $j" }
+            }
         }
         Write-Host "PASS $base"
     }
@@ -117,6 +162,11 @@ try {
         '{"jsonrpc":"2.0","id":31,"method":"tools/call","params":{"name":"inspect","arguments":{"query":{"kind":"sketch","name":"outline"}}}}'
         '{"jsonrpc":"2.0","id":32,"method":"tools/call","params":{"name":"inspect","arguments":{"file":"elliptic-lug.step","query":{"kind":"adjacency"}}}}'
         '{"jsonrpc":"2.0","id":33,"method":"tools/call","params":{"name":"inspect","arguments":{"file":"elliptic-lug.brep","query":{"kind":"edges"}}}}'
+        '{"jsonrpc":"2.0","id":34,"method":"tools/call","params":{"name":"eval","arguments":{"file":"indexing-lever.iforge"}}}'
+        '{"jsonrpc":"2.0","id":35,"method":"tools/call","params":{"name":"inspect","arguments":{"query":{"kind":"motion","steps":9,"duration":2,"drives":[{"joint":"hinge","coordinate":"angle","from":0,"to":120}],"instances":["arm"],"pairs":[["arm","stop"]]}}}}'
+        '{"jsonrpc":"2.0","id":36,"method":"tools/call","params":{"name":"inspect","arguments":{"query":{"kind":"assembly"}}}}'
+        '{"jsonrpc":"2.0","id":37,"method":"tools/call","params":{"name":"eval","arguments":{"file":"linear-stage.iforge"}}}'
+        '{"jsonrpc":"2.0","id":38,"method":"tools/call","params":{"name":"inspect","arguments":{"query":{"kind":"motion","steps":6,"duration":5,"drives":[{"joint":"slide","coordinate":"travel","from":20,"rate":5}],"instances":["slider"],"pairs":[["slider","stop"]]}}}}'
     )
     $replies = @($messages | & $exe mcp | ForEach-Object { $_ | ConvertFrom-Json })
     # notifications/initialized has no id and must not produce a reply.
@@ -189,6 +239,16 @@ try {
             [math]::Abs($_.sweep_param_deg-180) -lt 1e-6 })
         if ($arcs.Count -ne 2 -or $lug.revision -ne $aperture.revision) { throw 'Elliptic edge readback failed' }
     }
+    $sweep = $replies[34].result.structuredContent
+    $lever = $replies[35].result.structuredContent
+    if ($sweep.revision -ne $replies[33].result.structuredContent.revision -or $sweep.revision -ne $lever.revision -or
+        $sweep.first_issue.index -ne 5 -or $sweep.counts.penetrating -ne 3 -or $sweep.counts.separated -ne 6 -or
+        ($sweep.color_rgb.arm -join ',') -ne ($lever.instances.arm.color_rgb -join ',') -or
+        [math]::Abs($lever.mates.hinge.joint.coordinates.angle.value-26) -gt 1e-6) { throw 'Revolute motion or read-only pose mismatch' }
+    $slide = $replies[37].result.structuredContent
+    if ($slide.revision -ne $replies[36].result.structuredContent.revision -or $slide.frames[2].state -ne 'contact' -or
+        $slide.frames[3].state -ne 'penetrating' -or $slide.frames[5].error.code -ne 'E_JOINT_LIMIT' -or
+        $slide.frames[5].poses -or $slide.frames[5].interference) { throw 'Prismatic contact or limit mismatch' }
     Write-Host "PASS $($manifest.kind): $($manifest.files.Count) checksums, spec, doctor, $($examples.Count) examples, parameter replay, MCP. Output $work"
 } finally {
     foreach ($key in $oldEnvironment.Keys) { [Environment]::SetEnvironmentVariable($key, $oldEnvironment[$key]) }

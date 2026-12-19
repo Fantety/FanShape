@@ -38,6 +38,7 @@ impl Error {
             "E_SKETCH" | "E_SKETCH_OPEN" | "E_SKETCH_DEGENERATE" => {
                 "inspect the sketch, check endpoints, radii and frame"
             }
+            "E_JOINT_LIMIT" => "inspect the joint coordinates and correct the target or limits",
             "E_ASSEMBLY_CONFLICT" => "correct incompatible mates or release a grounded instance",
             "E_ASSEMBLY_CONVERGENCE" => {
                 "check mate directions, flip and initial poses; isolate the indicated mates"

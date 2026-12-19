@@ -32,12 +32,20 @@ sketch_op   = "sketch" | "pt" | "segment" | "sarc" | "scircle" | "region"
 section_op  = "ellipse" | "datum" | "section" | "path" | "sweep" | "loft" ;
 shell_op    = "shell" | "faces" ;
 assembly_op = "place" | "ground" | "mate_point" | "mate_plane" | "mate_axis"
-            | "mate_parallel" | "mate_angle" | "mate_offset" ;
+            | "mate_parallel" | "mate_angle" | "mate_offset" | joint_op ;
+joint_op    = "revolute" | "prismatic" | "cylindrical" | "spherical" | "planar" ;
 (* instance name = place(part,[at],[axis],[angle],[frame])
    mate name = ground(a) or one of:
    mate_point(a,b,[pa],[pb]), mate_plane(a,b,da,db,[pa],[pb],[offset],[flip]),
    mate_axis(a,b,da,db,[pa],[pb],[flip]), mate_parallel(a,b,da,db,[flip]),
    mate_angle(a,b,da,db,value), mate_offset(a,b,da,value,[pa],[pb]).
+   Joint mate signatures (all coordinates and their limits are optional):
+   revolute(a,b,[fa],[fb],[angle],[angle_limit]),
+   prismatic(a,b,[fa],[fb],[travel],[travel_limit]),
+   cylindrical(a,b,[fa],[fb],[angle],[travel],[angle_limit],[travel_limit]),
+   spherical(a,b,[fa],[fb],[roll],[pitch],[yaw],[roll_limit],[pitch_limit],[yaw_limit]),
+   planar(a,b,[fa],[fb],[x],[y],[angle],[x_limit],[y_limit],[angle_limit]).
+   fa and fb are local datums, default identity. Limits are [min,max], min < max.
    part names a part definition; a,b are distinct instance names. At least
    one instance makes parts definitions only. frame excludes at/axis/angle.
    Points are local XYZ triples; directions are x/y/z or nonzero triples.

@@ -24,6 +24,29 @@ fn page_size() -> usize {
     32
 }
 
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Drive {
+    pub joint: String,
+    pub coordinate: String,
+    pub from: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub to: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rate: Option<f64>,
+}
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Motion {
+    pub drives: Vec<Drive>,
+    pub steps: usize,
+    pub duration: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub instances: Option<Vec<String>>,
+    #[serde(default)]
+    pub pairs: Vec<[String; 2]>,
+}
+
 /// The same schema is used for direct calls, active models and external files.
 /// Empty struct variants (rather than unit variants) reject stray fields too.
 #[derive(Debug, Serialize, Deserialize)]
@@ -53,6 +76,7 @@ pub enum Query {
         limit: usize,
     },
     Assembly {},
+    Motion(Motion),
     Edges {},
     Section {
         #[serde(default)]
@@ -81,7 +105,14 @@ impl Query {
         // Keep the original shorthand for parameterless geometry queries.
         let value = match value {
             Json::String(kind) => json!({"kind":kind}),
-            Json::Object(ref obj) if obj.values().any(Json::is_null) => {
+            Json::Object(ref obj)
+                if obj.values().any(Json::is_null)
+                    || obj.get("drives").and_then(Json::as_array).is_some_and(|a| {
+                        a.iter()
+                            .filter_map(Json::as_object)
+                            .any(|d| d.values().any(Json::is_null))
+                    }) =>
+            {
                 return Err(invalid("omit unused query fields instead of null"));
             }
             other => other,
@@ -378,6 +409,7 @@ mod tests {
         for q in [
             json!("edges"),
             json!({"kind":"assembly"}),
+            json!({"kind":"motion","steps":2,"duration":1,"drives":[{"joint":"j","coordinate":"travel","from":0,"rate":2}]}),
             json!("faces"),
             json!("section"),
             json!("features"),
@@ -395,6 +427,8 @@ mod tests {
             assert_eq!(serde_json::to_value(decoded).unwrap(), encoded);
         }
         for q in [
+            json!({"kind":"motion","steps":2,"duration":1,"drives":[{"joint":"j","coordinate":"travel","from":0,"to":1,"rate":null}]}),
+            json!({"kind":"motion","steps":2,"duration":1,"drives":[{"joint":"j","coordinate":"travel","from":0,"to":1,"speed":1}]}),
             json!({"kind":"edges","length":3}),
             json!({"kind":"features","limit":129}),
             json!({"kind":"features","type":"mounts"}),

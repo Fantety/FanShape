@@ -2,14 +2,24 @@
 
 ## 构建
 
-源码构建目标是 Windows x64 MSVC。准备 Rust 2024 Edition 工具链、Visual Studio C++ x64 工具、CMake 3.24 或以上、Windows PowerShell 5.1 或 PowerShell 7.2 及以上。Cargo 构建若找不到 `pwsh`，会退回 `powershell.exe` 运行 `runtime.ps1`。只有基准和压力测试脚本要求 PowerShell 7.2 及以上。`runtime.ps1` 用 `vswhere` 和 `dumpbin` 查找传递依赖。首次联网可在项目根目录运行下列命令。
+正式构建使用 Windows x64 MSVC、Linux x64 glibc、macOS arm64 或 macOS x64 原生工具链。准备 Rust stable（含 rustfmt、Clippy）、Git、CMake 3.24+、PowerShell 7.2+。Windows 还需要 Visual Studio C++ x64、`vswhere` 和 `dumpbin`；Linux 使用 GCC、Ninja、binutils，macOS 使用 Xcode 命令行工具和 Ninja。仅打 npm 包与进行安装测试时需要 Node.js 24 及 npm。
+
+在仓库根目录打开 `pwsh`，运行：
 
 ```powershell
-.\scripts\setup-occt.ps1
-cargo fetch --locked --target x86_64-pc-windows-msvc
+$env:INDUFORGE_OCCT_DIR = Join-Path $PWD 'target/occt-source-sdk'
+./scripts/build-occt.ps1
+$target = ((rustc -vV) -match '^host: ') -replace '^host: ',''
+cargo fetch --locked --target $target
 cargo build --locked --offline
-.\target\debug\induforge.exe doctor --json
+./target/debug/induforge doctor --json
 ```
+
+`scripts/occt-source.json` 固定上游提交和源码包 SHA-256。`scripts/occt-config.cmake` 只构建建模、交换和 XCAF 所需的共享库及传递依赖，不启动图形界面。`./scripts/build-occt.ps1 -SourceOnly` 生成对应源码归档；`-Archive <归档路径>` 可离线准备 SDK。更新版本或构建参数后重新准备 SDK。不要把不同平台或不同构建配置的 SDK 混用。
+
+### Windows 预编译 SDK（仅本地开发）
+
+取消 `INDUFORGE_OCCT_DIR` 后运行 `./scripts/setup-occt.ps1`，其余 Cargo 命令与上面相同。此路径可使用 Windows PowerShell 5.1；找不到 `pwsh` 时，Cargo 会回退到 `powershell.exe`。发行 CI 不使用合并 SDK。
 
 下载清单为 `scripts/occt.json`。默认缓存位于 `target/occt`。离线准备可用 `./scripts/setup-occt.ps1 -Archive D:\cache\occt-combined-release-no-pch.zip`，会核对 ZIP 的 SHA-256 并解开嵌套包。也可设置 `$env:INDUFORGE_OCCT_DIR = 'D:\sdk\occt-combined'` 指向已核验的解压根目录，包含 `opencascade-8.0.2-vc14-64` 与 `3rdparty-vc14-64` 两个子目录。外部目录由提供者保证来源，编译时另外检查 OCCT 版本。离线构建还需要本地 Cargo 缓存。
 
@@ -17,7 +27,7 @@ cargo build --locked --offline
 
 `induforge-lang` 将声明解析成带位置的表达式，按命名引用递归求值并缓存，当前求值栈用于发现循环。[操作注册表](../crates/induforge-lang/src/registry.rs) 每个操作声明一次参数顺序、类型、是否必填、互斥组及结果类型，求值器与 `spec` 共用。`Feature` 表示需要管道输入并产生实体；`OneOf` 表示组内恰好指定一项。`induforge-core` 用已求值的表达式比较各个命名零件，重建变化项。每个零件最多保留前 64 个已求值几何节点，缓存键包括输入、工具依赖、参数、行号和进入节点时的标签绑定。候选缓存随成功修订一起替换。缓存命中按冷启动等价成本计费，避免 Worker 重放绕过预算。`induforge-inspect` 负责设计校验，`induforge-render` 负责 CPU 光栅化及 STL。
 
-`induforge-kernel` 以一个 `Kernel` trait、关联句柄类型及 `Op` 枚举定义几何边界。`induforge-occt` 通过绝对路径加载 `forge_occt.dll`，拥有本会话的句柄，跨会话传递会失败。`native/occt-bridge` 内部持有 OCCT 对象，负责 C++ 异常转换、原生内存回收与 B-Rep 运算。`forge_v2` 传递带版本和大小的请求、统一的 `TolerancePolicy`、结果类别、状态和警告。操作编号定义在 `native/occt-bridge/include/operations.inc`，仅在末尾追加。保留 `forge_v1` 供旧调用方使用，新程序须配套新版 DLL。
+`induforge-kernel` 以一个 `Kernel` trait、关联句柄类型及 `Op` 枚举定义几何边界。`induforge-occt` 相对程序位置构造绝对路径，加载 `forge_occt.dll`、`libforge_occt.so` 或 `libforge_occt.dylib`，拥有本会话的句柄，跨会话传递会失败。`native/occt-bridge` 内部持有 OCCT 对象，负责 C++ 异常转换、原生内存回收与 B-Rep 运算。`forge_v2` 传递带版本和大小的请求、统一的 `TolerancePolicy`、结果类别、状态和警告。操作编号定义在 `native/occt-bridge/include/operations.inc`，仅在末尾追加。保留 `forge_v1` 供旧调用方使用，新程序须配套新版共享库。
 
 [原生桥](../native/occt-bridge/src/bridge.cpp) 保留两个 ABI 入口，V1 在边界转换操作名，V2 直接分发编号。`operations.cpp`、`inspection.cpp`、`topology.cpp`、`overlay.cpp` 和 `sections.cpp` 分别编译。Rust 的操作枚举由同一份 `operations.inc` 生成。[适配器](../crates/induforge-occt/src/bridge.rs) 把状态码转换为 `KernelErrorKind`，核心的 [diagnostic.rs](../crates/induforge-core/src/diagnostic.rs) 将其映射为业务错误码，诊断文案不参与分类。
 
@@ -29,7 +39,7 @@ cargo build --locked --offline
 
 提交前检查单实体、重复引用、游离拓扑、边使用次数、壳闭合、B-Rep 有效性、自交和测量一致性。机械加工另检查入口、刀具残留、盲切底面与沉孔台肩。相互分离的切削实例最多每 32 个合并处理，重叠风险较高时按顺序计算。每个零件最多展开 4096 个几何表达式，另有 32768 个成本单位，包含原生操作、输入数量、阵列实例和拓扑规模。
 
-CLI 和 MCP 共用 `Session`。主进程保存源文件和修订，在同一可执行程序的隐藏子进程内运行建模。双方通过已连接的本地 Windows 命名管道传递长度前缀 JSON 帧。几何进程通过 Windows Job Object 限制私有提交内存，默认 2048 MiB。用 `INDUFORGE_MEMORY_MB` 指定 128 至 65536 MiB，超出范围使用默认值。无法建立限制时返回 `E_KERNEL`。每次请求默认限时 60 秒，可用环境变量 `INDUFORGE_TIMEOUT_MS` 调整。子进程异常或超时会触发恢复，重放最后提交的源。失败请求交由调用方处理。进程隔离用于故障恢复，文件访问仍使用当前 Windows 账户。
+CLI 和 MCP 共用 `Session`。主进程保存源文件和修订，在同一可执行程序的隐藏子进程内运行建模。双方通过 Windows 本地命名管道或 Unix socket pair 传递长度前缀 JSON 帧，不占用 MCP 标准输出。Windows Job Object 限制私有提交内存，Linux 的 `RLIMIT_AS` 限制虚拟地址空间，macOS 每 50 ms 检测 Worker 常驻内存并在超限时退出（不是硬性分配上限）。默认 2048 MiB。用 `INDUFORGE_MEMORY_MB` 指定 128 至 65536 MiB，超出范围使用默认值。无法建立限制时返回 `E_KERNEL`。每次请求默认限时 60 秒，可用环境变量 `INDUFORGE_TIMEOUT_MS` 调整。子进程异常或超时会触发恢复，重放最后提交的源。失败请求交由调用方处理。进程隔离用于故障恢复，文件访问仍使用当前系统账户。
 
 ## 回归与打包
 
@@ -46,44 +56,25 @@ cargo test --locked --offline --workspace
 
 ### 发布产物
 
-在源码根目录运行 `.\scripts\package.ps1`，默认 `-Package All`。只需要某一种发行布局时，使用 `-Package Skill` 或 `-Package Portable`。脚本从 Cargo 读取版本，离线运行工作区测试、一次 Release 编译和 `doctor`，然后在 `target/dist` 的新临时目录里组包。不会向源码模板或用户的 skills 目录写入二进制文件。
+`./scripts/package.ps1` 默认 `-Package All`，也支持 `Skill` 或 `Portable`。脚本执行工作区回归、Release 编译、`doctor` 及独立解压验收。基准与压力测试是可选的 Windows 开发工具，不是安装依赖。
 
-| `target/dist/` 下的产物（以 0.1.0 为例） | 生成选项 | 用途 |
-|---|---|---|
-| `InduForge-0.1.0-windows-x64.zip` | All / Portable | 便携 CLI，保留版本目录和根目录 `induforge.exe` |
-| `InduForge-0.1.0-windows-x64-skill.zip` | All / Skill | 单一顶层 `induforge/`，解压即可安装 |
-| `skills/induforge/` | All / Skill | 已解压验收的完整 Skill，可直接复制；下次构建会替换此目录 |
-| `InduForge-0.1.0-source.zip` | All / Skill | 与 Skill 内 `source.zip` 相同的项目源码快照 |
+- `target/dist/InduForge-<版本>-<平台>[-skill].zip`（Windows）或 `.tar.gz`（Unix，保留可执行权限），另有同名 `.sha256`；`target/dist/skills/induforge` 可直接复制。
+- `InduForge-<版本>-source.zip` 是独立的项目源码快照，仅包含重建和使用所需文件。`OCCT-8.0.2-source.tar.gz` 是单独的上游归档，两者均不嵌入 Skill。
+- `manifest.json` 列出 `kind`、相对入口 `cli`、`platform`、`libraries` 和文件哈希。便携版 CLI 在根目录，Skill 位于 `bin/`。其旁 `runtime/libraries.txt` 列出 `runtime/bin/` 的共享库。Windows 自带 CRT，Linux 使用 `$ORIGIN`，macOS 使用 `@loader_path`，调整后逐个本地签名；没有 Developer ID 公证。
+- 解压后在任意可写目录使用绝对路径调用 `induforge[.exe] doctor --json`，或用 PowerShell 运行包根目录的 `verify.ps1`。验收清理 SDK 和动态库环境变量，覆盖校验和、全部示例和真实 MCP 会话。完整包只需要系统基础运行库，Linux 不支持 musl。
 
-每个 ZIP 另有同名 `.zip.sha256`。两个二进制包共用 `runtime/dlls.txt` 指定的依赖、Rust 依赖许可证、示例、手册和验收脚本。`manifest.json` 记录包类型 `kind`、相对入口 `cli`、构建版本、DLL 列表、文件大小及 SHA-256。启动前需要的 CRT 与可执行文件放在一起，原生桥按可执行文件位置加载私有运行库，不能把 EXE 单独移走。
+### npm 与安装测试
 
-```text
-induforge/
-├─ SKILL.md
-├─ bin/
-│  ├─ induforge.exe
-│  ├─ VCRUNTIME140.dll
-│  └─ runtime/  (dlls.txt、bin/forge_occt.dll 和传递依赖)
-├─ docs/  examples/  grammar/  licenses/
-├─ README.md  mcp-config.example.json
-├─ manifest.json  verify.ps1
-└─ source.zip
-```
+在 `package.ps1` 通过后执行 `node scripts/npm.mjs` 和 `node tests/npm-smoke.mjs`。后者使用临时项目、空 npm 缓存和本地 `.tgz`，验证 MCP 交互、退出及 STEP 导出；另联网运行固定版本的 Skills CLI，测试 `skills add` 和 `skills sync` 后的文件哈希与可执行权限。仅 Linux 发布构建先运行 `./scripts/build-occt.ps1 -SourceOnly` 并使用 `node scripts/npm.mjs --source`，生成公共入口、对应源码和 Linux 平台包。其他平台只汇总各自的原生依赖。
 
-`source.zip` 按源码目录和文件类型收集当前工作区的 Cargo 清单与锁文件、Rust 和 C++ 源码、构建脚本、测试、基准、Skill 模板及使用材料，不包含 Git 历史、`target/`、SDK、Cargo 缓存或发布二进制。需要重建时将其解压到单独的工作目录，按本文开头的步骤准备依赖。源码中的 `scripts/package-lib.ps1` 负责文件选择，新增源码类型或资源目录时应同步检查该清单。
+`node tests/release.mjs` 使用临时文件与内存中的模拟 registry 离线检查四端产物汇总、缺失或损坏的包、版本冲突、发布顺序及中断后重试。它不运行 `npm publish`，也不需要令牌。
 
-每种二进制布局都从自己的 ZIP 解压，在缩减 PATH、清除 SDK 环境变量后运行 `verify.ps1`。验收覆盖包结构与哈希、CLI 版本与 `spec`、隔离 Worker、全部示例的检查与导出、参数回读及 MCP 事务。模型分别保存在 `target/acceptance/portable` 和 `target/acceptance/skill`。Skill 还会解开内附源码并离线检查 Cargo 工作区；从 Git 仓库打包且 Git 可用时，额外检查项目目录内已跟踪的文件是否遗漏。所选包全部验收通过后才发布。
+### GitHub Actions 发布
 
-## 独立 Windows 离线验收
+1. PR、推送 `master` 和手动运行 **Native CI** 都会并行构建四个平台，不发布。可下载 `native-<平台>` 的 Actions artifact 验收。SDK 缓存键包含目标、编译器、OCCT 固定信息和 CMake 配置。
+2. 首发之前在 GitHub Actions Secrets 中配置短期、允许创建公开包和自动发布的 npm granular token `NPM_TOKEN`。勿写入仓库。确认 npm 包名可用、第三方材料和分发权限；即使 GitHub 仓库私有，npm 产物也将公开。
+3. 在工作区根 `Cargo.toml` 更新版本并同步 `Cargo.lock`。合入并验证后推送对应 `vX.Y.Z` 标签，例如 `git tag v0.1.0`、`git push origin v0.1.0`。建议通过仓库规则限制版本标签的创建与修改。只有匹配 Cargo 版本的标签能发布。
+4. `release.yml` 复用 CI，汇总并校验所有文件。按顺序发布 `induforge-occt-source`、四个平台包（见 `npm/platforms.json`） 和 `induforge-mcp`。所有包使用同一个项目版本。四台新 Runner 通过 `npx -y induforge-mcp@<版本>` 后才公开 GitHub Release 和 `SHA256SUMS`。npm 不支持跨包原子发布；发布中断时优先在原 Actions 运行中选择 **Re-run failed jobs**，复用相同构建产物。已存在的版本必须与本地 SHA-512 integrity 一致，冲突时停止，不能覆盖或盲目重打标签。
+5. 首发成功后分别在六个 npm 包的 Trusted Publisher 中选择 GitHub Actions，设置组织或用户 `Fantety`、仓库 `InduForge`、工作流 `release.yml`、允许直接 publish，不指定 Environment。移除 GitHub Secret 并在 npm 撤销临时令牌。之后由发布任务使用 OIDC，只有公开仓库启用 provenance。详见 [npm 可信发布](https://docs.npmjs.com/trusted-publishers/)。
 
-准备没有开发工具、CAD 和 Python 的全新 Windows x64 主机，断开网络，仅复制 ZIP 和校验文件。用系统 PowerShell 在包含这两个文件的目录执行以下命令。
-
-```powershell
-$zip = 'InduForge-0.1.0-windows-x64.zip'
-$expected = ((Get-Content -Encoding UTF8 "$zip.sha256" -Raw) -split '\s+')[0]
-if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $expected) { throw 'SHA-256 mismatch' }
-Expand-Archive -LiteralPath $zip -DestinationPath .\check
-.\check\InduForge-0.1.0-windows-x64\verify.ps1
-```
-
-验收 Skill 时将 `$zip` 改成 `InduForge-0.1.0-windows-x64-skill.zip`，最后一步改为 `.\check\induforge\verify.ps1`。请使用新的解压目录，避免旧版 DLL 混入。记录系统版本、程序返回码和所有 `PASS` 输出。开发机解压测试仍可访问系统文件和已安装的系统运行库，干净主机验收需要单独记录。
+通过 `npm pack induforge-occt-source@<版本>` 可获取与平台包对应的 OCCT 源码和编译配置。InduForge 采用 MIT，OCCT 为 LGPL 2.1 加 Open CASCADE Exception；可替换 ABI 兼容的库，校验只在验收时进行。参见[第三方声明](../licenses/README.md)。

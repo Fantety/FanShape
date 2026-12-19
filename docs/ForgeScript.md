@@ -53,6 +53,32 @@ mate seat = mate_plane(lower,upper,z,(0,0,-1),(0,0,2),(0,0,-2),offset=gap)
 
 限制：每个设计至多 128 个实例、256 条配合，每个连通分量最多 16 个参与迭代的刚体。无固定件的分量暂以字典序第一个实例为数值参考，诊断仍计入整体 6 个自由度。欠约束可提交，位姿不保证唯一。相同源码从相同初值重放，不把求解结果写回参数。局部数值求解不保证找到全部解或保持运动分支。请另行用 `interference` 验证指定实例对，配合成功不代表无干涉。几何导出只包含求解后的实例；只有 `.iforge` 保留定义和配合语义。
 
+## 运动副与限位
+
+运动副也是 `mate`。`fa`、`fb` 分别是实例 a、b 的**局部** `datum(origin,u,v)`，省略各自默认为原点和标准 XYZ 轴。两基准重合即所有坐标的零位。位移沿 A 的基准轴，转角按右手定则；例如 `fa` 的 Z 指向实例的 X 时，`travel` 沿实例的 X，不是世界 Z。零位除了轴向还由局部 X 确定。
+
+| 调用（`?` 表示可省略） | B 相对 A 允许的运动 | 不驱动时自由度 |
+|---|---|---:|
+| `revolute(a,b,fa?,fb?,angle?,angle_limit?)` | 原点重合、Z 同向，绕 Z 旋转 | 1 |
+| `prismatic(a,b,fa?,fb?,travel?,travel_limit?)` | 三轴同向，只沿 Z 平移 | 1 |
+| `cylindrical(a,b,fa?,fb?,angle?,travel?,angle_limit?,travel_limit?)` | 绕 Z 旋转、沿 Z 平移，两者独立 | 2 |
+| `spherical(a,b,fa?,fb?,roll?,pitch?,yaw?,roll_limit?,pitch_limit?,yaw_limit?)` | 原点重合，方向矩阵为 `Rz(yaw) Ry(pitch) Rx(roll)` | 3 |
+| `planar(a,b,fa?,fb?,x?,y?,angle?,x_limit?,y_limit?,angle_limit?)` | Z 同向，沿 A 的 X、Y 平移并绕 Z 旋转 | 3 |
+
+```text
+param stroke = 12
+part block = box(8,8,8)
+instance fixed = place(block)
+instance slide = place(block)
+mate anchor = ground(fixed)
+let along_x = datum((0,0,0),(0,1,0),(0,0,1))
+mate guide = prismatic(fixed,slide,fa=along_x,fb=along_x,travel=stroke,travel_limit=[8,40])
+```
+
+- 坐标给数值或参数表达式即增加一条驱动方程，不给则由初值及其他配合决定。任一坐标可独立指定闭区间 `坐标名_limit=[下限,上限]`，下限须小于上限。固定值直接指定坐标。限位不作为等式扣减自由度；被动坐标可用最近边界作为初值。显式目标或求解结果越界报 `E_JOINT_LIMIT`，不静默截断目标，也不保证找到其他可行分支。
+- `x,y,travel` 用 mm（绝对值至多 10⁹），其余用度（绝对值至多 10⁶）。球面副 `pitch` 的驱动值、限位不得超出 ±89.999°。极点附近自由球面副标 `singular=true`，不把欧拉角当成唯一表示；带驱动或限位时须换基准。旋转位姿本身不含圈数，按显式目标、否则限位中点、否则零附近的等价角测量。驱动 360° 与 0° 的终态方向相同，限位判断及采样路径不同。
+- `inspect` 的 `assembly` 在 `mates.名称.joint` 返回局部基准和 `coordinates` 下各坐标的实测值、单位、驱动目标及限位。改参用 `eval.set`；[只读运动采样](Agent.md#只读运动采样)使用 `inspect`，不生成新修订。参见[分度摆臂](../examples/indexing-lever.iforge)、[直线滑台](../examples/linear-stage.iforge)。
+
 ## 管道
 
 几何特征通过 `|` 接在前一个实体后：
@@ -312,7 +338,7 @@ MCP：
 
 ## 导出和限制
 
-支持 `.iforge`、`.step`/`.stp`、`.brep`、`.stl` 和 `.png`。STEP/BREP 直接来自 B-Rep；STL/PNG 由独立三角化生成。多零件和显式装配在 PNG 中自动分色，STEP/STP 同时写入名称和表面颜色；BREP/STL 不携带这些样式。按全场景可见名排序后分色，再应用 `part` 过滤。相同定义的不同实例也可区分；改尺寸、位姿或视角不换色，增删、改名可能重排。颜色不参与几何计算，也不作为选择器。v0.1 不生成 FCStd，不提供任意 Python，也不支持运动仿真、交互式草图编辑器或完整曲面工作台。
+支持 `.iforge`、`.step`/`.stp`、`.brep`、`.stl` 和 `.png`。STEP/BREP 直接来自 B-Rep；STL/PNG 由独立三角化生成。多零件和显式装配在 PNG 中自动分色，STEP/STP 同时写入名称和表面颜色；BREP/STL 不携带这些样式。按全场景可见名排序后分色，再应用 `part` 过滤。相同定义的不同实例也可区分；改尺寸、位姿或视角不换色，增删、改名可能重排。颜色不参与几何计算，也不作为选择器。v0.1 不生成 FCStd，不提供任意 Python，也不支持受力动力学、连续碰撞检测、交互式草图编辑器或完整曲面工作台。
 
 ## 坐标细节
 

@@ -5,7 +5,7 @@ mod diagnostic;
 mod external;
 mod numeric;
 mod query;
-pub use query::{Axis, FaceQuery, FeatureType, Query};
+pub use query::{Axis, Drive, FaceQuery, FeatureType, Motion, Query};
 use session::BuildReport;
 mod sketch;
 mod validation;
@@ -168,23 +168,10 @@ impl<K: Kernel> Engine<K> {
                 } else {
                     changed.push(name.clone());
                     let local = &definition.local;
-                    let pose = instance.pose;
-                    let op = Op::Place {
-                        origin: pose.origin(),
-                        u: pose.u(),
-                        v: pose.v(),
-                    };
                     let line = d.instances[name].call()?.line;
-                    let shape = self
-                        .kernel
-                        .make(&op, &[local.solid.shape()], 0)
-                        .map_err(|e| diagnostic::query_error(e).at(line, name))?;
-                    let solid = ValidatedSolid::check(
-                        &self.kernel,
-                        shape,
-                        local.solid.report().feature_count,
-                    )
-                    .map_err(|e| e.at(line, name))?;
+                    let solid = self
+                        .place(&local.solid, instance.pose)
+                        .map_err(|e| e.at(line, name))?;
                     Part {
                         solid,
                         tags: local.tags.clone(),
@@ -225,6 +212,22 @@ impl<K: Kernel> Engine<K> {
                 .map(|(name, p)| (name.clone(), p.solid.report().clone()))
                 .collect(),
         })
+    }
+    fn place(
+        &self,
+        local: &ValidatedSolid<K::Shape>,
+        pose: induforge_kernel::geometry::Frame,
+    ) -> Result<ValidatedSolid<K::Shape>> {
+        let op = Op::Place {
+            origin: pose.origin(),
+            u: pose.u(),
+            v: pose.v(),
+        };
+        let shape = self
+            .kernel
+            .make(&op, &[local.shape()], 0)
+            .map_err(diagnostic::query_error)?;
+        ValidatedSolid::check(&self.kernel, shape, local.report().feature_count)
     }
     fn part(&self, name: &str) -> Result<&Part<K::Shape>> {
         self.parts.get(name).ok_or_else(|| {
@@ -307,6 +310,15 @@ impl<K: Kernel> Engine<K> {
             return Err(invalid("use lint and query in separate requests"));
         }
         match q {
+            Query::Motion(request) => {
+                if part.is_some() {
+                    return Err(invalid("motion uses instances instead of part"));
+                }
+                self.assembly
+                    .as_ref()
+                    .ok_or_else(|| invalid("motion requires an active assembly"))?
+                    .motion(self, request)
+            }
             Query::Assembly {} => {
                 let scene = self
                     .assembly

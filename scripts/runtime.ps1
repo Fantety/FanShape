@@ -22,4 +22,4 @@ while($deps.Count){
         elseif($name -notmatch '^(api-ms-|ext-ms-)' -and !(Test-Path "$env:SystemRoot/System32/$name")){throw "Missing DLL: $name required by $item"}
     }
 }
-$seen.Keys|Sort-Object|Set-Content "$Runtime/dlls.txt" -Encoding ascii
+$seen.Keys|Sort-Object|Set-Content "$Runtime/libraries.txt" -Encoding ascii

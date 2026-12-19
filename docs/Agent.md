@@ -2,7 +2,7 @@
 
 ## 连续会话
 
-`induforge.exe mcp` 通过标准输入输出交换每行一条的 JSON-RPC 2.0 消息。客户端先 `initialize`，再发送 `notifications/initialized`。支持协商 `2025-11-25` 和若干早期协议版本。下面每行是一次 `tools/call` 的 `params`，按顺序发送给同一个进程。输出目录需要预先存在。
+`npx -y induforge-mcp` 或本地 `induforge mcp`（Windows 为 `induforge.exe mcp`）通过标准输入输出交换每行一条的 JSON-RPC 2.0 消息。客户端先 `initialize`，再发送 `notifications/initialized`。支持协商 `2025-11-25` 和若干早期协议版本。下面每行是一次 `tools/call` 的 `params`，按顺序发送给同一个进程。输出目录需要预先存在。
 
 ```jsonl
 {"name":"eval","arguments":{"code":"param d=8\npart p=box(80,50,10) | hole(d=d)","out":["v1.iforge","v1.step","v1.png"]}}
@@ -16,7 +16,7 @@
 
 `eval` 的 `code` 和 `file` 互斥，每次表示完整设计。`set` 可以与二者之一合用，也能单独修改当前设计。`part` 只限定几何导出和预览，`.iforge` 始终保存全部源文件。当前加载的源文件路径不接受覆盖。`export` 每个目标单独用同目录临时文件替换。版本变化后，原有导出会在 `stale` 里提示，直至对应路径重新生成或会话重置。
 
-`inspect` 单独使用 `topic` 可在设计加载前查询文档，主题有 `core`、`features`、`inspection`、`profiles`、`sketches`、`assembly`、`selectors`、`patterns`、`parameters`、`validation`、`export`。`topic=features` 说明加工语法，`topic=inspection` 说明只读查询。省略查询可获得参数、尺寸、包围盒、体积、面积、质心和拓扑数量。`lint=true` 加入自交检查。除下述草图查询外，`query` 还支持以下形式。
+`inspect` 单独使用 `topic` 可在设计加载前查询文档，主题有 `core`、`features`、`inspection`、`profiles`、`sketches`、`assembly`、`motion`、`selectors`、`patterns`、`parameters`、`validation`、`export`。`topic=features` 说明加工语法，`topic=inspection` 说明只读查询。省略查询可获得参数、尺寸、包围盒、体积、面积、质心和拓扑数量。`lint=true` 加入自交检查。除下述草图查询外，`query` 还支持以下形式。
 
 ```jsonl
 {"part":"p","query":{"kind":"edges"}}
@@ -47,6 +47,28 @@
 - PNG 和 STEP 对可见实例自动分色。MCP 的实例行附 `#RRGGBB`，与 `color_rgb` 对应；PNG 表面另有明暗着色。单独导出同名实例沿用全景颜色。不要用颜色代替名称或推断零件定义。
 - `dof` 是当前线性化的剩余自由度，包含 `drift_dof`（每个无固定件的分量 6）。两销各留一个轴向自转，夹具 `dof=2,drift_dof=0`。先消除不需要的整体漂移，再检查相对运动。`mates` 提供源行、方程数、独立秩增量 `rank_gain` 和最大绝对残差 `residual_mm`、`residual_rad`。先计入固定件，再按声明顺序计算。`redundant` 表示局部秩增量为零；部分重合时增量小于方程数但非零。奇异位姿下的秩不证明全局冗余或唯一性。
 - `E_ASSEMBLY_CONFLICT` 表示检测到刚体不变量矛盾或固定件之间的冲突。`E_ASSEMBLY_CONVERGENCE` 仅表示未在迭代预算内满足残差；调整初值、方向、`flip` 或分步加约束。两者均不提交，检查 `error.assembly.object_path`、`error.assembly.mates`（至多 8 条相关配合，非最小冲突集）和行号。上次有效设计可直接继续改参。
+
+## 只读运动采样
+
+先查 `topic=motion` 取得[运动副语法](ForgeScript.md#运动副与限位)。`assembly` 的 `mates.名称.joint.coordinates` 提供 `value`、`unit`、`target`、`limit`；选择**运动副名称**和坐标名作为驱动，使用**实例名称**指定要检查的零件对。示例：
+
+```jsonl
+{"name":"eval","arguments":{"file":"examples/indexing-lever.iforge"}}
+{"name":"inspect","arguments":{"query":{"kind":"motion","steps":9,"duration":2,"drives":[{"joint":"hinge","coordinate":"angle","from":0,"to":120}],"instances":["arm"],"pairs":[["arm","stop"]]}}}
+{"name":"eval","arguments":{"file":"examples/linear-stage.iforge"}}
+{"name":"inspect","arguments":{"query":{"kind":"motion","steps":4,"duration":3,"drives":[{"joint":"slide","coordinate":"travel","from":20,"rate":5}],"pairs":[["slider","stop"]]}}}
+```
+
+摆臂在 2 秒内从 0° 转至 120°，首个检出穿透的采样点是第 5 帧（从 0 计，1.25 s，75°）。直线滑台以 5 mm/s 前进，30 mm 时接触，35 mm 时穿透。可缩小范围复查，也可用 CLI 单次运行：
+
+```powershell
+induforge inspect examples/linear-stage.iforge --query '{"kind":"motion","steps":6,"duration":1,"drives":[{"joint":"slide","coordinate":"travel","from":29,"to":31}],"pairs":[["slider","stop"]]}' --json
+```
+
+- `steps` 是含首尾的等时间距采样数（2–128），`duration` 是正秒数。`drives` 为 1–16 个不重复的 `(joint,coordinate)`，每个从 `from` 到 `to` 线性插值，或用 `rate`（mm/s 或 °/s）代替 `to`，允许反向。所有驱动共用时间轴，只临时替代对应坐标目标，不取消限位、固定或其他配合。未驱动的坐标继续按设计求解。
+- `instances` 可选，默认返回全部实例的世界位姿，显式给出时须非空且不重复。仅过滤位姿，不影响求解与干涉对。`pairs` 可选，须为不同实例组成的不重复无序对。每次至多返回 1024 个位姿、检查 128 次实例对，即 `steps × 数量` 的上限。勿和 `part`、`file`、`lint`、`topic` 合用。只在活动装配可用；不改变参数、检查点、撤销历史、导出状态或修订。
+- `frames` 每帧给出 `index,time,values`（值按 `drives` 顺序），成功时返回 `poses`、全装配 `dof` 及 `interference`。只解算驱动涉及的连通分量，沿用本次查询上一成功帧的初值，首帧从当前设计开始。`color_rgb` 按实例列一次。欠约束位姿只是可行样本，不能据此认定轨迹唯一。
+- `counts` 按帧汇总 `state`。未指定检查对是 `unchecked`，不是无干涉；多对时按 `penetrating`、`uncertain`、`contact`、`separated` 的优先级汇总，逐对结果保留距离、公共体积或错误。`failed` 表示越限、冲突或求解失败，此帧只提供错误，不发布虚构位姿或间隙。`failed_ranges` 为连续失败的闭区间索引。`first_issue` 指首个穿透、不确定或失败帧，接触单独计数。即使为 `null` 也**不能证明连续运动无碰撞**。若要保存某帧，请用对应设计参数重新 `eval`、核对位姿后再导出。
 
 ## 面查询和静态干涉
 

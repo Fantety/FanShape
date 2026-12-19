@@ -1,6 +1,6 @@
 # File lists are relative to the workspace. Never archive the working tree, SDK or target wholesale.
 function Get-ReleaseAssets($Root) {
-    Get-Item -LiteralPath "$Root/README.md", "$Root/mcp-config.example.json"
+    Get-Item -LiteralPath "$Root/LICENSE", "$Root/README.md", "$Root/mcp-config.example.json"
     Get-ChildItem -LiteralPath "$Root/examples" -File -Filter '*.iforge'
     Get-ChildItem -LiteralPath "$Root/docs" -Recurse -File | Where-Object Extension -In '.md', '.png'
     Get-ChildItem -LiteralPath "$Root/grammar" -File -Filter '*.ebnf'
@@ -21,8 +21,8 @@ function Get-SkillTemplate($Directory) {
 function Get-ProjectFiles($Root, $Assets, $Template) {
     $Assets
     $Template
-    Get-Item -LiteralPath "$Root/.gitignore", "$Root/AGENTS.md", "$Root/Cargo.toml", "$Root/Cargo.lock"
-    Get-ChildItem -LiteralPath "$Root/scripts", "$Root/tests" -File | Where-Object Name -Match '\.(ps1|json)$'
+    Get-Item -Force -LiteralPath "$Root/.gitattributes", "$Root/.gitignore", "$Root/AGENTS.md", "$Root/Cargo.toml", "$Root/Cargo.lock"
+    Get-ChildItem -LiteralPath "$Root/scripts", "$Root/tests", "$Root/npm", "$Root/.github/workflows" -File | Where-Object Name -Match '\.(ps1|sh|cmake|json|mjs|cjs|yml|md)$'
     Get-ChildItem -LiteralPath "$Root/benchmarks" -File | Where-Object Name -Match '\.(md|json)$'
     Get-ChildItem -LiteralPath "$Root/crates", "$Root/native" -File -Recurse | Where-Object {
         $_.Name -match '^(Cargo\.toml|CMakeLists\.txt|.+\.(rs|h|hxx|hpp|cpp|inc|cmake))$' -and
@@ -44,18 +44,47 @@ function Copy-ReleaseFiles($Root, $Assets, $Destination) {
     }
 }
 
-function Copy-ReleaseCli($Release, $Destination) {
+function Copy-ReleaseCli($Release, $Destination, $Exe) {
     $runtime = Join-Path $Release 'runtime'
-    $dlls = @(Get-Content -LiteralPath "$runtime/dlls.txt" -Encoding UTF8)
-    if ($dlls -notcontains 'forge_occt.dll' -or $dlls -notcontains 'VCRUNTIME140.dll') { throw 'Incomplete runtime DLL list' }
+    $libraries = @(Get-Content -LiteralPath "$runtime/libraries.txt" -Encoding UTF8)
     New-Item -ItemType Directory -Path "$Destination/runtime/bin" | Out-Null
-    Copy-Item -LiteralPath "$runtime/dlls.txt" -Destination "$Destination/runtime"
-    foreach ($dll in $dlls) {
-        if ($dll -notmatch '^[\w.-]+\.dll$') { throw "Invalid DLL $dll" }
-        Copy-Item -LiteralPath "$runtime/bin/$dll" -Destination "$Destination/runtime/bin"
+    Copy-Item -LiteralPath "$runtime/libraries.txt" -Destination "$Destination/runtime"
+    foreach ($lib in $libraries) {
+        if ($lib -notmatch '^[a-zA-Z0-9_-][a-zA-Z0-9_.-]*\.(dll|dylib|so(\.\d+)*)$') { throw "Invalid library $lib" }
+        Copy-Item -LiteralPath "$runtime/bin/$lib" -Destination "$Destination/runtime/bin"
     }
-    # The EXE imports the CRT before the private bridge loader can run.
-    Copy-Item -LiteralPath "$Release/induforge.exe", "$runtime/bin/VCRUNTIME140.dll" -Destination $Destination
+    Copy-Item -LiteralPath "$Release/$Exe" -Destination $Destination
+    if ($Exe -eq 'induforge.exe') {
+        # The EXE imports the CRT before the private bridge loader can run.
+        Copy-Item -LiteralPath "$runtime/bin/VCRUNTIME140.dll" -Destination $Destination
+    } else {
+        chmod 755 "$Destination/$Exe"
+        if ($LASTEXITCODE) { throw 'Cannot mark CLI executable' }
+        if ($IsMacOS) {
+            codesign --force --sign - "$Destination/$Exe"
+            if ($LASTEXITCODE) { throw 'Signing CLI failed' }
+            codesign --verify --strict "$Destination/$Exe"
+            if ($LASTEXITCODE) { throw 'Invalid CLI signature' }
+        }
+    }
+}
+
+function Select-NativeNotices($Directory, $Libraries) {
+    # The combined Windows development SDK pulls in additional redistributables.
+    # Only include their notices when the corresponding library is actually present.
+    $components = [ordered]@{
+        'ffmpeg-*' = 'avcodec-*.dll'; 'freeimage-*' = 'FreeImage.dll'; 'freetype-*' = 'freetype.dll'
+        'openvr-*' = 'openvr_api.dll'; 'oneTBB-*' = 'tbb*.dll'; 'jemalloc-*' = 'jemalloc.dll'
+    }
+    foreach ($pattern in $components.Keys) {
+        if (!($Libraries -like $components[$pattern])) {
+            Get-ChildItem -LiteralPath $Directory -File -Filter $pattern | Remove-Item
+        }
+    }
+    $notices = Get-Content -LiteralPath "$Directory/README.md" -Encoding UTF8 | Where-Object {
+        if ($_ -match '^\| `([^`]+)` ') { [bool]($Libraries -like $Matches[1]) } else { $true }
+    }
+    [IO.File]::WriteAllLines("$Directory/README.md", [string[]]$notices)
 }
 
 function Copy-RustNotices($Packages, $Licenses) {
@@ -67,12 +96,15 @@ function Copy-RustNotices($Packages, $Licenses) {
         foreach ($notice in $notices) { Copy-Item -LiteralPath $notice.FullName -Destination "$rustLicenses/$id-$($notice.Name)" }
         [ordered]@{name=$pkg.name;version=$pkg.version;license=$pkg.license;source="https://crates.io/crates/$($pkg.name)/$($pkg.version)"}
     }
-    [IO.File]::WriteAllText("$Licenses/cargo.json", ($rust | ConvertTo-Json -Depth 4))
+    if (!$rust) { throw 'Empty Rust license inventory' }
+    [IO.File]::WriteAllText("$Licenses/cargo.json", (ConvertTo-Json -InputObject @($rust) -Depth 4))
 }
 
 function Write-ReleaseManifest($Directory, $Info, $Kind, $Cli) {
     $config = Get-Content -LiteralPath "$Directory/mcp-config.example.json" -Encoding UTF8 -Raw | ConvertFrom-Json
-    $config.mcpServers.induforge.command = "C:/path/to/$(Split-Path $Directory -Leaf)/$Cli"
+    $base = if ($Cli.EndsWith('.exe')) { 'C:/path/to' } else { '/path/to' }
+    $config.mcpServers.induforge.command = "$base/$(Split-Path $Directory -Leaf)/$Cli"
+    $config.mcpServers.induforge.args = @('mcp')
     [IO.File]::WriteAllText("$Directory/mcp-config.example.json", ($config | ConvertTo-Json -Depth 5))
     $files = foreach ($file in Get-ChildItem -LiteralPath $Directory -File -Recurse | Sort-Object FullName) {
         $entry = [ordered]@{
@@ -104,22 +136,38 @@ function New-ReleaseZip($Directory, $Archive, $Prefix, $Files = (Get-ChildItem -
     } finally { $zip.Dispose() }
 }
 
-function Test-ReleaseZip($Archive, $Destination, $Folder, $OutputDirectory) {
-    [IO.Compression.ZipFile]::ExtractToDirectory($Archive, $Destination)
-    $extracted = Join-Path $Destination $Folder
-    if (@(Get-ChildItem -LiteralPath $Destination -Force).Count -ne 1) { throw "Unexpected ZIP layout: $Archive" }
-    & "$extracted/verify.ps1" -Package $extracted -Output $OutputDirectory
+function New-VerifiedArchive($Stage, $Folder, $Name, $Kind, $Root) {
+    $destination = Join-Path $Stage "check $Kind"
+    if ([IO.Path]::DirectorySeparatorChar -eq '\') {
+        $archive = "$Stage/$Name.zip"
+        New-ReleaseZip "$Stage/$Folder" $archive "$Folder/"
+        [IO.Compression.ZipFile]::ExtractToDirectory($archive, $destination)
+    } else {
+        $archive = "$Stage/$Name.tar.gz"
+        New-Item -ItemType Directory -Path $destination | Out-Null
+        $oldCopyfile = $env:COPYFILE_DISABLE
+        try {
+            $env:COPYFILE_DISABLE = '1'
+            tar -czf $archive -C $Stage $Folder
+            if ($LASTEXITCODE) { throw "Creating $archive failed" }
+        } finally { $env:COPYFILE_DISABLE = $oldCopyfile }
+        tar -xzf $archive -C $destination
+        if ($LASTEXITCODE) { throw "Extracting $archive failed" }
+    }
+    if (@(Get-ChildItem -LiteralPath $destination -Force).Count -ne 1) { throw "Unexpected layout: $archive" }
+    $extracted = Join-Path $destination $Folder
+    & "$extracted/verify.ps1" -Package $extracted -Output "$Root/target/acceptance/$Kind"
 }
 
 function Test-SourceZip($Root, $Archive, $Destination) {
     [IO.Compression.ZipFile]::ExtractToDirectory($Archive, $Destination)
-    foreach ($path in 'Cargo.lock','scripts/package.ps1','scripts/package-lib.ps1','scripts/setup-occt.ps1','tests/verify.ps1','native/occt-bridge/CMakeLists.txt','skills/induforge/SKILL.md') {
+    foreach ($path in 'LICENSE','Cargo.lock','scripts/build-occt.ps1','scripts/occt-config.cmake','scripts/runtime-unix.sh','npm/cli.cjs','scripts/npm.mjs','scripts/package.ps1','scripts/package-lib.ps1','scripts/setup-occt.ps1','tests/verify.ps1','native/occt-bridge/CMakeLists.txt','skills/induforge/SKILL.md') {
         if (!(Test-Path -LiteralPath "$Destination/$path" -PathType Leaf)) { throw "Missing source file: $path" }
     }
     # Cargo metadata does not notice a missing module, include or fixture. Check tracked project
     # files when building from Git, but keep the source bundle rebuildable without a checkout.
-    if ((Test-Path -LiteralPath "$Root/.git") -and (Get-Command git.exe -ErrorAction SilentlyContinue)) {
-        $tracked = git.exe -C $Root -c core.quotepath=false ls-files -- crates native scripts tests benchmarks docs examples grammar licenses skills/induforge
+    if ((Test-Path -LiteralPath "$Root/.git") -and (Get-Command git -ErrorAction SilentlyContinue)) {
+        $tracked = git -C $Root -c core.quotepath=false ls-files -- .github/workflows npm crates native scripts tests benchmarks docs examples grammar licenses skills/induforge
         if ($LASTEXITCODE) { throw 'Cannot check the source inventory' }
         foreach ($path in $tracked) {
             if ((Test-Path -LiteralPath "$Root/$path" -PathType Leaf) -and !(Test-Path -LiteralPath "$Destination/$path" -PathType Leaf)) {
@@ -135,14 +183,14 @@ function Publish-SkillDirectory($Stage, $Dist) {
     $parent = (New-Item -ItemType Directory -Force -Path "$Dist/skills").FullName
     $destination = Join-Path $parent 'induforge'
     $extracted = Join-Path $Stage 'check skill/induforge'
-    if ((Get-Item -LiteralPath $parent).LinkType -or (Resolve-Path -LiteralPath $extracted).Path -ne "$Stage\check skill\induforge" -or
+    if ((Get-Item -LiteralPath $parent).LinkType -or (Resolve-Path -LiteralPath $extracted).Path -ne (Join-Path $Stage 'check skill/induforge') -or
         (Get-Item -LiteralPath $extracted).LinkType) {
         throw 'Unexpected skill staging path'
     }
     # Swap only our generated folder. Never overlay stale binaries or replace an unrelated directory.
     if (Test-Path -LiteralPath $destination) {
         $previous = Get-Item -LiteralPath $destination -Force
-        if ($previous.LinkType -or $previous.FullName -ne "$Dist\skills\induforge" -or
+        if ($previous.LinkType -or $previous.FullName -ne (Join-Path $Dist 'skills/induforge') -or
             (Get-Content -LiteralPath "$destination/manifest.json" -Encoding UTF8 -Raw | ConvertFrom-Json).kind -ne 'skill') {
             throw "Not a generated skill: $destination"
         }

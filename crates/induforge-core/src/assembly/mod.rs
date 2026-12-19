@@ -1,5 +1,7 @@
 //! A definition lives in its local coordinate system. Only the solved poses
 //! cross into the geometry layer. Replaying the same source uses the same seeds.
+mod joint;
+mod motion;
 mod solver;
 use crate::datum::{read, vector};
 use induforge_kernel::{
@@ -7,6 +9,7 @@ use induforge_kernel::{
     geometry::{Frame, unit},
 };
 use induforge_lang::{Call, Design, Error, Result, Value, invalid};
+use joint::Joint;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as Json, json};
 use std::collections::BTreeMap;
@@ -32,6 +35,8 @@ pub(super) struct Instance {
 }
 #[derive(Serialize)]
 struct Component {
+    #[serde(skip)]
+    bodies: Vec<usize>,
     members: Vec<String>,
     dof: usize,
     drift_dof: usize,
@@ -48,11 +53,14 @@ struct Evidence {
     equations: usize,
     residual_mm: f64,
     residual_rad: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    joint: Option<Json>,
 }
 pub(super) struct Assembly {
     pub instances: BTreeMap<String, Instance>,
     components: Vec<Component>,
     mates: BTreeMap<String, Evidence>,
+    constraints: Vec<Mate>,
 }
 
 #[derive(Clone, Copy)]
@@ -67,6 +75,7 @@ struct Angle {
     db: Vector3,
     radians: f64,
 }
+#[derive(Clone)]
 struct Mate {
     name: String,
     line: usize,
@@ -77,6 +86,7 @@ struct Mate {
     pb: Point3,
     position: Option<Position>,
     angle: Option<Angle>,
+    joint: Option<Joint>,
 }
 fn point(c: &Call, key: &str) -> Result<Point3> {
     let p = vector(c, key, ZERO)?;
@@ -122,6 +132,7 @@ impl Mate {
         let da = direction(c, "da")?;
         let db = direction(c, "db")?;
         let flip = c.symbol("flip", "false")? == "true";
+        let joint = Joint::parse(c)?;
         let position = match c.name.as_str() {
             "mate_point" => Some(Position::Point),
             "mate_plane" => Some(Position::Offset(da, c.default_num("offset", 0.)?)),
@@ -157,10 +168,11 @@ impl Mate {
             line: c.line,
             a,
             b,
-            pa: point(c, "pa")?,
-            pb: point(c, "pb")?,
-            position,
-            angle,
+            pa: joint.as_ref().map_or(point(c, "pa")?, |j| j.fa.origin()),
+            pb: joint.as_ref().map_or(point(c, "pb")?, |j| j.fb.origin()),
+            position: joint.as_ref().map(Joint::position).or(position),
+            angle: joint.as_ref().and_then(Joint::alignment).or(angle),
+            joint,
         })
     }
     fn ground(&self) -> bool {
@@ -210,46 +222,8 @@ impl Assembly {
             }
             mates.push(m);
         }
-        let mut evidence = BTreeMap::new();
-        let mut components = vec![];
-        let mut visited = vec![false; names.len()];
-        for root in 0..names.len() {
-            if visited[root] {
-                continue;
-            }
-            let mut group = vec![root];
-            visited[root] = true;
-            let mut i = 0;
-            while i < group.len() {
-                let a = group[i];
-                for m in &mates {
-                    let b = if m.a == a {
-                        m.b
-                    } else if m.b == a {
-                        m.a
-                    } else {
-                        continue;
-                    };
-                    if !visited[b] {
-                        group.push(b);
-                        visited[b] = true;
-                    }
-                }
-                i += 1;
-            }
-            let edges = mates
-                .iter()
-                .filter(|m| group.contains(&m.a))
-                .collect::<Vec<_>>();
-            components.push(solver::solve(
-                &group,
-                &edges,
-                &grounded,
-                &names,
-                &mut poses,
-                &mut evidence,
-            )?);
-        }
+        let groups = Self::groups(&mates, names.len());
+        let (components, evidence) = Self::resolve(&groups, &mates, &grounded, &names, &mut poses)?;
         let mut instances = BTreeMap::new();
         for (i, name) in names.into_iter().enumerate() {
             let definition = d.instances[&name].call()?.arg("part")?.symbol()?.into();
@@ -267,7 +241,65 @@ impl Assembly {
             instances,
             components,
             mates: evidence,
+            constraints: mates,
         }))
+    }
+    fn groups(mates: &[Mate], count: usize) -> Vec<Vec<usize>> {
+        let mut groups = vec![];
+        let mut visited = vec![false; count];
+        for root in 0..count {
+            if visited[root] {
+                continue;
+            }
+            let mut group = vec![root];
+            visited[root] = true;
+            let mut i = 0;
+            while i < group.len() {
+                let a = group[i];
+                for m in mates {
+                    let b = if m.a == a {
+                        m.b
+                    } else if m.b == a {
+                        m.a
+                    } else {
+                        continue;
+                    };
+                    if !visited[b] {
+                        group.push(b);
+                        visited[b] = true;
+                    }
+                }
+                i += 1;
+            }
+            groups.push(group);
+        }
+        groups
+    }
+    fn resolve(
+        groups: &[Vec<usize>],
+        mates: &[Mate],
+        grounded: &[bool],
+        names: &[String],
+        poses: &mut [Frame],
+    ) -> Result<(Vec<Component>, BTreeMap<String, Evidence>)> {
+        let mut evidence = BTreeMap::new();
+        let mut components = vec![];
+        for group in groups {
+            let edges = mates
+                .iter()
+                .filter(|m| group.contains(&m.a))
+                .collect::<Vec<_>>();
+            joint::seed(group, &edges, grounded, poses)?;
+            components.push(solver::solve(
+                group,
+                &edges,
+                grounded,
+                names,
+                poses,
+                &mut evidence,
+            )?);
+        }
+        Ok((components, evidence))
     }
     pub fn summary(&self, definitions: Vec<String>, changed_instances: Vec<String>) -> Summary {
         Summary {

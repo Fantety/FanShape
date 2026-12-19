@@ -371,6 +371,30 @@ fn geometry_reports_and_failed_candidates_are_revision_local() {
     assert!(edges["history"]["origins"].is_object());
 }
 
+#[cfg(unix)]
+fn stop_test_worker(server: &Mcp) {
+    // Identify only the direct worker of this still-running test server.
+    let ps = Command::new("ps")
+        .args(["-axww", "-o", "pid=,ppid=,command="])
+        .output()
+        .unwrap();
+    assert!(ps.status.success());
+    let parent = server.child.id().to_string();
+    let matches: Vec<i32> = String::from_utf8_lossy(&ps.stdout)
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split_whitespace();
+            let pid = fields.next()?.parse().ok()?;
+            (fields.next()? == parent && fields.next_back()? == "__worker").then_some(pid)
+        })
+        .collect();
+    assert_eq!(matches.len(), 1);
+    assert!(matches[0] > 1);
+    // SAFETY: positive PID of our own child, verified above.
+    assert_eq!(unsafe { libc::kill(matches[0], libc::SIGKILL) }, 0);
+}
+
+#[cfg(windows)]
 fn stop_test_worker(server: &Mcp) {
     // Target only this test's child worker, not other InduForge processes.
     let kill = format!(
@@ -1305,4 +1329,89 @@ fn measured_elliptic_window_drives_colored_fixture_without_external_dependency()
             instances[name]["color_rgb"]
         );
     }
+}
+#[test]
+fn motion_is_read_only_across_sessions_worker_replay_and_cli() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut m = Mcp::new(dir.path());
+    let src = include_str!("../../../examples/indexing-lever.iforge");
+    fs::write(dir.path().join("lever.iforge"), src).unwrap();
+    let help = m.call("inspect", json!({"topic":"motion"}));
+    assert!(
+        help["spec"]
+            .as_str()
+            .unwrap()
+            .contains("revolute(a,b,fa?,fb?,angle?,angle_limit?)")
+    );
+    let build = m.call("eval", json!({"file":"lever.iforge","out":["before.step"]}));
+    assert_eq!(build["revision"], 1);
+    m.call("tx", json!({"action":"checkpoint","tag":"home"}));
+    let current = m.call("inspect", json!({"query":{"kind":"assembly"}}));
+    let args = json!({"query":{"kind":"motion","steps":9,"duration":2,"drives":[{"joint":"hinge","coordinate":"angle","from":0,"to":120}],"instances":["arm"],"pairs":[["arm","stop"]]}});
+    let answer = m.rpc("tools/call", json!({"name":"inspect","arguments":args}));
+    let text = answer["content"][0]["text"].as_str().unwrap();
+    assert!(
+        text.contains("9 discrete samples")
+            && text.contains("first penetrating #5")
+            && text.len() < 190,
+        "{text}"
+    );
+    let sample = &answer["structuredContent"];
+    assert_eq!(sample["revision"], 1);
+    assert!(sample.get("stale").is_none());
+    assert_eq!(sample["frames"][5]["values"], json!([75.]));
+    assert_eq!(sample["frames"][5]["time"], 1.25);
+    let mut bad = args.clone();
+    bad["query"]["steps"] = json!(129);
+    let overflow = m.call("inspect", bad);
+    assert_eq!(overflow["error"]["code"], "E_BUDGET");
+    assert_eq!(overflow["state_changed"], false);
+    let invalid = m.call("eval", json!({"set":{"swing":135}}));
+    assert_eq!(invalid["error"]["code"], "E_JOINT_LIMIT");
+    assert_eq!(invalid["state_changed"], false);
+    assert!(
+        m.call(
+            "inspect",
+            json!({"file":"before.step","query":args["query"]})
+        )["error"]
+            .is_object()
+    );
+    stop_test_worker(&m);
+    let lost = m.call("inspect", args.clone());
+    assert_eq!(lost["error"]["code"], "E_KERNEL");
+    assert_eq!(lost["revision"], 1);
+    assert_eq!(&m.call("inspect", args.clone()), sample);
+    assert_eq!(
+        m.call("inspect", json!({"query":{"kind":"assembly"}})),
+        current
+    );
+    let change = m.call("eval", json!({"set":{"swing":50}}));
+    assert_eq!(change["rebuilt"], json!([]));
+    let mut over = args.clone();
+    over["query"]["drives"][0]["to"] = json!(160);
+    let scan = m.call("inspect", over);
+    assert_eq!(scan["failed_ranges"], json!([[7, 8]]));
+    assert_eq!(scan["revision"], 2);
+    assert_eq!(m.call("tx", json!({"action":"undo"}))["revision"], 3);
+    assert_eq!(m.call("inspect", json!({}))["params"]["swing"], 26.);
+    m.call("eval", json!({"set":{"swing":0}}));
+    assert_eq!(
+        m.call("tx", json!({"action":"rollback","tag":"home"}))["revision"],
+        5
+    );
+    assert_eq!(m.call("inspect", json!({}))["params"]["swing"], 26.);
+    let cli = Command::new(EXE)
+        .current_dir(dir.path())
+        .args([
+            "inspect",
+            "lever.iforge",
+            "--query",
+            &args["query"].to_string(),
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(cli.status.success());
+    let output: Json = serde_json::from_slice(&cli.stdout).unwrap();
+    assert_eq!(output["frames"], sample["frames"]);
 }

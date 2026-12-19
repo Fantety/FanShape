@@ -1,21 +1,20 @@
 # Third-party components
 
-InduForge uses Open CASCADE Technology (OCCT) 8.0.2, © OPEN CASCADE SAS, via dynamically linked DLLs. The OCCT sources and the original combined Windows SDK are available at https://github.com/Open-Cascade-SAS/OCCT/releases/tag/V8_0_2 . See `LICENSE_LGPL_21.txt` and `OCCT_LGPL_EXCEPTION.txt`. Relative to the executable directory (the package root for portable, `bin/` for the skill), `runtime/dlls.txt` lists the runtime import closure. The local bridge is built from `native/occt-bridge`, separately from OCCT. The `runtime/bin` directory allows replacement of OCCT with an ABI-compatible build. Changes to the package will affect the integrity check.
+**InduForge uses Open CASCADE Technology (OCCT) 8.0.2, © OPEN CASCADE SAS, under the GNU LGPL 2.1 with the Open CASCADE exception.** Read `LICENSE_LGPL_21.txt` and `OCCT_LGPL_EXCEPTION.txt`. The MIT license for InduForge does not replace these terms.
 
-The combined SDK brings in the following upstream components through the linked OCCT libraries. Versions below refer to the SDK directory names. `manifest.json` includes hashes and file version metadata when available.
+Release builds use unmodified OCCT, dynamically linked. Obtain the matching `OCCT-8.0.2-source.tar.gz` from the same GitHub release, or run `npm pack induforge-occt-source@VERSION` with the version shown in `manifest.json`. The source package includes build configuration. Upstream: https://github.com/Open-Cascade-SAS/OCCT/tree/83f9abe9477af36e4ca218e1468068aed052779f . Local Windows development can instead use the [combined SDK](https://github.com/Open-Cascade-SAS/OCCT/releases/tag/V8_0_2).
 
-| Component | License material | Upstream source or distribution |
+`runtime/libraries.txt`, relative to the CLI, lists the shared libraries. You can replace OCCT in `runtime/bin` with an ABI-compatible build, including for debugging modifications. Verification reports changed hashes but is not enforced at startup. macOS may require local re-signing of modified libraries. Cargo dependency versions, licenses and sources are in `cargo.json` with notices under `rust/` in binary packages.
+
+Additional components are listed by import name. The combined Windows SDK uses more dependencies than the minimal release build.
+
+| Import | Component | License / source |
 | --- | --- | --- |
-| FFmpeg 3.3.4, shared build | `ffmpeg-LICENSE.md`, `ffmpeg-COPYING.LGPLv2.1` | https://github.com/FFmpeg/FFmpeg/tree/n3.3.4 |
-| FreeImage 3.18.0 | `freeimage-license.txt` | https://freeimage.sourceforge.io/download.html |
-| FreeType 2.13.3 | `freetype-FTL.txt` | https://github.com/freetype/freetype/tree/VER-2-13-3 |
-| OpenVR 1.14.15 | `openvr-LICENSE.txt` | https://github.com/ValveSoftware/openvr/tree/v1.14.15 |
-| oneTBB 2021.13.0 | `oneTBB-LICENSE.txt` | https://github.com/uxlfoundation/oneTBB/tree/v2021.13.0 |
-| jemalloc, SDK build without version information | `jemalloc-copyright.txt` | https://github.com/jemalloc/jemalloc |
-| Visual C++ runtime and VCOMP140 | Microsoft binary redistributables, subject to the applicable Visual Studio terms | https://visualstudio.microsoft.com/license-terms/ |
-
-Portions of this software are copyright © 2024 The FreeType Project (www.freetype.org). All rights reserved.
-
-The SDK `ffprobe -version` reports `--enable-shared --disable-static --prefix=/d/build_ffmpeg/ffmpeg-3.3.4-64 --toolchain=msvc --arch=amd64 --disable-asm --disable-yasm --disable-swresample`. InduForge uses unmodified DLLs from the SDK for these transitive dependencies. It does not launch FFmpeg tools.
-
-Both binary distributions include Cargo dependency versions, SPDX expressions and source links in `licenses/cargo.json`, with the crate notices in `licenses/rust`. The repository pins the dependency graph in `Cargo.lock`. No license for the project's own source has been selected. Before public redistribution, review the binary redistribution rights, third-party notices, embedded codec dependencies and corresponding source requirements for the supplied builds.
+| `VCRUNTIME*.dll` | Microsoft Visual C++ Runtime | [Microsoft redistributable terms](https://visualstudio.microsoft.com/license-terms/) |
+| `VCOMP*.dll` | Microsoft OpenMP Runtime | [Microsoft redistributable terms](https://visualstudio.microsoft.com/license-terms/) |
+| `avcodec-*.dll` | FFmpeg 3.3.4 shared | `ffmpeg-LICENSE.md`, `ffmpeg-COPYING.LGPLv2.1`, [source](https://github.com/FFmpeg/FFmpeg/tree/n3.3.4) |
+| `FreeImage.dll` | FreeImage 3.18.0 | `freeimage-license.txt`, [source](https://freeimage.sourceforge.io/download.html) |
+| `freetype.dll` | FreeType 2.13.3 © 2024 The FreeType Project | `freetype-FTL.txt`, [source](https://github.com/freetype/freetype/tree/VER-2-13-3) |
+| `openvr_api.dll` | OpenVR 1.14.15 | `openvr-LICENSE.txt`, [source](https://github.com/ValveSoftware/openvr/tree/v1.14.15) |
+| `tbb*.dll` | oneTBB 2021.13.0 | `oneTBB-LICENSE.txt`, [source](https://github.com/uxlfoundation/oneTBB/tree/v2021.13.0) |
+| `jemalloc.dll` | jemalloc | `jemalloc-copyright.txt`, [source](https://github.com/jemalloc/jemalloc) |

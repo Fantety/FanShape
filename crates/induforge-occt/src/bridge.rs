@@ -2,12 +2,12 @@
 use induforge_kernel::*;
 use std::{
     ffi::{CStr, CString, c_char, c_void},
-    os::windows::ffi::OsStrExt,
     path::Path,
     ptr::{null, null_mut},
     rc::Rc,
     sync::OnceLock,
 };
+#[cfg(windows)]
 use windows_sys::Win32::System::LibraryLoader::*;
 #[repr(C)]
 struct Reply {
@@ -71,7 +71,43 @@ fn load() -> Result<Invoke> {
     } else {
         dir
     };
-    let path = dir.join("runtime").join("bin").join("forge_occt.dll");
+    let bin = dir.join("runtime").join("bin");
+    load_bridge(&bin.join(format!(
+        "{}forge_occt{}",
+        std::env::consts::DLL_PREFIX,
+        std::env::consts::DLL_SUFFIX
+    )))
+}
+
+#[cfg(unix)]
+fn load_bridge(path: &Path) -> Result<Invoke> {
+    use std::os::unix::ffi::OsStrExt;
+    let file = CString::new(path.as_os_str().as_bytes()).map_err(|e| e.to_string())?;
+    // SAFETY: the absolute path and symbol are NUL-terminated. Like the Windows
+    // loader, retain the library for the entire lifetime of cached function pointers.
+    unsafe {
+        let handle = libc::dlopen(file.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL);
+        if handle.is_null() {
+            let err = libc::dlerror();
+            let reason = if err.is_null() {
+                "dlopen failed".into()
+            } else {
+                CStr::from_ptr(err).to_string_lossy()
+            };
+            return Err(format!("{}: {reason}", path.display()).into());
+        }
+        let symbol = libc::dlsym(handle, c"forge_v2".as_ptr());
+        if symbol.is_null() {
+            libc::dlclose(handle);
+            return Err("bridge ABI mismatch".into());
+        }
+        Ok(std::mem::transmute::<*mut c_void, Invoke>(symbol))
+    }
+}
+
+#[cfg(windows)]
+fn load_bridge(path: &Path) -> Result<Invoke> {
+    use std::os::windows::ffi::OsStrExt;
     let utf16: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
     // Absolute path, no CWD or PATH DLL lookup. Module stays resident until process exit.
     unsafe {

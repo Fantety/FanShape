@@ -1,0 +1,19 @@
+# Indexing lever. The upright stop is deliberately inside the commanded sweep.
+param swing = 26
+param radius = 40
+param clearance = 0.3
+part disk = cyl(radius+16,8,z0=-8) | chamfer(top_outer,1)
+  | hole(d=6,at=radial(8,r=radius+9)) | hole(d=10)
+part lever = box(radius+20,18,7,z0=0) | fillet(vertical,8.8)
+  | move(radius/2,0,0) | hole(d=10.4,at=[(0,0)])
+  | hole(d=7,at=[(radius,0)]) | hole(d=5,at=[(radius/2,0)])
+part pivot = cyl(5,16,z0=-8) | add(cyl(8,4,z0=8)) | chamfer(top_outer,0.8)
+part bumper = cyl(5,16,z0=0) | chamfer(top_outer,1)
+instance base = place(disk)
+instance arm = place(lever)
+instance pin = place(pivot)
+instance stop = place(bumper,at=(0,radius,0))
+mate anchor = ground(base)
+mate fixed_pin = ground(pin)
+mate fixed_stop = ground(stop)
+mate hinge = revolute(base,arm,fa=datum((0,0,clearance)),angle=swing,angle_limit=[-30,120])

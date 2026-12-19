@@ -6,23 +6,37 @@ use induforge_core::{
 };
 use induforge_lang::{Error, Result};
 use induforge_occt::OcctKernel;
+#[cfg(unix)]
+use std::os::fd::{AsFd, OwnedFd};
 use std::{
-    fs::{File, OpenOptions},
+    fs::File,
     io::{self, Read, Write},
-    os::windows::{
-        io::{AsHandle, AsRawHandle, FromRawHandle, OwnedHandle},
-        process::CommandExt,
-    },
     process::{Child, Command, Stdio},
     sync::mpsc,
     thread,
     time::Duration,
 };
+#[cfg(windows)]
+use std::{
+    fs::OpenOptions,
+    os::windows::{
+        io::{AsHandle, AsRawHandle, FromRawHandle, OwnedHandle},
+        process::CommandExt,
+    },
+};
+#[cfg(windows)]
 use windows_sys::Win32::{
     Foundation::INVALID_HANDLE_VALUE,
     Storage::FileSystem::{FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX},
     System::Pipes::{CreateNamedPipeW, PIPE_REJECT_REMOTE_CLIENTS},
 };
+#[cfg(unix)]
+fn channel() -> io::Result<(File, File)> {
+    let (a, b) = std::os::unix::net::UnixStream::pair()?;
+    Ok((OwnedFd::from(a).into(), OwnedFd::from(b).into()))
+}
+
+#[cfg(windows)]
 fn channel() -> io::Result<(File, File)> {
     let name = format!(
         r"\\.\pipe\induforge-{}-{}",
@@ -72,18 +86,80 @@ fn read<T: serde::de::DeserializeOwned>(file: &mut File) -> io::Result<T> {
 fn fault(e: impl ToString) -> Error {
     Error::new("E_KERNEL", e.to_string())
 }
-/// Cap private committed memory, including native OCCT allocations. An
-/// allocation failure is isolated to this worker and replay uses a fresh job.
-fn memory_job() -> io::Result<OwnedHandle> {
-    use windows_sys::Win32::System::{JobObjects::*, Threading::GetCurrentProcess};
+fn memory_bytes() -> usize {
     let mb = std::env::var("INDUFORGE_MEMORY_MB")
         .ok()
         .and_then(|m| m.parse::<usize>().ok())
         .filter(|m| (128..=65536).contains(m))
         .unwrap_or(2048);
+    mb * 1024 * 1024
+}
+
+#[cfg(target_os = "linux")]
+fn memory_job() -> io::Result<()> {
+    let bytes = memory_bytes() as libc::rlim_t;
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: pointers refer to initialized structures in this worker only.
+    unsafe {
+        if libc::getrlimit(libc::RLIMIT_AS, &mut limit) != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        limit.rlim_cur = bytes.min(limit.rlim_max).min(limit.rlim_cur);
+        limit.rlim_max = limit.rlim_cur;
+        if libc::setrlimit(libc::RLIMIT_AS, &limit) != 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn memory_job() -> io::Result<()> {
+    fn resident_bytes() -> io::Result<u64> {
+        let mut info = std::mem::MaybeUninit::<libc::proc_taskinfo>::uninit();
+        let size = std::mem::size_of::<libc::proc_taskinfo>() as libc::c_int;
+        // SAFETY: inspect only ourselves and only read a complete native task record.
+        unsafe {
+            if libc::proc_pidinfo(
+                libc::getpid(),
+                libc::PROC_PIDTASKINFO,
+                0,
+                info.as_mut_ptr().cast(),
+                size,
+            ) != size
+            {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(info.assume_init().pti_resident_size)
+        }
+    }
+    resident_bytes()?;
+    let limit = memory_bytes() as u64;
+    // Darwin reserves large virtual address ranges. Monitor actual RSS instead.
+    thread::Builder::new()
+        .name("worker-rss".into())
+        .spawn(move || {
+            loop {
+                if !matches!(resident_bytes(), Ok(bytes) if bytes <= limit) {
+                    std::process::exit(1);
+                }
+                thread::sleep(Duration::from_millis(50));
+            }
+        })?;
+    Ok(())
+}
+
+#[cfg(windows)]
+/// Cap private committed memory, including native OCCT allocations. An
+/// allocation failure is isolated to this worker and replay uses a fresh job.
+fn memory_job() -> io::Result<OwnedHandle> {
+    use windows_sys::Win32::System::{JobObjects::*, Threading::GetCurrentProcess};
     let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
     limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_PROCESS_MEMORY;
-    limits.ProcessMemoryLimit = mb * 1024 * 1024;
+    limits.ProcessMemoryLimit = memory_bytes();
     // SAFETY: a new anonymous job, owned here. The kernel copies the sized
     // structure synchronously. The pseudo process handle is never closed.
     unsafe {
@@ -106,6 +182,9 @@ fn memory_job() -> io::Result<OwnedHandle> {
     }
 }
 pub fn worker() -> io::Result<()> {
+    #[cfg(unix)]
+    let mut pipe = File::from(io::stdin().as_fd().try_clone_to_owned()?);
+    #[cfg(windows)]
     let mut pipe = File::from(io::stdin().as_handle().try_clone_to_owned()?);
     let job = memory_job();
     let mut engine = job
@@ -129,12 +208,14 @@ struct Process {
 impl Process {
     fn spawn() -> io::Result<Self> {
         let (mut server, client) = channel()?;
-        let child = Command::new(std::env::current_exe()?)
+        let mut command = Command::new(std::env::current_exe()?);
+        #[cfg(windows)]
+        command.creation_flags(0x08000000);
+        let child = command
             .arg("__worker")
             .stdin(Stdio::from(client))
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .creation_flags(0x08000000)
             .spawn()?;
         let (tx, requests) = mpsc::channel::<Request>();
         let (responses, rx) = mpsc::channel();

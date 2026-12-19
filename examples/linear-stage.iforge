@@ -1,0 +1,22 @@
+# A guided stage with a reachable end stop; slide axis is local X, not Z.
+param stroke = -12
+param length = 100
+param stop_x = 44
+part bed = box(length+12,48,7,z0=-7) | fillet(vertical,5)
+  | hole(d=5,at=grid(2,2,length-4,38))
+part guide = box(length,5,9,z0=0) | chamfer(top_outer,0.7)
+  | hole(d=2.5,at=[(-38,0),(0,0),(38,0)])
+part block = box(20,24,12,z0=0) | chamfer(top_outer,1)
+  | hole(d=4,at=grid(2,2,11,14)) | hole(d=6)
+part bumper = box(8,22,14,z0=0) | fillet(vertical,1.5) | hole(d=4)
+instance base = place(bed)
+instance rail_a = place(guide,at=(0,-15,0))
+instance rail_b = place(guide,at=(0,15,0))
+instance slider = place(block)
+instance stop = place(bumper,at=(stop_x,0,0))
+mate anchor = ground(base)
+mate fix_a = ground(rail_a)
+mate fix_b = ground(rail_b)
+mate fix_stop = ground(stop)
+let along_x = datum((0,0,0),(0,1,0),(0,0,1))
+mate slide = prismatic(base,slider,fa=along_x,fb=along_x,travel=stroke,travel_limit=[-40,40])

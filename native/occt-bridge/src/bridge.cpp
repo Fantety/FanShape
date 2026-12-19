@@ -25,7 +25,7 @@ static Status invoke(Reply *res, Operation op, const Shape *const *input,
   } catch (const std::exception &ex) {
     snprintf(res->error, sizeof res->error, "%s", ex.what());
   } catch (...) {
-    strcpy_s(res->error, "unknown OCCT error");
+    std::snprintf(res->error, sizeof res->error, "%s", "unknown OCCT error");
   }
   return Status::Kernel;
 }
@@ -46,7 +46,7 @@ extern "C" void forge_v1(Reply *res, const char *name,
 #include "operations.inc"
 #undef FORGE_OP
   }
-  strcpy_s(res->error, "unknown bridge operation");
+  std::snprintf(res->error, sizeof res->error, "%s", "unknown bridge operation");
 }
 extern "C" void forge_v2(ReplyV2 *out, const RequestV2 *req) noexcept {
   static constexpr Operation ops[] = {
@@ -60,7 +60,7 @@ extern "C" void forge_v2(ReplyV2 *out, const RequestV2 *req) noexcept {
   if (!req || req->version != 2 || req->size != sizeof(RequestV2) ||
       unsigned(req->op) >= std::size(ops)) {
     out->status = static_cast<unsigned>(Status::Kernel);
-    strcpy_s(out->payload.error, "invalid ABI request");
+    std::snprintf(out->payload.error, sizeof out->payload.error, "%s", "invalid ABI request");
     return;
   }
   auto &r = out->payload;
@@ -70,7 +70,7 @@ extern "C" void forge_v2(ReplyV2 *out, const RequestV2 *req) noexcept {
         (req->op >= Operation::step && req->op <= Operation::read_brep)) &&
        !req->path)) {
     out->status = static_cast<unsigned>(Status::Kernel);
-    strcpy_s(r.error, "invalid ABI buffers");
+    std::snprintf(r.error, sizeof r.error, "%s", "invalid ABI buffers");
     return;
   }
   out->status = static_cast<unsigned>(invoke(&r, req->op, req->input, req->n,

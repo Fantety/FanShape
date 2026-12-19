@@ -1,5 +1,10 @@
 #pragma once
 #include <cstddef>
+#ifdef _WIN32
+#define FORGE_EXPORT __declspec(dllexport)
+#else
+#define FORGE_EXPORT __attribute__((visibility("default")))
+#endif
 struct Shape;
 struct Reply {
   Shape *shape;
@@ -9,7 +14,7 @@ struct Reply {
 };
 // All borrowed arguments are valid only during the call. Release returned
 // shape/data with drop_shape/drop_data on this same ABI.
-extern "C" __declspec(dllexport) void forge_v1(Reply *result, const char *op,
+extern "C" FORGE_EXPORT void forge_v1(Reply *result, const char *op,
                                                const Shape *const *shapes,
                                                size_t n, const double *values,
                                                size_t count, const char *path,
@@ -41,5 +46,5 @@ struct ReplyV2 {
   unsigned kind, status;
   char warning[1024];
 };
-extern "C" __declspec(dllexport) void forge_v2(ReplyV2 *,
+extern "C" FORGE_EXPORT void forge_v2(ReplyV2 *,
                                                const RequestV2 *) noexcept;

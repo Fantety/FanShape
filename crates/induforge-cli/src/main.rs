@@ -119,7 +119,12 @@ fn run(cmd: Command) -> Result<Option<(Value, bool)>, String> {
                 Ok(mut probe) => {
                     probe["ok"] = json!(true);
                     probe["kernel"] = json!("OCCT 8.0.2");
-                    probe["platform"] = json!("windows-x64");
+                    let arch = match std::env::consts::ARCH {
+                        "x86_64" => "x64",
+                        "aarch64" => "arm64",
+                        name => name,
+                    };
+                    probe["platform"] = json!(format!("{}-{arch}", std::env::consts::OS));
                     probe["isolated"] = json!(true);
                     probe
                 }

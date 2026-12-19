@@ -240,6 +240,44 @@ pub(super) fn assembly(data: &Value) -> String {
     text
 }
 pub(super) fn inspect(data: &Value) -> Option<String> {
+    if let Some(frames) = data["frames"].as_array() {
+        let counts = data["counts"]
+            .as_object()?
+            .iter()
+            .map(|(k, v)| format!("{k}={v}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let mut text = format!(
+            "motion {} discrete samples / {}s, {} pairs: {counts}",
+            frames.len(),
+            num(&data["duration"]),
+            data["pairs"].as_array()?.len()
+        );
+        if let Some(index) = data["first_issue"]["index"].as_u64() {
+            let frame = &frames[index as usize];
+            text.push_str(&format!(
+                "\nfirst {} #{} t={}s values={}",
+                frame["state"].as_str()?,
+                index,
+                num(&frame["time"]),
+                vector(&frame["values"])
+            ));
+            if let Some(code) = frame["error"]["code"].as_str() {
+                text.push_str(&format!(" {code}"));
+            }
+            if let Some(pair) = frame["interference"]
+                .as_array()
+                .and_then(|items| items.iter().find(|p| p["state"] == frame["state"]))
+            {
+                text.push_str(&format!(
+                    " {} / {}",
+                    pair["a"].as_str()?,
+                    pair["b"].as_str()?
+                ));
+            }
+        }
+        return Some(text);
+    }
     if let Some(instances) = data["instances"].as_object() {
         let mut text = assembly(data);
         for (name, i) in instances.iter().take(8) {
@@ -255,6 +293,25 @@ pub(super) fn inspect(data: &Value) -> Option<String> {
                 axis(&pose["u"]),
                 axis(&pose["normal"])
             ));
+        }
+        if let Some(mates) = data["mates"].as_object() {
+            for (name, coords) in mates
+                .iter()
+                .filter_map(|(name, m)| Some((name, m["joint"]["coordinates"].as_object()?)))
+                .take(8)
+            {
+                text.push_str(&format!("\n{name}:"));
+                for (key, c) in coords {
+                    text.push_str(&format!(
+                        " {key}={}{}",
+                        num(&c["value"]),
+                        c["unit"].as_str()?
+                    ));
+                    if c["limit"].is_array() {
+                        text.push_str(&vector(&c["limit"]));
+                    }
+                }
+            }
         }
         if instances.len() > 8 {
             text.push_str("\n… use part to focus");
