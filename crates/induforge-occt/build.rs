@@ -1,4 +1,7 @@
 use std::{env, path::PathBuf, process::Command};
+#[path = "src/cargo_layout.rs"]
+mod cargo_layout;
+
 fn run(program: &str, args: &[&str]) {
     let result = Command::new(program).args(args).status();
     let ok = match result {
@@ -13,6 +16,7 @@ fn run(program: &str, args: &[&str]) {
 }
 fn main() {
     println!("cargo:rerun-if-env-changed=INDUFORGE_OCCT_DIR");
+    println!("cargo:rerun-if-changed=src/cargo_layout.rs");
     println!("cargo:rerun-if-changed=../../native/occt-bridge");
     println!("cargo:rerun-if-changed=../../scripts/runtime.ps1");
     println!("cargo:rerun-if-changed=../../scripts/runtime-unix.sh");
@@ -88,7 +92,14 @@ fn main() {
         ),
     )
     .unwrap();
-    let dest = out.ancestors().nth(3).unwrap().join("runtime");
+    let dest = cargo_layout::profile_dir(&out)
+        .unwrap_or_else(|| {
+            panic!(
+                "Cannot locate Cargo profile directory for {}",
+                out.display()
+            )
+        })
+        .join("runtime");
     let build = out.to_str().unwrap();
     let windows = env::var("CARGO_CFG_TARGET_OS").unwrap() == "windows";
     let sdk_arg = format!("-DSDK={}", sdk.display()).replace('\\', "/");

@@ -66,8 +66,10 @@ include!(concat!(env!("OUT_DIR"), "/operations.rs"));
 fn load() -> Result<Invoke> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let dir = exe.parent().unwrap();
-    let dir = if dir.ends_with("deps") && !dir.join("runtime").is_dir() {
-        dir.parent().unwrap()
+    // Only Cargo's hashed test executables need a fallback. A distributed CLI
+    // must never search for native code in parent directories if files are missing.
+    let dir = if !dir.join("runtime").is_dir() && is_cargo_test_binary(&exe) {
+        crate::cargo_layout::profile_dir(dir).unwrap_or(dir)
     } else {
         dir
     };
@@ -77,6 +79,13 @@ fn load() -> Result<Invoke> {
         std::env::consts::DLL_PREFIX,
         std::env::consts::DLL_SUFFIX
     )))
+}
+
+fn is_cargo_test_binary(exe: &Path) -> bool {
+    exe.file_stem()
+        .and_then(|s| s.to_str())
+        .and_then(|s| s.rsplit_once('-'))
+        .is_some_and(|(_, hash)| hash.len() == 16 && hash.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
 #[cfg(unix)]

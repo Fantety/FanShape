@@ -1,5 +1,6 @@
 //! Safe geometry operations. The ABI and handle lifetimes live in `bridge`.
 mod bridge;
+mod cargo_layout;
 mod topology;
 use bridge::Operation;
 pub use bridge::{OcctKernel, Shape};
