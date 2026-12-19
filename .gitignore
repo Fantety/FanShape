@@ -1,3 +1,6 @@
+# Local editor settings
+.vscode/
+
 # Cargo build output, local OCCT SDK and packaging output
 /target/
 
