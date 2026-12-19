@@ -16,7 +16,7 @@
 
 `eval` 的 `code` 和 `file` 互斥，每次表示完整设计。`set` 可以与二者之一合用，也能单独修改当前设计。`part` 只限定几何导出和预览，`.iforge` 始终保存全部源文件。当前加载的源文件路径不接受覆盖。`export` 每个目标单独用同目录临时文件替换。版本变化后，原有导出会在 `stale` 里提示，直至对应路径重新生成或会话重置。
 
-`inspect` 单独使用 `topic` 可在设计加载前查询文档，主题有 `core`、`features`、`profiles`、`sketches`、`selectors`、`patterns`、`parameters`、`validation`、`export`。省略查询可获得参数、尺寸、包围盒、体积、面积、质心和拓扑数量。`lint=true` 加入自交检查。除下述草图查询外，`query` 还支持以下形式。
+`inspect` 单独使用 `topic` 可在设计加载前查询文档，主题有 `core`、`features`、`inspection`、`profiles`、`sketches`、`selectors`、`patterns`、`parameters`、`validation`、`export`。`topic=features` 说明加工语法，`topic=inspection` 说明只读查询。省略查询可获得参数、尺寸、包围盒、体积、面积、质心和拓扑数量。`lint=true` 加入自交检查。除下述草图查询外，`query` 还支持以下形式。
 
 ```jsonl
 {"part":"p","query":{"kind":"edges"}}
@@ -54,8 +54,35 @@ induforge inspect supplier.step --member 1 --sha256 $digest --query '{"kind":"fa
 
 - `inspect` 顶层 `file` 接受 `.step`、`.stp`、`.brep`，仅处理独立文件，最大 64 MiB、1 至 256 个实体。该参数与草图的 `query.file` 不同。`eval file` 仍只接受 `.iforge`。无需活动设计，不提交、不改变检查点或撤销栈。
 - Worker 将输入拷贝到临时目录，读取与计算 SHA-256 相同的字节。`asset` 包含 `format`、`bytes`、`sha256`、`solids` 和结果单位 `units`（毫米；BREP 坐标按毫米解释）。`members` 列出实体编号、`summary` 及单实体深度 `validation`。不保留 STEP 装配树，不自动修复几何，不推断原始特征历史。
-- 可用 `member` 按当前文件的实体顺序从 1 开始指定一个实体。附带 `faces`、`edges` 或 `section` 查询时，多实体必须指定 `member`；不与 `part`、`topic` 或 `lint` 合用。
+- 可用 `member` 按当前文件的实体顺序从 1 开始指定一个实体。附带 `faces`、`edges`、`section`、`features` 或 `adjacency` 查询时，多实体必须指定 `member`；不与 `part`、`topic` 或 `lint` 合用。
 - 离线复查时保留原文件，传入第一次返回的 `asset.sha256`（CLI 用 `--sha256`，MCP 用顶层 `sha256`）。不符时报 `E_ASSET_CHANGED`，文件缺失或无法读取时报 `E_ASSET`。检查不会永久存储原件，也不会把文件加入设计依赖。不要将导出目标设为需保留的原件路径。
+
+## 机械特征和面邻接
+
+在一个实体内查找**当前几何事实**。多零件设计需传 `part`，多实体文件需传 `member`。CLI 用位置参数、`--part` 或 `--member` 与 `--query`，下例是 MCP `tools/call` 的 `params`。第一次查询可直接带 `features`，不必先加载设计。若返回多成员歧义，再不带 `query` 读摘要。
+
+```jsonl
+{"name":"inspect","arguments":{"file":"supplier.step","query":{"kind":"features"}}}
+{"name":"inspect","arguments":{"file":"supplier.step","member":1,"query":{"kind":"features","type":"cylinder","detail":true,"limit":8}}}
+{"name":"inspect","arguments":{"part":"plate","query":{"kind":"features","type":"pattern","unique":true}}}
+{"name":"inspect","arguments":{"part":"plate","query":{"kind":"adjacency","face":3}}}
+```
+
+`offset` 从 0 开始，`limit` 默认 32、范围 1–128。读 `count`（此页）、`total`（过滤后总量）、`next_offset`（末页为 `null`）。`features` 返回的 `counts` 是整个实体各类别的数量，不受筛选和分页影响。`unique` 在分页前检查，失败返回 `E_SELECTION`、`error.selection` 中的对象路径、匹配数、至多 8 个候选和 `error.suggestion`。文本只作摘要，使用 `structuredContent` 或 `--json` 中的未舍入值。检查范围上限为 16384 面、32768 边，孔组比较最多 200 万次；超出报 `E_BUDGET`。
+
+| `features` 的 `type` | 可用于建模的结果 |
+|---|---|
+| `plane` | 面 `face`、面积、环数以及 `datum`。`faces` 中的平面也有 `datum`。取面积质心为 `origin`，外法向为 `normal`，与法向最不平行的世界轴投影为 `u`，`v=normal×u`。可用 `datum(origin,u,v)`；质心可能在孔洞中，不等于有效加工点。 |
+| `cylinder` | 可验证为同一圆柱的相邻拆分面合并，`faces` 保留全部编号。返回 `side=inner/outer`、半径、`axis_point`、无向轴代表 `axis`、轴向范围 `axial_range` 和两端轴上点 `centers`。裁剪曲面为参数范围，不保证整圈或平端。 |
+| `hole` | 直孔 `kind=through/blind`、`diameter`、`start/end`、单位 `axis`、`depth` 及端面编号。盲孔从开口指向完整平底；通孔按规范化轴排序，两端不表示原始进刀顺序。 |
+| `boss` | 圆柱凸台的 `diameter`、`height`、从支撑面到顶面的 `start/end` 与 `axis`，以及 `support_face`、`top_face`。 |
+| `pattern` | 至少三个同径、同向、同深、同开口平面的直孔。`members` 对应孔 `id`，`centers` 与成员顺序一致。`linear` 返回起点、方向与间距，`rectangular` 返回原点、双轴、数量和间距，`circular` 返回中心、分布圆直径 `pcd`、`step_deg` 与首孔径向 `start_direction`。正方形四孔同时标注 `also_circular`。不从同组中猜测子阵列。 |
+
+`detail=true` 增加 `evidence`，包括相关面、边界、判定理由或阵列最大位置误差。未证实完整圆柱壁、两端圆环和支撑关系时不报独立孔或凸台。槽端、交叉孔、沉孔等可查 `type=cylinder` 的 `classification=uncertain` 和 `evidence.uncertain_reason`。无匹配不代表不存在其他曲面表达的同类结构。
+
+`adjacency` 省略 `face` 按面分页；指定时只取该面和直接邻居。每行的 `loops` 按环给出 `outer` 和有向边序列，负号表示从边的 `end` 走向 `start`。`neighbors` 按邻面列出共享边，顶层 `edges` 给出本页涉及的边、端点、长度、圆心、半径、关联面和接缝/退化标记。`relation` 为 `convex`、`concave`、`tangent` 或 `unknown`，按边参数的 1/4、1/2、3/4 处有向切线和两面法向判断，不保证任意曲面整条边的连续性。接缝和退化边不产生邻居。编号仅限同一修订与零件或同一文件摘要与成员。
+
+**按测量值创建配套零件。** 对 [法兰](../examples/flange.iforge) 的 STEP 查询 `type=pattern`，可读到 `count=6`、`diameter=8`、`pcd=76`。核对中心、方向和相位后，按[配套板](../examples/mating-plate.iforge)编写独立参数化设计。对于任意转角或倾斜面，先用 `dot(center-origin,u)` 和 `dot(center-origin,v)` 转到安装面局部坐标，再指定孔位；不要直接沿用世界 XY。生成后复查孔中心、直径和深度。重建时无需外部原件。
 
 ## 只读草图查询
 

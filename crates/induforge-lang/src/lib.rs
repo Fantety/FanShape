@@ -10,12 +10,20 @@ use std::{
 pub type Params = BTreeMap<String, f64>;
 pub type Result<T> = std::result::Result<T, Error>;
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Selection {
+    pub object_path: String,
+    pub candidate_count: usize,
+    pub candidates: Vec<String>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Error {
     pub code: String,
     pub line: usize,
     pub feature: String,
     pub reason: String,
     pub suggestion: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selection: Option<Box<Selection>>,
 }
 impl Error {
     pub fn new(code: &str, reason: impl Into<String>) -> Self {
@@ -55,7 +63,26 @@ impl Error {
             feature: String::new(),
             reason: reason.into(),
             suggestion: suggestion.into(),
+            selection: None,
         }
+    }
+    pub fn selection(
+        path: &str,
+        count: usize,
+        candidates: impl Iterator<Item = String>,
+        suggestion: &str,
+    ) -> Self {
+        let mut e = Self::new(
+            "E_SELECTION",
+            format!("{path}: expected one match, got {count}"),
+        );
+        e.suggestion = suggestion.into();
+        e.selection = Some(Box::new(Selection {
+            object_path: path.into(),
+            candidate_count: count,
+            candidates: candidates.take(8).collect(),
+        }));
+        e
     }
     fn parse(line: usize, s: impl Into<String>) -> Self {
         Self::new("E_PARSE", s).at(line, "")

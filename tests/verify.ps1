@@ -1,15 +1,46 @@
-# Portable smoke check. Works from an unrelated, writable working directory.
+# Portable and skill smoke check. Works from an unrelated, writable working directory.
 param([string]$Package = $PSScriptRoot, [string]$Output)
 $ErrorActionPreference = 'Stop'
 $Package = (Resolve-Path -LiteralPath $Package).Path
 $manifest = Get-Content -Raw -Encoding UTF8 -LiteralPath "$Package/manifest.json" | ConvertFrom-Json
+$required = @('SKILL.md','README.md','verify.ps1','examples/plate.iforge','docs/ForgeScript.md','docs/Agent.md',
+              'docs/Build.md','grammar/ForgeScript.ebnf','licenses/cargo.json','licenses/OCCT_LGPL_EXCEPTION.txt','mcp-config.example.json')
+switch ($manifest.kind) {
+    'portable' { $prefix = '' }
+    'skill' {
+        $prefix = 'bin/'
+        $required += 'source.zip'
+        $skill = Get-Content -Raw -Encoding UTF8 -LiteralPath "$Package/SKILL.md"
+        if ($skill -notmatch '(?m)^name: induforge\s*$') { throw 'Invalid skill name' }
+    }
+    default { throw 'Unknown package kind' }
+}
+$cli = $prefix + 'induforge.exe'
+if ($manifest.cli -cne $cli) { throw "Invalid CLI layout: $($manifest.cli)" }
+$config = Get-Content -Raw -Encoding UTF8 -LiteralPath "$Package/mcp-config.example.json" | ConvertFrom-Json
+$server = $config.mcpServers.induforge
+if (!$server.command.EndsWith("/$cli") -or ($server.args -join ' ') -ne 'mcp') { throw 'Invalid MCP configuration example' }
+$dlls = @(Get-Content -LiteralPath "$Package/${prefix}runtime/dlls.txt" -Encoding UTF8)
+if ($dlls -notcontains 'forge_occt.dll' -or ($dlls -join ',') -ne ($manifest.dlls -join ',')) { throw 'Invalid DLL list' }
+$required += @($cli, "${prefix}VCRUNTIME140.dll", "${prefix}runtime/dlls.txt")
+$required += @($dlls | ForEach-Object { "${prefix}runtime/bin/$_" })
+$listed = @{}
 foreach ($item in $manifest.files) {
-    $actual = Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $Package $item.path)
-    if ($actual.Hash -ne $item.sha256) { throw "Checksum mismatch for $($item.path)" }
+    if ($item.path -match '(^/|[:\\]|(^|/)\.\.?(/|$))' -or $listed.ContainsKey($item.path)) {
+        throw "Invalid manifest path: $($item.path)"
+    }
+    $listed[$item.path] = $true
+    $file = Get-Item -LiteralPath (Join-Path $Package $item.path)
+    if ($file.Length -ne $item.bytes -or (Get-FileHash -Algorithm SHA256 -LiteralPath $file.FullName).Hash -ne $item.sha256) {
+        throw "Checksum mismatch for $($item.path)"
+    }
+}
+foreach ($path in $required) {
+    if (!$listed.ContainsKey($path)) { throw "Not in manifest: $path" }
 }
 if (!$Output) { $Output = Join-Path ([IO.Path]::GetTempPath()) ("InduForge-" + [Guid]::NewGuid().ToString('N')) }
 $work = (New-Item -ItemType Directory -Force -Path $Output).FullName
-$exe = Join-Path $Package 'induforge.exe'
+$exe = Join-Path $Package $cli
 function Invoke-ForgeCheck([string[]]$Arguments) {
     $response = & $exe @Arguments --json
     if ($LASTEXITCODE -ne 0) { throw "InduForge exited $LASTEXITCODE $response" }
@@ -18,15 +49,19 @@ function Invoke-ForgeCheck([string[]]$Arguments) {
 $oldEnvironment = @{}
 Push-Location -LiteralPath $work
 try {
-    foreach ($key in 'PATH','INDUFORGE_OCCT_DIR','INDUFORGE_TIMEOUT_MS','CASROOT','CSF_STEPDefaults','CSF_XSMessage','CSF_UnitsLexicon','CSF_UnitsDefinition','PYTHONHOME','PYTHONPATH') {
+    foreach ($key in 'PATH','INDUFORGE_OCCT_DIR','INDUFORGE_TIMEOUT_MS','INDUFORGE_MEMORY_MB','CASROOT','CSF_STEPDefaults','CSF_XSMessage','CSF_UnitsLexicon','CSF_UnitsDefinition','PYTHONHOME','PYTHONPATH') {
         $oldEnvironment[$key] = [Environment]::GetEnvironmentVariable($key)
         [Environment]::SetEnvironmentVariable($key, $null)
     }
     $env:Path = "$env:SystemRoot\System32;$env:SystemRoot"
+    $version = & $exe --version
+    if ($LASTEXITCODE -or $version -ne "induforge $($manifest.version)") { throw "Unexpected CLI version: $version" }
+    $spec = & $exe spec --topic core
+    if ($LASTEXITCODE -or !$spec) { throw 'Missing ForgeScript spec' }
     $probe = Invoke-ForgeCheck @('doctor')
-    if (!$probe.ok -or $probe.roundtrip.Count -ne 2) { throw 'Missing STEP/BREP readback' }
+    if (!$probe.ok -or !$probe.isolated -or $probe.roundtrip.Count -ne 2) { throw 'Missing STEP/BREP readback' }
     $examples = @(Get-ChildItem -LiteralPath "$Package/examples" -File -Filter '*.iforge')
-    if ($examples.Count -lt 5) { throw 'Incomplete example set' }
+    if ($examples.Count -ne @($manifest.files.path -like 'examples/*.iforge').Count) { throw 'Unexpected example set' }
     foreach ($example in $examples) {
         $lint = Invoke-ForgeCheck @('lint', $example.FullName)
         if (!$lint.lint) { throw "Lint failed for $example" }
@@ -56,9 +91,11 @@ try {
         '{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"inspect","arguments":{"part":"plate"}}}'
         '{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"tx","arguments":{"action":"rollback","tag":"initial"}}}'
         '{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"export","arguments":{"paths":["rpc.iforge"]}}}'
+        '{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"inspect","arguments":{"file":"flange.step","query":{"kind":"features","type":"pattern","unique":true}}}}'
+        '{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"inspect","arguments":{"part":"plate","query":{"kind":"adjacency","limit":1}}}}'
     )
     $replies = @($messages | & $exe mcp | ForEach-Object { $_ | ConvertFrom-Json })
-    if ($LASTEXITCODE -or $replies.Count -ne 9) { throw 'MCP transport failure' }
+    if ($LASTEXITCODE -or $replies.Count -ne 11) { throw 'MCP transport failure' }
     for ($i=0; $i -lt $replies.Count; $i++) {
         $reply = $replies[$i]
         if ($reply.id -ne $i+1 -or $reply.error -or ($reply.result.isError -and $reply.id -ne 6)) { throw "MCP request $($i+1) failed" }
@@ -66,7 +103,11 @@ try {
     if ($replies[1].result.tools.Count -ne 4 -or $replies[2].result.content[1].data -notlike 'iVBOR*') { throw 'MCP tools or inline preview missing' }
     if (!$replies[5].result.isError -or $replies[5].result.structuredContent.state_changed -or $replies[6].result.structuredContent.params.width -ne 180) { throw 'Failed edit changed state' }
     if ((Get-FileHash -LiteralPath 'rpc.iforge').Hash -ne (Get-FileHash -LiteralPath 'plate.iforge').Hash) { throw 'Checkpoint restoration failed' }
-    Write-Host "PASS $($manifest.files.Count) checksums, doctor, $($examples.Count) examples, parameter replay, MCP. Output $work"
+    $pattern = $replies[9].result.structuredContent.features[0]
+    $graph = $replies[10].result.structuredContent
+    if ($pattern.kind -ne 'circular' -or [math]::Abs($pattern.pcd-76) -gt 0.001 -or $pattern.members.Count -ne 6) { throw 'STEP pattern inspection failed' }
+    if ($graph.adjacency.Count -ne 1 -or !$graph.edges.Count -or $graph.revision -ne $replies[7].result.structuredContent.revision) { throw 'Adjacency or revision mismatch' }
+    Write-Host "PASS $($manifest.kind): $($manifest.files.Count) checksums, spec, doctor, $($examples.Count) examples, parameter replay, MCP. Output $work"
 } finally {
     foreach ($key in $oldEnvironment.Keys) { [Environment]::SetEnvironmentVariable($key, $oldEnvironment[$key]) }
     Pop-Location

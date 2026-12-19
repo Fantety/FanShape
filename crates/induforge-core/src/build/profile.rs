@@ -1,5 +1,5 @@
 use super::*;
-use crate::sketch::Frame;
+use induforge_kernel::geometry::Frame;
 
 fn segments(
     points: &[Value],
@@ -26,7 +26,7 @@ impl<K: Kernel> Builder<'_, K> {
                 shape = self.rotate(&shape, axis, angle)?;
             }
         }
-        self.translate(&shape, frame.origin)
+        self.translate(&shape, frame.origin())
     }
     pub(super) fn sweep(&self, c: &Call) -> Result<K::Shape> {
         let path = c.arg("path")?.call()?;
@@ -64,7 +64,7 @@ impl<K: Kernel> Builder<'_, K> {
                 let face = self.profile(call.arg("profile")?, true)?;
                 PlanarRegion(
                     face.0,
-                    Frame::read(call).map_err(|e| e.at(call.line, "section"))?,
+                    crate::sketch::read_frame(call).map_err(|e| e.at(call.line, "section"))?,
                 )
             } else {
                 self.profile(section, false)?

@@ -1,10 +1,25 @@
 //! Read-only queries shared by model revisions and external solids.
 use crate::diagnostic::{classified, query_error};
+use induforge_kernel::geometry::{Frame, dot, unit};
 use induforge_kernel::{Edge, Face, Kernel, SurfaceKind, TOL, TopologyHistory, Vector3};
 use induforge_lang::{Error, Result, invalid};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as Json, json};
 use std::path::PathBuf;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FeatureType {
+    Plane,
+    Cylinder,
+    Hole,
+    Boss,
+    Pattern,
+}
+
+fn page_size() -> usize {
+    32
+}
 
 /// The same schema is used for direct calls, active models and external files.
 /// Empty struct variants (rather than unit variants) reject stray fields too.
@@ -12,6 +27,26 @@ use std::path::PathBuf;
 #[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
 pub enum Query {
     Faces(FaceQuery),
+    Adjacency {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        face: Option<u32>,
+        #[serde(default)]
+        offset: usize,
+        #[serde(default = "page_size")]
+        limit: usize,
+    },
+    Features {
+        #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
+        filter: Option<FeatureType>,
+        #[serde(default)]
+        detail: bool,
+        #[serde(default)]
+        unique: bool,
+        #[serde(default)]
+        offset: usize,
+        #[serde(default = "page_size")]
+        limit: usize,
+    },
     Edges {},
     Section {
         #[serde(default)]
@@ -45,10 +80,26 @@ impl Query {
             }
             other => other,
         };
-        serde_json::from_value(value).map_err(|e| invalid(e.to_string()))
+        let query = serde_json::from_value(value).map_err(|e| invalid(e.to_string()))?;
+        match query {
+            Self::Features { limit, .. } | Self::Adjacency { limit, .. }
+                if !(1..=128).contains(&limit) =>
+            {
+                Err(invalid("limit must be in 1..=128"))
+            }
+            Self::Adjacency { face: Some(0), .. } => Err(invalid("face must be 1-based")),
+            _ => Ok(query),
+        }
     }
     pub(crate) fn is_shape(&self) -> bool {
-        matches!(self, Self::Faces(_) | Self::Edges {} | Self::Section { .. })
+        matches!(
+            self,
+            Self::Faces(_)
+                | Self::Edges {}
+                | Self::Section { .. }
+                | Self::Features { .. }
+                | Self::Adjacency { .. }
+        )
     }
 }
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -79,13 +130,7 @@ impl Direction {
     fn unit(self) -> Result<Vector3> {
         match self {
             Self::Named(axis) => Ok(axis.unit()),
-            Self::Vector(v) => {
-                let norm = v[0].hypot(v[1]).hypot(v[2]);
-                if !norm.is_finite() || norm < TOL.fuzzy {
-                    return Err(invalid("expected a nonzero direction"));
-                }
-                Ok(v.map(|n| n / norm))
-            }
+            Self::Vector(v) => unit(v).ok_or_else(|| invalid("expected a nonzero direction")),
         }
     }
 }
@@ -116,8 +161,9 @@ pub struct FaceQuery {
 #[derive(Serialize)]
 #[serde(untagged)]
 pub(super) enum ShapeReport {
+    Analysis(Json),
     Faces {
-        faces: Vec<Face>,
+        faces: Vec<Json>,
         count: usize,
     },
     Edges {
@@ -141,7 +187,6 @@ impl FaceQuery {
         let axis = self.axis.map(Direction::unit).transpose()?;
         let near = |v: f64, target: f64| (v - target).abs() <= TOL.position(target);
         faces.retain(|f| {
-            let dot = |d: Vector3| d[0] * f.axis[0] + d[1] * f.axis[1] + d[2] * f.axis[2];
             self.surface.is_none_or(|kind| kind == f.kind)
                 && self
                     .radius
@@ -155,19 +200,32 @@ impl FaceQuery {
                     .zip(f.centroid)
                     .all(|(filter, x)| filter.is_none_or(|t| near(x, t)))
                 && normal.is_none_or(|n| {
-                    f.kind == SurfaceKind::Plane && dot(n) > 0. && TOL.parallel(dot(n))
+                    f.kind == SurfaceKind::Plane
+                        && dot(n, f.axis) > 0.
+                        && TOL.parallel(dot(n, f.axis))
                 })
-                && axis.is_none_or(|d| TOL.parallel(dot(d)))
+                && axis.is_none_or(|d| TOL.parallel(dot(d, f.axis)))
         });
         if self.unique && faces.len() != 1 {
-            return Err(Error::new(
-                "E_SELECTION",
-                format!("expected one face, matched {}", faces.len()),
+            return Err(Error::selection(
+                "faces",
+                faces.len(),
+                faces.iter().map(|f| format!("face/{}", f.id)),
+                "inspect faces without unique; refine normal, position, radius or area",
             ));
         }
         Ok(ShapeReport::Faces {
             count: faces.len(),
-            faces,
+            faces: faces
+                .iter()
+                .map(|f| {
+                    let mut out = json!(f);
+                    if f.kind == SurfaceKind::Plane {
+                        out["datum"] = json!(Frame::from_normal(f.centroid, f.axis));
+                    }
+                    out
+                })
+                .collect(),
         })
     }
 }
@@ -239,6 +297,9 @@ mod tests {
             json!("edges"),
             json!("faces"),
             json!("section"),
+            json!("features"),
+            json!({"kind":"features","type":"hole","detail":true,"unique":true,"limit":1}),
+            json!({"kind":"adjacency","face":3}),
             json!({"kind":"section","axis":"y","offset":0.3}),
             json!({"kind":"distance","a":"a","b":"b"}),
             json!({"kind":"interference","a":"a","b":"b"}),
@@ -251,6 +312,14 @@ mod tests {
         }
         for q in [
             json!({"kind":"edges","length":3}),
+            json!({"kind":"features","limit":129}),
+            json!({"kind":"features","type":"mounts"}),
+            json!({"kind":"features","detail":null}),
+            json!({"kind":"features","face":1}),
+            json!({"kind":"adjacency","limit":0}),
+            json!({"kind":"adjacency","face":0}),
+            json!({"kind":"adjacency","offset":-2}),
+            json!({"kind":"adjacency","edges":true}),
             json!({"kind":"section","axis":"w"}),
             json!({"kind":"sketch","name":"s","coed":""}),
             json!({"kind":"distance","a":"a"}),

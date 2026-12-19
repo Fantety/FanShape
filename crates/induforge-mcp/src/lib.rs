@@ -2,6 +2,7 @@
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use induforge_core::session::{Backend, Session};
 use serde_json::{Value, json};
+mod feedback;
 use std::{
     fs,
     io::{self, BufRead, Write},
@@ -13,8 +14,8 @@ fn tools() -> Value {
     let size = json!({"type":"integer","minimum":128,"maximum":2048});
     let tool = |name: &str, description: &str, properties: Value, required: &[&str]| json!({"name":name,"description":description,"inputSchema":{"type":"object","properties":properties,"required":required,"additionalProperties":false}});
     json!({"tools":[
-    tool("eval",&format!("Build complete code or file, or edit parameters via set. Optional out exports on success. {}",induforge_lang::spec("core").unwrap()),json!({"code":string,"file":string,"set":{"type":"object","minProperties":1,"additionalProperties":{"type":"number"}},"out":paths,"view":view,"size":size,"part":string}),&[]),
-    tool("inspect","Summaries, deep lint, or a strict query: {kind:edges}, {kind:distance|interference,a,b}, {kind:section,axis?,offset?} (defaults z, 0), {kind:faces,type?,radius?,normal?,axis?,x?,y?,z?,area?,wires?,unique?}. Omit unused fields; unknown query fields fail. Read-only {kind:sketch,name,code?|file?} query on draft or active source. Top-level file inspects STEP/BREP with optional SHA-256 and 1-based member, no commit.",json!({"file":string,"sha256":{"type":"string","pattern":"^[a-fA-F0-9]{64}$"},"member":{"type":"integer","minimum":1,"maximum":256},"part":string,"lint":{"type":"boolean"},"query":{"type":"object"},"topic":string}),&[]),
+    tool("eval","Build full code/file or edit via set. Optional out exports on success. mm, degrees, Z up. param t=6; part p=box(80,60,t) | hole(d=8). For syntax and topics inspect topic=core.",json!({"code":string,"file":string,"set":{"type":"object","minProperties":1,"additionalProperties":{"type":"number"}},"out":paths,"view":view,"size":size,"part":string}),&[]),
+    tool("inspect","Read-only summary, lint or query {kind:features|adjacency|faces|edges|section|distance|interference|sketch}. Use part or external STEP/BREP file (member 1-based). For exact query fields request topic=inspection. See structuredContent for full precision.",json!({"file":string,"sha256":{"type":"string","pattern":"^[a-fA-F0-9]{64}$"},"member":{"type":"integer","minimum":1,"maximum":256},"part":string,"lint":{"type":"boolean"},"query":{"type":"object"},"topic":string}),&[]),
     tool("tx","Named checkpoint or rollback, undo last revision, or reset session.",json!({"action":{"enum":["checkpoint","rollback","undo","reset"]},"tag":string}),&["action"]),
     tool("export","Save .iforge, exact STEP/BREP, STL or inline PNG. All parts unless part specified.",json!({"paths":paths,"part":string,"view":view,"size":size}),&["paths"])
     ]})
@@ -39,10 +40,18 @@ fn feedback(name: &str, data: &Value) -> String {
         if let Some(failures) = data.get("failures") {
             text.push_str(&format!("\n{failures}"));
         }
+        if let Some(selection) = e.get("selection") {
+            text.push_str(&format!("\ncandidates: {}", selection["candidates"]));
+        }
         return text;
     }
     if let Some(spec) = data["spec"].as_str() {
         return spec.to_owned();
+    }
+    if name == "inspect"
+        && let Some(text) = feedback::inspect(data)
+    {
+        return text;
     }
     if name != "eval" {
         return data.to_string();

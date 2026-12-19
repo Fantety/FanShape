@@ -7,7 +7,26 @@ description: Use InduForge ForgeScript and its MCP/CLI interface to create, vali
 
 InduForge is a headless, transactional CAD engine. The `.iforge` source is authoritative; STEP/BREP are exact B-Rep exports, while STL/PNG are derived previews.
 
-## Workflow
+## Run the bundled CLI (Windows x64)
+
+Resolve `$skill` to the absolute directory of **this SKILL.md**, not the shell working directory. Use `bin/induforge.exe` inside it, never a global `induforge` on PATH. Keep `bin/runtime` and the DLLs beside the executable. No build, SDK, separate CLI install or MCP setup is needed.
+
+```powershell
+$skill = Split-Path -LiteralPath 'C:\absolute\path\to\induforge\SKILL.md'
+$cli = Join-Path $skill 'bin\induforge.exe'
+& $cli doctor --json
+& $cli spec --topic features
+& $cli eval (Join-Path $skill 'examples\plate.iforge') --set width=160 --save plate-v2.iforge --out plate-v2.step --out plate-v2.png --json
+& $cli inspect plate-v2.iforge --json
+& $cli lint plate-v2.iforge --json
+```
+
+- Run in the user's writable project directory. Do not write into the skill. Choose fresh output names unless replacement was requested. The commands above illustrate a plate task, not a required startup sequence.
+- Each CLI call starts a new session. Save an editable `.iforge` and pass it back on later calls. Check the exit code and JSON result. For live state, checkpoints and rollback, use the same MCP stdio session (`$cli` with argument `mcp`); pass absolute file paths.
+- Read [ForgeScript](docs/ForgeScript.md), [grammar](grammar/ForgeScript.ebnf), [examples](examples/) or [Agent protocol](docs/Agent.md) as needed. `verify.ps1` checks the installed package; `source.zip` is only for rebuilding the skill's project.
+- In the portable distribution only, `manifest.json` declares `kind: portable` and the CLI is `induforge.exe` next to this file. If neither layout is present, this is a source template or incomplete installation: request the complete skill, not a separate executable.
+
+## MCP workflow
 
 1. Write a compact ForgeScript design with `param`, `let`, and `part`.
 2. Call `eval` once with `code` or `file`; include `out` only for requested artifacts.
@@ -39,7 +58,9 @@ Name each sketch with `let`. Check a draft with `inspect` and `query={"kind":"sk
 
 - Sweep a fixed local XY region with `sweep(profile,path([start,line(end),arc(mid,end)]),xdir=(0,0,1))`. The open path must be tangent at joints. Choose an initial X reference not parallel to the first tangent. Loft 2–32 single-loop sections, e.g. `loft([section(circle(5)),section(circle(3),origin=(0,0,8))],ruled=true)`. See elbow and reducer.
 - Query `{"kind":"faces","type":"plane","normal":[0,0,1],"unique":true}`. Filter by surface type, radius, centroid coordinates, area, wires or axis. Never persist numeric face IDs across edits. Query `{"kind":"interference","a":"base","b":"pin"}` for fixed-pose distance and common volume. Do not infer motion safety.
-- Top-level `inspect` arguments `{"file":"input.step"}` check a STEP/BREP file without replacing the design. Keep the original; pass its `asset.sha256` as `sha256` when repeating. Use a 1-based `member` for multi-solid face, edge or section queries. No external file access within ForgeScript.
+- For a user-specified STEP/BREP start with `{"file":"input.step","query":{"kind":"features"}}`. For multiple solids omit `query` to list members, then specify a 1-based `member`. Pass `asset.sha256` as `sha256` to pin subsequent reads. No import, writeback or file dependency. Use `part` instead of `file` for an active design.
+- Filter `features` by `type` (`hole`, `boss`, `pattern`, `plane`, `cylinder`). Use `detail:true` for evidence. An uncertain cylinder is not a confirmed bore. Follow `next_offset` until null. Query `{"kind":"adjacency","face":3}` for the direct neighbors of a measured face in the same scope. IDs expire on rebuild. `topic=inspection` describes fields and limits.
+- Use full precision `structuredContent` or CLI `--json`, not rounded text. Reuse measured `datum` origin/u/v, hole start/end, diameter and pattern centers in a new design, then recheck positions. Never assume the centroid lies in material, or that an array starts at angle zero. See [mating plate](examples/mating-plate.iforge).
 
 ## Compact example
 
@@ -53,4 +74,4 @@ part flange = cyl(d=od,h=t)
   | chamfer(top_outer,1)
 ```
 
-For syntax details request `inspect` with `topic` set to `core`, `profiles`, `sketches`, `features`, `selectors`, `patterns`, `parameters`, `validation`, or `export`. If an operation is unsupported, do not emit arbitrary FreeCAD/Python; redesign with supported ForgeScript primitives or report the boundary.
+For syntax details request `inspect` with `topic` set to `core`, `profiles`, `sketches`, `features` (modeling), `inspection` (read-only queries), `selectors`, `patterns`, `parameters`, `validation`, or `export`. If an operation is unsupported, do not emit arbitrary FreeCAD/Python; redesign with supported ForgeScript primitives or report the boundary.

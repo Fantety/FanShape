@@ -1,0 +1,10 @@
+# Measured pattern from flange.iforge: center (0,0), XY, one bolt on +X.
+# Plate stock and thickness are independent design choices, not inferred history.
+param pcd = 76
+param bolt_d = 8
+param bolt_count = 6
+param phase = 0
+param plate_width = 110
+param plate_t = 8
+part mate = box(plate_width, plate_width, plate_t)
+  | hole(d=bolt_d, at=radial(bolt_count, r=pcd/2, angle=phase), tag=mounts)

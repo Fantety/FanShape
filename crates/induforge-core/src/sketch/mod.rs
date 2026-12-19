@@ -5,7 +5,8 @@ mod report;
 pub(crate) use report::inspect;
 mod region;
 mod solver;
-pub(crate) use frame::Frame;
+pub(crate) use frame::read as read_frame;
+use induforge_kernel::geometry::Frame;
 use induforge_kernel::{Kernel, Op, TOL};
 use induforge_lang::{Call, Error, Result, Value, invalid};
 use serde_json::{Value as Json, json};
@@ -186,7 +187,7 @@ pub(crate) struct Sketch {
 }
 impl Sketch {
     pub fn new(c: &Call) -> Result<Self> {
-        let frame = Frame::read(c)?;
+        let frame = read_frame(c)?;
         let mut model = Model::read(c)?;
         let solution = solver::solve(std::mem::take(&mut model.seed), &model.eqs)?;
         Ok(Self {

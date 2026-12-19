@@ -2,7 +2,7 @@
 
 ## 构建
 
-源码构建目标是 Windows x64 MSVC。准备 Rust 2024 Edition 工具链、Visual Studio C++ x64 工具、CMake 3.24 或以上、PowerShell 7.2 或以上。已准备好 SDK 时，Cargo 构建若找不到 `pwsh`，会退回 `powershell.exe` 运行 `runtime.ps1`，不改变打包脚本的版本要求。`runtime.ps1` 用 `vswhere` 和 `dumpbin` 查找传递依赖。首次联网可在项目根目录运行下列命令。
+源码构建目标是 Windows x64 MSVC。准备 Rust 2024 Edition 工具链、Visual Studio C++ x64 工具、CMake 3.24 或以上、Windows PowerShell 5.1 或 PowerShell 7.2 及以上。Cargo 构建若找不到 `pwsh`，会退回 `powershell.exe` 运行 `runtime.ps1`。只有基准和压力测试脚本要求 PowerShell 7.2 及以上。`runtime.ps1` 用 `vswhere` 和 `dumpbin` 查找传递依赖。首次联网可在项目根目录运行下列命令。
 
 ```powershell
 .\scripts\setup-occt.ps1
@@ -19,7 +19,7 @@ cargo build --locked --offline
 
 `induforge-kernel` 以一个 `Kernel` trait、关联句柄类型及 `Op` 枚举定义几何边界。`induforge-occt` 通过绝对路径加载 `forge_occt.dll`，拥有本会话的句柄，跨会话传递会失败。`native/occt-bridge` 内部持有 OCCT 对象，负责 C++ 异常转换、原生内存回收与 B-Rep 运算。`forge_v2` 传递带版本和大小的请求、统一的 `TolerancePolicy`、结果类别、状态和警告。操作编号定义在 `native/occt-bridge/include/operations.inc`，仅在末尾追加。保留 `forge_v1` 供旧调用方使用，新程序须配套新版 DLL。
 
-[原生桥](../native/occt-bridge/src/bridge.cpp) 保留两个 ABI 入口，V1 在边界转换操作名，V2 直接分发编号。`operations.cpp`、`inspection.cpp`、`overlay.cpp` 和 `sections.cpp` 分别编译。Rust 的操作枚举由同一份 `operations.inc` 生成。[适配器](../crates/induforge-occt/src/bridge.rs) 把状态码转换为 `KernelErrorKind`，核心的 [diagnostic.rs](../crates/induforge-core/src/diagnostic.rs) 将其映射为业务错误码，诊断文案不参与分类。
+[原生桥](../native/occt-bridge/src/bridge.cpp) 保留两个 ABI 入口，V1 在边界转换操作名，V2 直接分发编号。`operations.cpp`、`inspection.cpp`、`topology.cpp`、`overlay.cpp` 和 `sections.cpp` 分别编译。Rust 的操作枚举由同一份 `operations.inc` 生成。[适配器](../crates/induforge-occt/src/bridge.rs) 把状态码转换为 `KernelErrorKind`，核心的 [diagnostic.rs](../crates/induforge-core/src/diagnostic.rs) 将其映射为业务错误码，诊断文案不参与分类。
 
 [会话](../crates/induforge-core/src/session.rs) 将构建、检查、历史和导出分开处理。`Query` 在工具入口解析，设计与外部文件共用几何查询逻辑。`Request` 与 `Response` 是进程内部协议，不是公开工具 JSON。监督进程先核对响应类别，构建成功时还核对 `BuildReport` 中的零件、校验和重建列表，再更新重放源。会话将当前源和类型化摘要一起替换；历史和检查点只保存源快照，不保存内核句柄。只读工具输出不用于恢复模型状态。
 
@@ -42,9 +42,37 @@ cargo test --locked --offline --workspace
 .\scripts\soak.ps1 -Rounds 500
 ```
 
-`crates/induforge-occt/tests/geometry.rs` 验证解析体积、面积、尺寸、精确交换与三角化隔离。`crates/induforge-core/tests/designs.rs` 覆盖工作面、剖切、阵列、机械特征、异常几何和缓存。`crates/induforge-cli/tests/workflow.rs` 启动真实进程，使用本机 CIM 查询该测试创建的子进程并定向结束它，以验证故障恢复。基准方法见源码仓库 `benchmarks/README.md`。
+`crates/induforge-occt/tests/geometry.rs` 验证解析体积、面积、尺寸、精确交换与三角化隔离。`crates/induforge-core/tests/designs.rs` 覆盖工作面、剖切、阵列、机械特征、异常几何和缓存。`crates/induforge-core/tests/inspection.rs` 复核邻接、拆分壁、孔组与反例，以及从 STEP 轴段尺寸生成支座。`crates/induforge-cli/tests/workflow.rs` 启动真实进程，复核 CLI/MCP 查询、配套板设计和工具清单大小，并定向结束测试自身的 Worker 验证故障恢复。识别统计与成本基准见源码仓库 `benchmarks/README.md`。
 
-打包脚本先测试和构建 release，再从 `runtime/dlls.txt` 复制依赖，添加 Rust 依赖许可证、逐文件 SHA-256 和版本信息。`induforge.exe` 直接导入的 CRT 在程序旁也保留一份。发行物为 `target/dist/InduForge-0.1.0-windows-x64.zip` 和同名 `.zip.sha256`。压缩后从新目录解压，清除 SDK 环境变量并缩减 PATH，用 `tests/verify.ps1` 在独立工作目录运行测试。验收模型保存在 `target/acceptance`。
+### 发布产物
+
+在源码根目录运行 `.\scripts\package.ps1`，默认 `-Package All`。只需要某一种发行布局时，使用 `-Package Skill` 或 `-Package Portable`。脚本从 Cargo 读取版本，离线运行工作区测试、一次 Release 编译和 `doctor`，然后在 `target/dist` 的新临时目录里组包。不会向源码模板或用户的 skills 目录写入二进制文件。
+
+| `target/dist/` 下的产物（以 0.1.0 为例） | 生成选项 | 用途 |
+|---|---|---|
+| `InduForge-0.1.0-windows-x64.zip` | All / Portable | 便携 CLI，保留版本目录和根目录 `induforge.exe` |
+| `InduForge-0.1.0-windows-x64-skill.zip` | All / Skill | 单一顶层 `induforge/`，解压即可安装 |
+| `skills/induforge/` | All / Skill | 已解压验收的完整 Skill，可直接复制；下次构建会替换此目录 |
+| `InduForge-0.1.0-source.zip` | All / Skill | 与 Skill 内 `source.zip` 相同的项目源码快照 |
+
+每个 ZIP 另有同名 `.zip.sha256`。两个二进制包共用 `runtime/dlls.txt` 指定的依赖、Rust 依赖许可证、示例、手册和验收脚本。`manifest.json` 记录包类型 `kind`、相对入口 `cli`、构建版本、DLL 列表、文件大小及 SHA-256。启动前需要的 CRT 与可执行文件放在一起，原生桥按可执行文件位置加载私有运行库，不能把 EXE 单独移走。
+
+```text
+induforge/
+├─ SKILL.md
+├─ bin/
+│  ├─ induforge.exe
+│  ├─ VCRUNTIME140.dll
+│  └─ runtime/  (dlls.txt、bin/forge_occt.dll 和传递依赖)
+├─ docs/  examples/  grammar/  licenses/
+├─ README.md  mcp-config.example.json
+├─ manifest.json  verify.ps1
+└─ source.zip
+```
+
+`source.zip` 按源码目录和文件类型收集当前工作区的 Cargo 清单与锁文件、Rust 和 C++ 源码、构建脚本、测试、基准、Skill 模板及使用材料，不包含 Git 历史、`target/`、SDK、Cargo 缓存或发布二进制。需要重建时将其解压到单独的工作目录，按本文开头的步骤准备依赖。源码中的 `scripts/package-lib.ps1` 负责文件选择，新增源码类型或资源目录时应同步检查该清单。
+
+每种二进制布局都从自己的 ZIP 解压，在缩减 PATH、清除 SDK 环境变量后运行 `verify.ps1`。验收覆盖包结构与哈希、CLI 版本与 `spec`、隔离 Worker、全部示例的检查与导出、参数回读及 MCP 事务。模型分别保存在 `target/acceptance/portable` 和 `target/acceptance/skill`。Skill 还会解开内附源码并离线检查 Cargo 工作区；从 Git 仓库打包且 Git 可用时，额外检查项目目录内已跟踪的文件是否遗漏。所选包全部验收通过后才发布。
 
 ## 独立 Windows 离线验收
 
@@ -58,4 +86,4 @@ Expand-Archive -LiteralPath $zip -DestinationPath .\check
 .\check\InduForge-0.1.0-windows-x64\verify.ps1
 ```
 
-记录系统版本、程序返回码和所有 `PASS` 输出。开发机解压测试仍可访问系统文件和已安装的系统运行库，干净主机验收需要单独记录。
+验收 Skill 时将 `$zip` 改成 `InduForge-0.1.0-windows-x64-skill.zip`，最后一步改为 `.\check\induforge\verify.ps1`。请使用新的解压目录，避免旧版 DLL 混入。记录系统版本、程序返回码和所有 `PASS` 输出。开发机解压测试仍可访问系统文件和已安装的系统运行库，干净主机验收需要单独记录。

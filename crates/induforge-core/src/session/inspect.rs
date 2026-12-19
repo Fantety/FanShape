@@ -41,7 +41,7 @@ impl<B: Backend> Session<B> {
                 || query.as_ref().is_some_and(|q| !q.is_shape())
             {
                 return Err(invalid(
-                    "external inspection accepts member, sha256 and faces/edges/section query only",
+                    "external inspection accepts member, sha256 and faces/edges/section/features/adjacency queries only",
                 ));
             }
             return self

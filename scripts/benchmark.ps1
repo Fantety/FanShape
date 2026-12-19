@@ -1,6 +1,7 @@
 #Requires -Version 7.2
 param([ValidateRange(3,100)][int]$Samples = 7)
 $ErrorActionPreference = 'Stop'
+. "$PSScriptRoot/measure-recognition.ps1"
 $root = Split-Path $PSScriptRoot
 $work = (New-Item -Type Directory -Force -Path "$root/target/bench").FullName
 $exe = "$root/target/release/induforge.exe"
@@ -14,6 +15,7 @@ $plate = Get-Content -Raw -Encoding UTF8 "$root/examples/plate.iforge"
 $scene = $plate + "`n" + (Get-Content -Raw -Encoding UTF8 "$root/examples/enclosure.iforge")
 $timings = [ordered]@{}
 $messages = [ordered]@{}
+$structuredBytes = [ordered]@{}
 $stats = @{ id=0; expectedFailures=0 }
 function Add-Timing([string]$Label, [double]$Milliseconds) {
     if (!$timings.Contains($Label)) { $timings[$Label] = @() }
@@ -33,7 +35,11 @@ function Invoke-Protocol([string]$Method, [hashtable]$Parameters, [string]$Label
         if (!$data.result.isError -or $data.result.structuredContent.state_changed) { throw 'invalid design committed' }
         $stats.expectedFailures++
     } elseif ($data.result.isError) { throw $data.result.content[0].text }
-    if ($Label -in 'firstEval','edit','invalid' -and !$messages.Contains($Label)) { $messages[$Label] = $data.result.content[0].text }
+    if ($Label -in 'firstEval','edit','invalid','featuresCold','featuresWarm','adjacency','externalFeatures' -and !$messages.Contains($Label)) {
+        $messages[$Label] = $data.result.content[0].text
+        $structured = ConvertTo-Json -InputObject $data.result.structuredContent -Depth 20 -Compress
+        $structuredBytes[$Label] = [Text.Encoding]::UTF8.GetByteCount($structured)
+    }
     return $data.result
 }
 function Invoke-Tool([string]$Name,[hashtable]$Arguments,[string]$Label) {
@@ -73,12 +79,24 @@ try {
         $null = Invoke-Tool eval @{code='part solid=box(90,60,10)|cut(cyl(6,12))'} booleanModel
         $null = Invoke-Tool eval @{code='part solid=box(90,60,10)|fillet(vertical,4)'} filletModel
         $null = Invoke-Tool eval @{code='part solid=box(90,60,10)|hole(d=5,at=grid(4,3,70,40))'} arrayModel
+        $q = @{part='solid';query=@{kind='features'}}
+        $facts = Invoke-Tool inspect $q featuresCold
+        if ($facts.counts.hole -ne 12 -or $facts.features[0].kind -ne 'rectangular') { throw 'array recognition failed' }
+        $null = Invoke-Tool inspect $q featuresWarm
+        $null = Invoke-Tool inspect @{part='solid';query=@{kind='adjacency';face=$facts.features[1].faces[0]}} adjacency
+        $null = Invoke-Tool export @{paths=@('array.step')} ''
+        $fromFile = Invoke-Tool inspect @{file='array.step';query=@{kind='features';type='pattern';unique=$true}} externalFeatures
+        if ($fromFile.features[0]['count'] -ne 12 -or $fromFile.revision -ne $facts.revision) { throw 'STEP recognition or revision mismatch' }
     }
     $null = Invoke-Tool eval @{code=$scene} ''
     for($i=0; $i -lt 32; $i++){ $null = Invoke-Tool eval @{set=@{width=140+($i%2)}} warmEdit }
     $client.Refresh()
     $worker.Refresh()
     $memory = [ordered]@{workerInitial=$initialMemory; workerEnd=$worker.WorkingSet64; workerPeak=$worker.PeakWorkingSet64; serverPeak=$client.PeakWorkingSet64}
+    # Score a fixed corpus outside the timing and working-set samples.
+    $timedRequests = $stats.id
+    $quality = Measure-Recognition
+    $quality.requests = $stats.id - $timedRequests
 } finally {
     $client.StandardInput.Close()
     if (!$client.WaitForExit(4000)) { $client.Kill($true) }
@@ -104,7 +122,8 @@ $report = [ordered]@{
     version=(& $exe --version); archive_sha256=(Get-FileHash -LiteralPath $archive.FullName).Hash.ToLowerInvariant()
     cpu=(Get-CimInstance Win32_Processor | Select-Object -First 1 -ExpandProperty Name); os=[Environment]::OSVersion.VersionString
     bytes=[ordered]@{sdk=$bytes; zip=$archive.Length;unpacked=$unpacked}; working_set_bytes=$memory
-    ms=$metrics; messages_utf8_bytes=$lengths; messages_o200k_base=$tokens
-    requests=$stats.id;expected_rejections=$stats.expectedFailures;unexpected_errors=0
+    ms=$metrics; messages_utf8_bytes=$lengths; messages_o200k_base=$tokens; structured_utf8_bytes=$structuredBytes
+    requests=$stats.id;expected_rejections=$stats.expectedFailures;unexpected_errors=0;recognition=$quality
 }
 $report | ConvertTo-Json -Depth 6 | Tee-Object -FilePath "$work/report.json" -Encoding UTF8
+if ($quality.failures.Count) { throw "Recognition regressions: $($quality.failures -join ', ')" }

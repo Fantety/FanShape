@@ -109,9 +109,11 @@ pub(super) fn inspect<K: Kernel>(
         Some(i) if i > 0 && i <= count => i..=i,
         Some(_) => return Err(invalid(format!("member must be in 1..={count}"))),
         None if q.is_some() && count > 1 => {
-            return Err(Error::new(
-                "E_SELECTION",
-                format!("select one member in 1..={count} for geometry queries"),
+            return Err(Error::selection(
+                "members",
+                count as usize,
+                (1..=count).map(|i| i.to_string()),
+                "inspect the file without query, then specify a 1-based member",
             ));
         }
         None => 1..=count,
@@ -140,7 +142,17 @@ pub(super) fn inspect<K: Kernel>(
         });
         if let Some(q) = q.take() {
             // With a query, the selection above guarantees exactly one member.
-            report.geometry = Some(query::shape(k, checked.shape(), q)?);
+            report.geometry = Some(match q {
+                query::Query::Features { .. } | query::Query::Adjacency { .. } => {
+                    query::ShapeReport::Analysis(crate::analysis::Cache::default().query(
+                        k,
+                        &checked,
+                        q,
+                        &format!("member/{i}"),
+                    )?)
+                }
+                _ => query::shape(k, checked.shape(), q)?,
+            });
         }
     }
     Ok(json!(report))

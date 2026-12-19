@@ -1,7 +1,8 @@
+mod analysis;
 mod diagnostic;
 mod external;
 mod query;
-pub use query::{Axis, FaceQuery, Query};
+pub use query::{Axis, FaceQuery, FeatureType, Query};
 use session::BuildReport;
 mod sketch;
 mod validation;
@@ -18,6 +19,7 @@ struct Part<S> {
     solid: ValidatedSolid<S>,
     features: Vec<build::cache::Node<S>>,
     tags: BTreeMap<String, u32>,
+    analysis: std::rc::Rc<analysis::Cache>,
 }
 
 pub mod session;
@@ -102,6 +104,7 @@ impl<K: Kernel> Engine<K> {
                     solid,
                     features: b.cache.nodes,
                     tags: b.tags,
+                    analysis: Default::default(),
                 }
             };
             next.insert(name, part);
@@ -206,6 +209,24 @@ impl<K: Kernel> Engine<K> {
                 query::interference(k, &self.part(&a)?.solid, &self.part(&b)?.solid, (&a, &b))
             }
             Query::Sketch { .. } => Err(invalid("use a session for sketch inspection")),
+            q @ (Query::Features { .. } | Query::Adjacency { .. }) => {
+                let name = match part {
+                    Some(name) => name,
+                    None if self.parts.len() == 1 => self.parts.first_key_value().unwrap().0,
+                    None => {
+                        return Err(Error::selection(
+                            "parts",
+                            self.parts.len(),
+                            self.parts.keys().cloned(),
+                            "inspect the summary and pass one part name",
+                        ));
+                    }
+                };
+                let p = self.part(name)?;
+                let mut out = p.analysis.query(k, &p.solid, q, &format!("part/{name}"))?;
+                out["part"] = json!(name);
+                Ok(out)
+            }
             shape_query => {
                 let report = query::shape(k, &self.selected(part)?, shape_query)?;
                 let mut out = json!(report);

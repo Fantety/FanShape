@@ -1,6 +1,6 @@
 # 基准方法
 
-在 Windows x64 开发机运行 `./scripts/package.ps1`，然后执行 `./scripts/benchmark.ps1 -Samples 7`。默认使用本地 Release 构建。报告写入 `target/bench/report.json`，原始文本样本在 `target/bench/messages.json`。`baseline-windows-x64.json` 是本次发布候选的测量记录。
+在 Windows x64 开发机运行 `./scripts/package.ps1`，然后执行 `./scripts/benchmark.ps1 -Samples 7`。默认使用本地 Release 构建。报告写入 `target/bench/report.json`，原始文本样本在 `target/bench/messages.json`。`baseline-windows-x64.json` 保留旧版对照记录。
 
 若要测量 Token，可在基准前运行 `npm.cmd install --prefix target/bench --ignore-scripts --no-audit --no-fund gpt-tokenizer@3.4.0`。脚本用本地 `o200k_base` 编码器计数，无需将数据上传。缺少开发机 Node.js 或编码器时该项为 `null`，仍记录 UTF-8 字节数。Node.js 和编码器均不进入运行包。
 
@@ -10,8 +10,17 @@
 - `stepExport` 包含文件落盘。`pngQuadInline` 包含独立三角化、1024 像素四视图、写盘、Base64 内联与响应读取。`booleanModel`、`filletModel`、`arrayModel` 包含完整单零件请求，分别测一次圆柱差集、四边圆角和 12 个孔的矩形阵列。
 - `ms` 是从写请求至读完单行响应的本机耗时。按最近秩法给出中位数和 P95，小样本 P95 接近最大值。`working_set_bytes` 为 Windows 进程工作集，含共享页，主进程和几何进程各自记录峰值。
 - `requests` 包含协议握手和工具清单，不含无响应通知。只统计预期的失败改参，出现其他错误时脚本直接失败。`tools` 统计紧凑序列化的四工具数组，回复统计 `content[0].text`。完整 JSON-RPC 消息还包含高精度结构化数据和可能的内联图像。SDK 字节数排除嵌套 ZIP。
+- 在 `arrayModel` 上分别测量首次 `featuresCold`、同修订重复 `featuresWarm` 和单孔壁面 `adjacency`。再独立导出 STEP，用一次 `externalFeatures` 只读调用识别矩形孔组并校验数量、修订。前三者不读文件，最后一项包含读取、校验及识别。`structured_utf8_bytes` 为首次采样的 `structuredContent` 紧凑重序列化大小，不包含 MCP 外层。对比文本大小、Token、耗时和工作集时须使用相同模型与过滤器。
 
 测量结果用于同机、同模型的版本对比。改变硬件、后端版本、负载或设计后需重新测量。
+
+## 识别回归
+
+计时和内存采样结束后，`scripts/measure-recognition.ps1` 通过同一个 MCP 进程运行固定的合成样本。每个样本一次 `eval` 同时导出 STEP、BREP，再分别对活动零件和两个文件各调用一次 `inspect`。`recognition.requests` 包含在 `requests` 中。不同格式是同一模型的交换验证，不是独立的供应商盲测。
+
+- `accuracy`：通孔、盲孔、凸台和三种孔组的数量及有无不确定圆柱均符合标注的「模型 × 格式」比例。脚本遇到不匹配会在写出报告后失败。
+- `by_label`：逐实体、逐类别按数量匹配，取标注和结果数量的较小值为 TP，超出为 FP，漏掉为 FN；分别统计精确率 `TP/(TP+FP)` 与召回率 `TP/(TP+FN)`。分母为零时返回 `null`。方向、尺寸、位置与逐孔对应另由 Rust 几何测试复核。
+- `cylinders`：在标准组和歧义组分别统计 `uncertain` 占合并后圆柱壁的比例。交叉孔、截断、沉孔、锪孔等反例应保留不确定证据，不能被当作独立直孔。
 
 ## 连续重建与故障恢复
 

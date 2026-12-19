@@ -79,6 +79,8 @@ fn end_to_end_session() {
     let root = dir.path();
     let mut m = Mcp::new(root);
     let list = m.rpc("tools/list", json!({}));
+    // Prior published baseline for all four tools; put lengthy help behind topics.
+    assert!(list["tools"].to_string().len() <= 2064);
     assert_eq!(
         list["tools"]
             .as_array()
@@ -601,4 +603,153 @@ fn strict_query_fields_for_active_and_external_models() {
         assert_eq!(err["revision"], 1);
     }
     assert_eq!(m.call("inspect", json!({}))["parts"], model["parts"]);
+}
+
+#[test]
+fn read_flange_design_mating_plate_and_recover_without_the_external_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let mut m = Mcp::new(root);
+    let help = m.call("inspect", json!({"topic":"inspection"}));
+    assert!(help["spec"].as_str().unwrap().contains("adjacency"));
+    let src = include_str!("../../../examples/flange.iforge");
+    let built = m.call(
+        "eval",
+        json!({"code":src,"out":["input.step","input.brep"]}),
+    );
+    assert_eq!(built["revision"], 1, "{built}");
+    m.call("tx", json!({"action":"checkpoint","tag":"before"}));
+    let query = json!({"kind":"features","detail":true});
+    let local = m.call("inspect", json!({"part":"flange","query":query}));
+    let mut source_pattern = Json::Null;
+    for path in ["input.step", "input.brep"] {
+        let result = m.rpc(
+            "tools/call",
+            json!({"name":"inspect","arguments":{"file":path,"query":query}}),
+        );
+        let data = &result["structuredContent"];
+        let text = result["content"][0]["text"].as_str().unwrap();
+        assert!(
+            text.contains("PCD=76") && text.contains("Ø40") && text.len() < 400,
+            "{text}"
+        );
+        assert!(!text.contains("boundary_edges"));
+        assert_eq!(data["counts"], local["counts"]);
+        assert_eq!(data["counts"]["hole"], 7);
+        assert_eq!(data["revision"], 1);
+        let features = data["features"].as_array().unwrap();
+        let pattern = features.iter().find(|f| f["type"] == "pattern").unwrap();
+        assert_eq!(pattern["count"], 6);
+        assert!((pattern["pcd"].as_f64().unwrap() - 76.).abs() < 0.001);
+        assert_eq!(pattern["members"].as_array().unwrap().len(), 6);
+        let target = features.iter().find(|f| f["type"] == "hole").unwrap();
+        let args = json!({"file":path,"sha256":data["asset"]["sha256"],"query":{"kind":"adjacency","face":target["faces"][0]}});
+        let graph = m.call("inspect", args.clone());
+        assert_eq!(graph["count"], 1, "{graph}");
+        assert_eq!(
+            graph["adjacency"][0]["neighbors"].as_array().unwrap().len(),
+            2
+        );
+        let cli = Command::new(EXE)
+            .current_dir(root)
+            .args([
+                "inspect",
+                path,
+                "--query",
+                r#"{"kind":"features","type":"pattern","unique":true}"#,
+                "--json",
+            ])
+            .output()
+            .unwrap();
+        assert!(cli.status.success());
+        let cli: Json = serde_json::from_slice(&cli.stdout).unwrap();
+        assert_eq!(cli["features"][0]["centers"], pattern["centers"]);
+        for invalid in [
+            json!({"kind":"features","limit":129}),
+            json!({"kind":"adjacency","face":99999}),
+            json!({"kind":"features","type":"hole","unique":true}),
+        ] {
+            let bad = m.call("inspect", json!({"file":path,"query":invalid}));
+            assert_eq!(bad["revision"], 1);
+            assert_eq!(bad["state_changed"], false);
+        }
+        if path.ends_with("step") {
+            source_pattern = pattern.clone();
+        }
+        fs::write(root.join(path), b"changed after read").unwrap();
+        assert_eq!(m.call("inspect", args)["error"]["code"], "E_ASSET_CHANGED");
+    }
+    // Only the measured values are transferred. The new design has no file dependency.
+    let p = &source_pattern;
+    let dir = &p["start_direction"];
+    let phase = dir[1]
+        .as_f64()
+        .unwrap()
+        .atan2(dir[0].as_f64().unwrap())
+        .to_degrees();
+    let plate = format!(
+        "param d={};param pcd={};part mate=box(110,110,8)|hole(d=d,at=radial({},r=pcd/2,angle={phase}))",
+        p["diameter"], p["pcd"], p["count"]
+    );
+    let new = m.call("eval", json!({"code":plate}));
+    assert_eq!(new["revision"], 2, "{new}");
+    assert!(
+        (new["parts"]["mate"]["volume"].as_f64().unwrap()
+            - 8. * (110. * 110. - 6. * 16. * std::f64::consts::PI))
+            .abs()
+            < 1e-5
+    );
+    stop_test_worker(&m);
+    let read = json!({"query":{"kind":"features","type":"pattern"}});
+    assert_eq!(m.call("inspect", read.clone())["error"]["code"], "E_KERNEL");
+    let recovered = m.call("inspect", read);
+    for center in p["centers"].as_array().unwrap() {
+        assert!(
+            recovered["features"][0]["centers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|q| (0..2)
+                    .all(|i| (center[i].as_f64().unwrap() - q[i].as_f64().unwrap()).abs() < 1e-6))
+        );
+    }
+    assert_eq!(m.call("tx", json!({"action":"undo"}))["revision"], 3);
+    assert_eq!(
+        m.call("inspect", json!({"query":query}))["counts"],
+        local["counts"]
+    );
+    assert_eq!(
+        m.call("tx", json!({"action":"rollback","tag":"before"}))["revision"],
+        4
+    );
+}
+
+#[test]
+fn external_members_are_scoped_and_never_require_an_active_design() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let mut source = Mcp::new(root);
+    let src = "part a=box(30,30,10)|hole(d=5,depth=3);part b=cyl(4,7,at=(40,0,0))";
+    let file = root.join("two.brep");
+    assert_eq!(
+        source.call("eval", json!({"code":src,"out":[file]}))["revision"],
+        1
+    );
+    let mut reader = Mcp::new(root);
+    let summary = reader.call("inspect", json!({"file":file}));
+    assert_eq!(summary["asset"]["solids"], 2);
+    let q = json!({"kind":"features","type":"hole"});
+    let bad = reader.call("inspect", json!({"file":file,"query":q}));
+    assert_eq!(bad["error"]["selection"]["candidate_count"], 2);
+    let mut holes = 0;
+    for i in 1..=2 {
+        let r = reader.call("inspect", json!({"file":file,"query":q,"member":i}));
+        assert_eq!(r["revision"], 0);
+        holes += r["total"].as_u64().unwrap();
+        if r["total"] == 1 {
+            assert_eq!(r["features"][0]["kind"], "blind");
+        }
+    }
+    assert_eq!(holes, 1);
+    assert!(reader.call("inspect", json!({}))["error"].is_object());
 }

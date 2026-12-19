@@ -2,6 +2,21 @@
 
 InduForge 在 Windows x64 上将 UTF-8 ForgeScript 源文件重建为精确机械实体。Rust 管理参数、特征、事务和 Agent 接口，通过 C++17 C ABI 动态调用 Open CASCADE Technology 8.0.2。建模、检查和导出均可在无桌面环境离线进行，无需安装 FreeCAD、Python 或 OCCT SDK。
 
+## 直接使用 Agent Skill
+
+下载 `InduForge-0.1.0-windows-x64-skill.zip`，将 ZIP 中唯一的 `induforge/` 文件夹放进 Agent 的 skills 目录。**复制整个目录，不要只复制 `SKILL.md`**。本地开发可执行 `.\scripts\package.ps1 -Package Skill`，然后直接复制 `target/dist/skills/induforge`。源码仓库中的 `skills/induforge` 只是构建模板。
+
+Skill 自带 CLI、OCCT 运行库和手册，不需要另外安装 CLI、修改 PATH 或配置 MCP。从可写的模型工作目录运行，示例中的 `$skill` 替换为实际安装路径：
+
+```powershell
+$skill = 'C:\path\to\skills\induforge'
+$cli = Join-Path $skill 'bin\induforge.exe'
+& $cli doctor --json
+& $cli eval (Join-Path $skill 'examples\plate.iforge') --out plate.step --out plate.png --json
+```
+
+若需要重新构建，另行解压 Skill 根目录中的 `source.zip`，按[开发与发布](docs/Build.md)准备工具链和 SDK。直接建模无需解压源码。
+
 ## 从便携包开始
 
 解压整个 ZIP，在 `induforge.exe` 所在目录打开 PowerShell。保留旁边的运行库和 `runtime` 目录。
@@ -54,9 +69,20 @@ part plate = box(width, length, thickness)
 .\induforge.exe lint examples\reducer.iforge
 ```
 
+## 从现有 CAD 读取建模尺寸
+
+Agent 可以直接读取用户指定的 STEP/BREP，或在当前设计中查询一个 `part`。先查 `features` 获取机械尺寸，只有在需要复核边界时才查 `adjacency`。例如在 PowerShell 7.3+ 中：
+
+```powershell
+.\induforge.exe spec --topic inspection
+.\induforge.exe inspect examples\flange.iforge --query '{"kind":"features","type":"pattern"}' --json
+```
+
+示例会识别 6 个直径 8 mm 的通孔，分布圆直径 76 mm，角间距 60°。见[按测量值创建配套零件](docs/Agent.md#机械特征和面邻接)和[安装板示例](examples/mating-plate.iforge)。读取不会导入、改写原件或创建文件依赖；编号不能跨修订复用。
+
 ## 接入 Agent
 
-把 [MCP 配置示例](mcp-config.example.json) 中的路径改成解压后的绝对路径。进程以 `induforge.exe mcp` 启动，每个 stdio 连接持有独立的修订历史。相对文件名按进程工作目录解析，建议 Agent 使用绝对路径。四个工具共用 CLI 的建模语义。
+如需连续会话，把 [MCP 配置示例](mcp-config.example.json) 中的 `command` 改成实际可执行文件的绝对路径（Skill 内为 `bin/induforge.exe`，便携包内为 `induforge.exe`）。进程以 `induforge.exe mcp` 启动，每个 stdio 连接持有独立的修订历史。相对文件名按进程工作目录解析，建议 Agent 使用绝对路径。四个工具共用 CLI 的建模语义。
 
 | 工具 | 常用参数 | 结果 |
 |---|---|---|

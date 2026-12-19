@@ -1,0 +1,180 @@
+//! Text for clients that also receive structuredContent. Keep large graph and
+//! evidence arrays out of the text without throwing away dimensions or units.
+use serde_json::Value;
+use std::collections::BTreeSet;
+
+fn num(n: &Value) -> String {
+    let Some(x) = n.as_f64() else {
+        return "?".into();
+    };
+    if x.abs() < 0.0000005 {
+        return "0".into();
+    }
+    format!("{x:.6}")
+        .trim_end_matches('0')
+        .trim_end_matches('.')
+        .into()
+}
+fn vector(v: &Value) -> String {
+    let Some(values) = v.as_array() else {
+        return num(v);
+    };
+    format!("[{}]", values.iter().map(num).collect::<Vec<_>>().join(","))
+}
+fn axis(v: &Value) -> String {
+    match vector(v).as_str() {
+        "[1,0,0]" => "X".into(),
+        "[0,1,0]" => "Y".into(),
+        "[0,0,1]" => "Z".into(),
+        "[-1,0,0]" => "-X".into(),
+        "[0,-1,0]" => "-Y".into(),
+        "[0,0,-1]" => "-Z".into(),
+        s => s.into(),
+    }
+}
+fn features(data: &Value, items: &[Value]) -> String {
+    let mut lines = vec![format!(
+        "features {}/{}  {}",
+        data["count"], data["total"], data["counts"]
+    )];
+    let grouped: BTreeSet<_> = items
+        .iter()
+        .filter_map(|item| item["members"].as_array())
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    for item in items {
+        if lines.len() > 8 {
+            lines.push("… see structuredContent".into());
+            break;
+        }
+        let name = item["kind"].as_str().unwrap_or_default();
+        let d = num(&item["diameter"]);
+        let dir = axis(&item["axis"]);
+        match item["type"].as_str().unwrap_or_default() {
+            "pattern" => {
+                let spacing = if item["pcd"].is_number() {
+                    format!("PCD={} step={}°", num(&item["pcd"]), num(&item["step_deg"]))
+                } else {
+                    format!("pitch={}", vector(&item["pitch"]))
+                };
+                lines.push(format!(
+                    "{name} {} × Ø{d} {} axis={dir} {spacing}",
+                    item["count"],
+                    item["hole_kind"].as_str().unwrap_or_default()
+                ));
+            }
+            "hole" if !grouped.contains(item["id"].as_str().unwrap_or_default()) => {
+                lines.push(format!(
+                    "{name} Ø{d} axis={dir} start={} depth={}",
+                    vector(&item["start"]),
+                    num(&item["depth"])
+                ))
+            }
+            "boss" => lines.push(format!(
+                "boss Ø{d} axis={dir} base={} h={}",
+                vector(&item["start"]),
+                num(&item["height"])
+            )),
+            "plane" if items.iter().all(|f| f["type"] == "plane") => lines.push(format!(
+                "face {} n={} origin={}",
+                item["face"],
+                axis(&item["datum"]["normal"]),
+                vector(&item["datum"]["origin"])
+            )),
+            "cylinder" if items.iter().all(|f| f["type"] == "cylinder") => lines.push(format!(
+                "{} {} r={} axis={dir} span={} {}",
+                item["id"].as_str().unwrap_or_default(),
+                item["side"].as_str().unwrap_or_default(),
+                num(&item["radius"]),
+                vector(&item["axial_range"]),
+                item["classification"].as_str().unwrap_or_default()
+            )),
+            _ => (),
+        }
+    }
+    lines.join("\n")
+}
+
+pub(super) fn inspect(data: &Value) -> Option<String> {
+    let target = if let Some(part) = data["part"].as_str() {
+        format!("part {part}")
+    } else if let Some(i) = data["members"][0]["member"].as_u64() {
+        format!("solid {i}")
+    } else {
+        format!("rev={}", data["revision"])
+    };
+    let body = if let Some(items) = data["features"].as_array() {
+        features(data, items)
+    } else if let Some(rows) = data["adjacency"].as_array() {
+        let mut text = format!(
+            "adjacency {}/{} faces, {} edges",
+            data["count"],
+            data["total"],
+            data["edges"].as_array()?.len()
+        );
+        for row in rows.iter().take(5) {
+            let neighbors = row["neighbors"].as_array()?;
+            let first = neighbors
+                .iter()
+                .take(8)
+                .map(|n| n["face"].to_string())
+                .collect::<Vec<_>>()
+                .join(",");
+            text.push_str(&format!(
+                "\nface {} {} → [{}{}]",
+                row["id"],
+                row["kind"].as_str()?,
+                first,
+                if neighbors.len() > 8 { ",…" } else { "" }
+            ));
+        }
+        text
+    } else if let Some(items) = data["faces"]
+        .as_array()
+        .or_else(|| data["edges"].as_array())
+    {
+        if items.len() <= 4 {
+            return None;
+        }
+        let ids = items
+            .iter()
+            .take(8)
+            .map(|f| f["id"].to_string())
+            .collect::<Vec<_>>()
+            .join(",");
+        return Some(format!(
+            "{target}: {} {} (first IDs: {ids}); see structuredContent",
+            items.len(),
+            if data["faces"].is_array() {
+                "faces"
+            } else {
+                "edges"
+            }
+        ));
+    } else {
+        let members = data["members"].as_array()?;
+        if data["length"].is_number() {
+            return None;
+        }
+        let mut text = format!(
+            "{} {} solids; sha256={}",
+            data["asset"]["format"].as_str()?,
+            data["asset"]["solids"],
+            data["asset"]["sha256"].as_str()?
+        );
+        for m in members.iter().take(6) {
+            text.push_str(&format!(
+                "\nsolid {} size={} mm",
+                m["member"],
+                vector(&m["summary"]["size"])
+            ));
+        }
+        return Some(text);
+    };
+    let mut text = format!("{target} size={} mm\n{body}", vector(&data["size"]));
+    if let Some(next) = data["next_offset"].as_u64() {
+        text.push_str(&format!("\nnext offset={next}"));
+    }
+    Some(text)
+}

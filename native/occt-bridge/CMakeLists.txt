@@ -10,6 +10,7 @@ add_library(forge_occt SHARED
   src/bridge.cpp
   src/operations.cpp
   src/inspection.cpp
+  src/topology.cpp
   src/overlay.cpp
   src/sections.cpp
 )

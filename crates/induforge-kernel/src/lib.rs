@@ -1,6 +1,9 @@
 //! All coordinates are in millimetres. No backend representation crosses this API.
 use serde::{Deserialize, Serialize};
 use std::path::Path;
+pub mod geometry;
+mod topology;
+pub use topology::*;
 pub type Point2 = [f64; 2];
 pub type Point3 = [f64; 3];
 pub type Vector3 = Point3;
@@ -190,6 +193,7 @@ pub trait Kernel {
     fn history(&self, s: &Self::Shape) -> Result<TopologyHistory>;
     fn verify_cut(&self, result: &Self::Shape, tool: &Self::Shape, planes: &[Plane]) -> Result<()>;
     fn faces(&self, s: &Self::Shape) -> Result<Vec<Face>>;
+    fn topology(&self, s: &Self::Shape) -> Result<Topology>;
     fn nesting(&self, contours: &[&Self::Shape]) -> Result<Vec<Nesting>>;
     fn edges(&self, s: &Self::Shape) -> Result<Vec<Edge>>;
     /// Common solid volume and its integration error in mm³, zero for contact.

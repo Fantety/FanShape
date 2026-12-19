@@ -212,6 +212,8 @@ void dispatch(Reply *res, Operation op, const Shape *const *input, size_t n,
     s = sweepSolid(sectionFace(shape(0).body), args, policy);
   } else if (op == Operation::faces) {
     data = faceInfo(shape(0).body, policy);
+  } else if (op == Operation::topology) {
+    data = topology(shape(0).body, policy);
   } else if (op == Operation::extrude)
     s = BRepPrimAPI_MakePrism(shape(0).body, gp_Vec(v(0), v(1), v(2))).Shape();
   else if (op == Operation::revolve)

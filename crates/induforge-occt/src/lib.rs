@@ -1,5 +1,6 @@
 //! Safe geometry operations. The ABI and handle lifetimes live in `bridge`.
 mod bridge;
+mod topology;
 use bridge::Operation;
 pub use bridge::{OcctKernel, Shape};
 use induforge_kernel::*;
@@ -191,6 +192,10 @@ impl Kernel for OcctKernel {
                 })
             })
             .collect()
+    }
+    fn topology(&self, s: &Shape) -> Result<Topology> {
+        let data = self.data(Operation::Topology, &[s], &[])?;
+        topology::decode(self.faces(s)?, &data)
     }
     fn edges(&self, s: &Shape) -> Result<Vec<Edge>> {
         let history = self.history(s)?;

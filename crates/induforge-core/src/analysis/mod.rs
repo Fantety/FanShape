@@ -1,0 +1,225 @@
+//! Read-only geometry facts. A cache lives exactly as long as an immutable part;
+//! neither the graph nor its IDs participate in rebuilds, snapshots or replay.
+mod cylinders;
+mod patterns;
+use crate::{FeatureType, Query, ValidatedSolid, diagnostic::query_error};
+use induforge_kernel::{Kernel, Point3, Side, SurfaceKind, TOL, Topology, Vector3, geometry::*};
+use induforge_lang::{Error, Result, invalid};
+use serde_json::{Value as Json, json};
+use std::{
+    cell::OnceCell,
+    collections::{BTreeMap, BTreeSet},
+};
+
+#[derive(Default)]
+pub(crate) struct Cache {
+    graph: OnceCell<Topology>,
+    features: OnceCell<Vec<Feature>>,
+}
+impl Cache {
+    pub fn query<K: Kernel>(
+        &self,
+        k: &K,
+        solid: &ValidatedSolid<K::Shape>,
+        q: Query,
+        path: &str,
+    ) -> Result<Json> {
+        let summary = solid.summary();
+        if summary.faces > 16384 || summary.edges > 32768 {
+            return Err(Error::new(
+                "E_BUDGET",
+                "inspection limit: 16384 faces or 32768 edges",
+            ));
+        }
+        if self.graph.get().is_none() {
+            let graph = k.topology(solid.shape()).map_err(query_error)?;
+            let _ = self.graph.set(graph);
+        }
+        let graph = self.graph.get().unwrap();
+        let mut report = match q {
+            Query::Adjacency {
+                face,
+                offset,
+                limit,
+            } => adjacency(graph, path, face, offset, limit)?,
+            Query::Features {
+                filter,
+                detail,
+                unique,
+                offset,
+                limit,
+            } => {
+                if self.features.get().is_none() {
+                    let features = recognize(graph)?;
+                    let _ = self.features.set(features);
+                }
+                features(
+                    self.features.get().unwrap(),
+                    path,
+                    filter,
+                    detail,
+                    unique,
+                    offset,
+                    limit,
+                )?
+            }
+            _ => return Err(invalid("expected features or adjacency")),
+        };
+        report["size"] = json!(summary.size);
+        Ok(report)
+    }
+}
+
+fn page(total: usize, offset: usize, limit: usize) -> Json {
+    let end = offset.saturating_add(limit).min(total);
+    json!({"total":total,"offset":offset,"count":end.saturating_sub(offset),"next_offset":(end<total).then_some(end)})
+}
+fn adjacency(
+    g: &Topology,
+    path: &str,
+    face: Option<u32>,
+    offset: usize,
+    limit: usize,
+) -> Result<Json> {
+    let all = match face {
+        Some(id) if id == 0 || id as usize > g.faces.len() => {
+            return Err(Error::selection(
+                &format!("{path}/face/{id}"),
+                0,
+                std::iter::empty(),
+                "inspect faces in the same part or member and revision",
+            ));
+        }
+        Some(id) => std::slice::from_ref(g.face(id)),
+        None => &g.faces[..],
+    };
+    let mut out = page(all.len(), offset, limit);
+    let mut rows = vec![];
+    let mut edges = BTreeSet::new();
+    for f in all.iter().skip(offset).take(limit) {
+        let mut neighbors: BTreeMap<u32, Vec<Json>> = BTreeMap::new();
+        for id in f.edge_ids() {
+            edges.insert(id);
+            let e = g.edge(id);
+            if e.seam || e.degenerate {
+                continue;
+            }
+            for &other in &e.faces {
+                if other != f.face.id {
+                    neighbors
+                        .entry(other)
+                        .or_default()
+                        .push(json!({"id":id,"relation":e.relation}));
+                }
+            }
+        }
+        let mut row = json!(f);
+        let direct = neighbors.into_iter().map(
+            |(other, shared)| json!({"face":other,"kind":g.face(other).face.kind,"edges":shared}),
+        );
+        row["neighbors"] = Json::Array(direct.collect());
+        rows.push(row);
+    }
+    out["adjacency"] = Json::Array(rows);
+    out["edges"] = Json::Array(edges.into_iter().map(|id| json!(g.edge(id))).collect());
+    Ok(out)
+}
+
+struct Feature {
+    kind: FeatureType,
+    data: Json,
+    evidence: Json,
+}
+impl Feature {
+    fn new(kind: FeatureType, mut data: Json, evidence: Json) -> Self {
+        data["type"] = json!(kind);
+        Self {
+            kind,
+            data,
+            evidence,
+        }
+    }
+}
+struct Hole {
+    id: String,
+    diameter: f64,
+    axis: Vector3,
+    start: Point3,
+    depth: f64,
+    through: bool,
+}
+fn recognize(g: &Topology) -> Result<Vec<Feature>> {
+    let mut basic = vec![];
+    let mut mechanical = vec![];
+    let mut holes = vec![];
+    for f in &g.faces {
+        if f.face.kind == SurfaceKind::Plane {
+            let p = &f.face;
+            let datum = Frame::from_normal(p.centroid, p.axis)
+                .ok_or_else(|| Error::new("E_MEASUREMENT", "invalid planar datum"))?;
+            basic.push(Feature::new(
+                FeatureType::Plane,
+                json!({"face":p.id,"area":p.area,"datum":datum,"wires":p.wires}),
+                json!({"loops":f.loops,"basis":"area centroid and outward normal"}),
+            ));
+        }
+    }
+    cylinders::analyze(g, &mut basic, &mut mechanical, &mut holes);
+    // The most useful information must be available on page one even for a
+    // large pattern; raw planar and cylindrical surfaces follow it.
+    let mut result = patterns::find(&holes)?;
+    result.extend(mechanical);
+    result.extend(basic);
+    for (i, item) in result.iter_mut().enumerate() {
+        if item.data.get("id").is_none() {
+            item.data["id"] = json!(format!("feature/{}", i + 1));
+        }
+    }
+    Ok(result)
+}
+fn features(
+    items: &[Feature],
+    path: &str,
+    filter: Option<FeatureType>,
+    detail: bool,
+    unique: bool,
+    offset: usize,
+    limit: usize,
+) -> Result<Json> {
+    let mut counts = json!({"hole":0,"boss":0,"pattern":0,"plane":0,"cylinder":0});
+    let mut selected = vec![];
+    for f in items {
+        let key = f.data["type"].as_str().unwrap();
+        counts[key] = json!(counts[key].as_u64().unwrap() + 1);
+        if filter.is_none_or(|kind| kind == f.kind) {
+            selected.push(f);
+        }
+    }
+    if unique && selected.len() != 1 {
+        return Err(Error::selection(
+            &format!("{path}/features"),
+            selected.len(),
+            selected
+                .iter()
+                .map(|f| f.data["id"].as_str().unwrap().into()),
+            "inspect features without unique; filter by type and use detail or adjacency to disambiguate",
+        ));
+    }
+    let mut out = page(selected.len(), offset, limit);
+    out["counts"] = counts;
+    out["features"] = Json::Array(
+        selected
+            .into_iter()
+            .skip(offset)
+            .take(limit)
+            .map(|f| {
+                let mut data = f.data.clone();
+                if detail {
+                    data["evidence"] = f.evidence.clone();
+                }
+                data
+            })
+            .collect(),
+    );
+    Ok(out)
+}
