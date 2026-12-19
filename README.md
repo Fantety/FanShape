@@ -12,26 +12,27 @@
 
 ## 开始使用
 
-发布目标为 **Windows x64、Linux x64（glibc）、macOS Apple Silicon 和 Intel**。推荐使用完整 Agent Skill 包，让能够读写本地文件、执行命令的 Agent 负责建模；你只需要安装一次，然后描述需求、查看结果和提出修改。
+从下表或 [GitHub Releases](https://github.com/Fantety/InduForge/releases/latest) 选择适合你系统的安装包。**只需下载一个包**。两种包都自带原生程序和 OCCT 运行库，无需安装 CAD 软件或编译工具。
 
-> **v0.1.0 请从 [GitHub Release](https://github.com/Fantety/InduForge/releases/tag/v0.1.0) 下载。** 当前 npm 平台包和启动器尚未发布。使用 MCP 时请直接运行便携包中的原生程序，无需 Node.js 或 npm。
+- **让 Agent 直接建模**：选完整 Skill，按下方步骤安装。已安装 Skill 的用户也可以直接使用其中的 CLI 和 MCP 服务。
+- **使用命令行或接入 MCP 客户端**：选便携包，完整解压后即可使用，参见[本地 MCP 配置](#本地-mcp-配置)。
+
+| 系统 | 完整 Skill · v0.1.0 | CLI / MCP 便携包 · v0.1.0 |
+|---|---|---|
+| Windows x64 | [下载 Skill（ZIP）](https://github.com/Fantety/InduForge/releases/download/v0.1.0/InduForge-0.1.0-windows-x64-skill.zip) | [下载便携包（ZIP）](https://github.com/Fantety/InduForge/releases/download/v0.1.0/InduForge-0.1.0-windows-x64.zip) |
+| Linux x64（glibc） | [下载 Skill（TAR.GZ）](https://github.com/Fantety/InduForge/releases/download/v0.1.0/InduForge-0.1.0-linux-x64-skill.tar.gz) | [下载便携包（TAR.GZ）](https://github.com/Fantety/InduForge/releases/download/v0.1.0/InduForge-0.1.0-linux-x64.tar.gz) |
+| macOS Apple Silicon | [下载 Skill（TAR.GZ）](https://github.com/Fantety/InduForge/releases/download/v0.1.0/InduForge-0.1.0-macos-arm64-skill.tar.gz) | [下载便携包（TAR.GZ）](https://github.com/Fantety/InduForge/releases/download/v0.1.0/InduForge-0.1.0-macos-arm64.tar.gz) |
+| macOS Intel | [下载 Skill（TAR.GZ）](https://github.com/Fantety/InduForge/releases/download/v0.1.0/InduForge-0.1.0-macos-x64-skill.tar.gz) | [下载便携包（TAR.GZ）](https://github.com/Fantety/InduForge/releases/download/v0.1.0/InduForge-0.1.0-macos-x64.tar.gz) |
+
+下载后请用同一版本的校验清单核对文件（[v0.1.0 的 SHA256SUMS](https://github.com/Fantety/InduForge/releases/download/v0.1.0/SHA256SUMS)）。Linux 以 Ubuntu 22.04 为构建基线，不支持 musl。macOS 包采用 ad-hoc 签名，未经 Apple 公证，首次运行时系统可能显示安全提示。
 
 ### 1. 安装完整 Skill
 
-1. 在 [GitHub Releases](https://github.com/Fantety/InduForge/releases) 选择与平台匹配的 `-skill` 包，核对 `SHA256SUMS`，解压得到 `induforge/` 文件夹。
+1. 完整解压上表中的 Skill 包，得到 `induforge/` 文件夹。
 2. 将整个文件夹放入所用 Agent 的 skills 目录，保留 `SKILL.md`、`bin/`、`docs/` 和其他附带文件。**不要只复制 `SKILL.md`。**
 3. 让 Agent 加载 `induforge` Skill。如果它没有自动识别，就把已安装的 `SKILL.md` 绝对路径告诉它，让它先读取该文件并完成环境自检。
 
-| 系统 | Skill 压缩包后缀 | npm 平台包 |
-|---|---|---|
-| Windows x64 | `windows-x64-skill.zip` | `induforge-mcp-win32-x64` |
-| Linux x64（glibc，构建基线 Ubuntu 22.04） | `linux-x64-skill.tar.gz` | `induforge-mcp-linux-x64-gnu` |
-| macOS Apple Silicon | `macos-arm64-skill.tar.gz` | `induforge-mcp-darwin-arm64` |
-| macOS Intel | `macos-x64-skill.tar.gz` | `induforge-mcp-darwin-x64` |
-
-也可以在解压后的父目录运行 `npx skills add ./induforge`。上表中的 npm 平台包发布后，才可在项目中运行 `npm install <上表对应的平台包名>`，然后 `npx skills sync`，需要独立副本时加 `--copy`。不要将其他系统的原生包同步到本机。macOS 包采用本地 ad-hoc 签名，没有 Apple 公证；浏览器下载的文件可能触发系统安全提示。
-
-Skill 自带 CLI、OCCT 运行库、手册和示例，不需要另外安装 CAD 软件、配置 PATH 或接入 MCP。模型和导出文件应保存在你指定的可写工作目录，而不是 Skill 安装目录。
+Skill 自带手册和示例，不需要配置 PATH 或接入 MCP。请把模型和导出文件保存在可写的工作目录中，不要放在 Skill 安装目录里。
 
 > 仓库中的 `skills/induforge` 只是构建模板，不包含完整运行程序。从源码开始时，可让 Agent 按[构建与打包文档](docs/Build.md)生成 Skill，完整目录位于 `target/dist/skills/induforge`。
 
@@ -62,11 +63,13 @@ Agent 负责将需求转成参数化设计、调用内核建模、检查几何�
 
 交付文件中，`.iforge` 保留参数和设计关系，后续修改继续使用它；STEP/BREP 用于精确几何交换，STL 用于三角网格交付，PNG 用于预览。不同会话继续设计时，把已有 `.iforge` 的路径交给 Agent。
 
-### 可选：通过 MCP 接入
+### 本地 MCP 配置
 
 如果希望 Agent 使用持续的建模会话、检查点和回滚，可以接入 MCP。完整 Skill 不要求配置 MCP，两种方式按需选择。
 
-下载并完整解压不带 `-skill` 的便携包，或复用完整 Skill。参考包内 `mcp-config.example.json`，将 `command` 设置为 `manifest.json` 所列 `cli` 的绝对路径，`args` 设为 `["mcp"]`。保留旁边的运行库和 `runtime/`。以下示例中的路径请按实际位置替换，Windows 可写成 `C:/Tools/InduForge/induforge.exe`。
+在便携包根目录或 Skill 的 `bin/` 目录中找到 `induforge`（Windows 为 `induforge.exe`），保留旁边的 `runtime/` 和其他运行库。可先在该目录运行 `./induforge doctor --json` 自检，Windows PowerShell 使用 `.\induforge.exe doctor --json`。
+
+参考包内的 `mcp-config.example.json`，把 `command` 改为可执行文件的**绝对路径**，例如 Windows 下的 `C:/Tools/InduForge/induforge.exe`。将以下配置加入支持 `mcpServers` 的客户端：
 
 ```json
 {
@@ -78,8 +81,6 @@ Agent 负责将需求转成参数化设计、调用内核建模、检查几何�
   }
 }
 ```
-
-**npm 入口发布后**，也可以使用 Node.js 22.20+（推荐 24）和 npm，将 `command` 改为 `npx`，`args` 改为 `["-y", "induforge-mcp"]`。首次运行需要访问 npm，保留 optional dependencies。
 
 连接后仍然直接向 Agent 描述建模需求，它会调用建模、检查、事务和导出工具。首次使用时可让 Agent 先读取 [Skill 指南](skills/induforge/SKILL.md)；其中包含建模规则和检查流程，接口细节见 [Agent 参考](docs/Agent.md)。MCP 服务拥有本地文件访问权限，仅向受信任的客户端开放。
 

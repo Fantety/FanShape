@@ -2,7 +2,9 @@
 
 ## 连续会话
 
-`npx -y induforge-mcp` 或本地 `induforge mcp`（Windows 为 `induforge.exe mcp`）通过标准输入输出交换每行一条的 JSON-RPC 2.0 消息。客户端先 `initialize`，再发送 `notifications/initialized`。支持协商 `2025-11-25` 和若干早期协议版本。下面每行是一次 `tools/call` 的 `params`，按顺序发送给同一个进程。输出目录需要预先存在。
+在便携包根目录或 Skill 的 `bin/` 目录运行 `./induforge mcp`（Windows PowerShell 使用 `.\induforge.exe mcp`）。配置客户端时，将 `command` 设为该程序的绝对路径，`args` 设为 `["mcp"]`。
+
+服务通过标准输入输出交换每行一条的 JSON-RPC 2.0 消息。客户端先 `initialize`，再发送 `notifications/initialized`。支持协商 `2025-11-25` 和若干早期协议版本。下面每行是一次 `tools/call` 的 `params`，按顺序发送给同一个进程。输出目录需要预先存在。
 
 ```jsonl
 {"name":"eval","arguments":{"code":"param d=8\npart p=box(80,50,10) | hole(d=d)","out":["v1.iforge","v1.step","v1.png"]}}

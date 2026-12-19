@@ -1,8 +1,8 @@
 {
   "mcpServers": {
     "induforge": {
-      "command": "npx",
-      "args": ["-y", "induforge-mcp"]
+      "command": "/absolute/path/to/induforge",
+      "args": ["mcp"]
     }
   }
 }
