@@ -1,6 +1,6 @@
 # File lists are relative to the workspace. Never archive the working tree, SDK or target wholesale.
 function Get-ReleaseAssets($Root) {
-    Get-Item -LiteralPath "$Root/LICENSE", "$Root/README.md", "$Root/mcp-config.example.json"
+    Get-Item -LiteralPath "$Root/LICENSE", "$Root/README.md", "$Root/README.zh-CN.md", "$Root/mcp-config.example.json"
     Get-ChildItem -LiteralPath "$Root/examples" -File -Filter '*.iforge'
     Get-ChildItem -LiteralPath "$Root/docs" -Recurse -File | Where-Object Extension -In '.md', '.png'
     Get-ChildItem -LiteralPath "$Root/grammar" -File -Filter '*.ebnf'
@@ -161,7 +161,7 @@ function New-VerifiedArchive($Stage, $Folder, $Name, $Kind, $Root) {
 
 function Test-SourceZip($Root, $Archive, $Destination) {
     [IO.Compression.ZipFile]::ExtractToDirectory($Archive, $Destination)
-    foreach ($path in 'LICENSE','Cargo.lock','scripts/build-occt.ps1','scripts/occt-config.cmake','scripts/runtime-unix.sh','npm/cli.cjs','scripts/npm.mjs','scripts/package.ps1','scripts/package-lib.ps1','scripts/setup-occt.ps1','tests/verify.ps1','native/occt-bridge/CMakeLists.txt','skills/induforge/SKILL.md') {
+    foreach ($path in 'LICENSE','README.md','README.zh-CN.md','Cargo.lock','scripts/build-occt.ps1','scripts/occt-config.cmake','scripts/runtime-unix.sh','npm/cli.cjs','scripts/npm.mjs','scripts/package.ps1','scripts/package-lib.ps1','scripts/setup-occt.ps1','tests/verify.ps1','native/occt-bridge/CMakeLists.txt','skills/induforge/SKILL.md') {
         if (!(Test-Path -LiteralPath "$Destination/$path" -PathType Leaf)) { throw "Missing source file: $path" }
     }
     # Cargo metadata does not notice a missing module, include or fixture. Check tracked project

@@ -3,7 +3,7 @@ param([string]$Package = $PSScriptRoot, [string]$Output)
 $ErrorActionPreference = 'Stop'
 $Package = (Resolve-Path -LiteralPath $Package).Path
 $manifest = Get-Content -Raw -Encoding UTF8 -LiteralPath "$Package/manifest.json" | ConvertFrom-Json
-$required = @('LICENSE','licenses/LICENSE_LGPL_21.txt','SKILL.md','README.md','verify.ps1','examples/plate.iforge','examples/shell-tray.iforge','examples/twin-reducer.iforge','examples/fixture.iforge','examples/projected-cover.iforge',
+$required = @('LICENSE','licenses/LICENSE_LGPL_21.txt','SKILL.md','README.md','README.zh-CN.md','verify.ps1','examples/plate.iforge','examples/shell-tray.iforge','examples/twin-reducer.iforge','examples/fixture.iforge','examples/projected-cover.iforge',
               'examples/elliptic-aperture.iforge','examples/elliptic-lug.iforge','examples/elliptic-fixture.iforge',
               'examples/indexing-lever.iforge','examples/linear-stage.iforge',
               'docs/ForgeScript.md','docs/Agent.md',
