@@ -127,7 +127,7 @@ constraint_op = "fix" | "coincident" | "horizontal" | "vertical"
    Inequalities apply only to numeric properties in edges(...).
    type=line|circle|ellipse; major_radius and minor_radius only match
    elliptic edges, including trimmed ones.
-   Parameter and operation types are checked by induforge-lang. *)
+   Parameter and operation types are checked by fanshape-lang. *)
 
 (* Geometric constraints after expression evaluation:
    - A part is a single closed solid with no duplicate occurrences.

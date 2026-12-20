@@ -3,21 +3,21 @@ members = ["crates/*"]
 resolver = "3"
 
 [workspace.package]
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 license = "MIT"
 
 [workspace.dependencies]
-induforge-cli = {path="crates/induforge-cli"}
-induforge-lang = {path="crates/induforge-lang"}
-induforge-inspect = {path="crates/induforge-inspect"}
-induforge-core = {path="crates/induforge-core"}
-induforge-mcp = {path="crates/induforge-mcp"}
-induforge-render = {path="crates/induforge-render"}
+fanshape-cli = {path="crates/fanshape-cli"}
+fanshape-lang = {path="crates/fanshape-lang"}
+fanshape-inspect = {path="crates/fanshape-inspect"}
+fanshape-core = {path="crates/fanshape-core"}
+fanshape-mcp = {path="crates/fanshape-mcp"}
+fanshape-render = {path="crates/fanshape-render"}
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = {version="1", features=["float_roundtrip"]}
-induforge-kernel = {path="crates/induforge-kernel"}
-induforge-occt = {path="crates/induforge-occt"}
+fanshape-kernel = {path="crates/fanshape-kernel"}
+fanshape-occt = {path="crates/fanshape-occt"}
 
 [profile.release]
 strip = true

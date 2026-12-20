@@ -26,7 +26,7 @@ jobs:
       run:
         shell: pwsh
     env:
-      INDUFORGE_OCCT_DIR: ${{ github.workspace }}/target/occt-source-sdk
+      FANSHAPE_OCCT_DIR: ${{ github.workspace }}/target/occt-source-sdk
       CARGO_TERM_COLOR: never
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -71,6 +71,8 @@ jobs:
         with:
           path: target/occt-source-sdk
           key: occt-${{ matrix.runner }}-${{ matrix.target }}-${{ steps.tools.outputs.compiler }}-${{ hashFiles('scripts/occt-*', 'scripts/build-occt.ps1') }}
+          # Exact pre-rename SDK cache keys (CRLF on Windows). The build script rechecks the SDK stamp.
+          restore-keys: occt-${{ matrix.runner }}-${{ matrix.target }}-${{ steps.tools.outputs.compiler }}-${{ runner.os == 'Windows' && '11b060ad33ae0ee9f301752c7cca5e59ae9f36aa93aab82e7c5c6c8e1f828000' || 'b600f2cbd8ada4750c6dc1673070ab298ee460e26733b716b9324550ce1325ff' }}
       - name: Prepare headless OCCT shared libraries
         run: ./scripts/build-occt.ps1
       - run: cargo clippy --workspace --all-targets --locked --offline -- -D warnings

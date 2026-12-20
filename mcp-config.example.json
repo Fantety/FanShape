@@ -1,7 +1,7 @@
 {
   "mcpServers": {
-    "induforge": {
-      "command": "/absolute/path/to/induforge",
+    "fanshape": {
+      "command": "/absolute/path/to/fanshape",
       "args": ["mcp"]
     }
   }

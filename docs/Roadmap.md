@@ -1,4 +1,4 @@
-# InduForge 路线图
+# FanShape 路线图
 
 目标是让 Agent 以少量调用完成 **读取 → 建模 → 验证 → 纠错**。接口以 [Agent 手册](Agent.md) 为准，建模语义以 [ForgeScript](ForgeScript.md) 为准。所有零件必须是有效、封闭、正体积的精确 B-Rep；独立三角化只用于预览和网格导出。
 

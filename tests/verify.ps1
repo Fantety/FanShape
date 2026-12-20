@@ -14,16 +14,16 @@ switch ($manifest.kind) {
     'skill' {
         $prefix = 'bin/'
         $skill = Get-Content -Raw -Encoding UTF8 -LiteralPath "$Package/SKILL.md"
-        if ($skill -notmatch '(?m)^name: induforge\s*$') { throw 'Invalid skill name' }
+        if ($skill -notmatch '(?m)^name: fanshape\s*$') { throw 'Invalid skill name' }
     }
     default { throw 'Unknown package kind' }
 }
 $windows = [IO.Path]::DirectorySeparatorChar -eq '\'
-$exeName = if ($windows) { 'induforge.exe' } else { 'induforge' }
+$exeName = if ($windows) { 'fanshape.exe' } else { 'fanshape' }
 $cli = $prefix + $exeName
 if ($manifest.cli -cne $cli) { throw "Invalid CLI layout: $($manifest.cli)" }
 $config = Get-Content -Raw -Encoding UTF8 -LiteralPath "$Package/mcp-config.example.json" | ConvertFrom-Json
-$server = $config.mcpServers.induforge
+$server = $config.mcpServers.fanshape
 if (!$server.command.EndsWith("/$cli") -or ($server.args -join ' ') -ne 'mcp') { throw 'Invalid MCP configuration example' }
 $libs = @(Get-Content -LiteralPath "$Package/${prefix}runtime/libraries.txt" -Encoding UTF8)
 $bridge = if ($windows) { 'forge_occt.dll' } elseif ($IsMacOS) { 'libforge_occt.dylib' } else { 'libforge_occt.so' }
@@ -76,24 +76,24 @@ function Test-NativeArchitecture($File) {
 Test-NativeArchitecture (Join-Path $Package $cli)
 foreach ($lib in $libs) { Test-NativeArchitecture "$Package/${prefix}runtime/bin/$lib" }
 if ($windows) { Test-NativeArchitecture "$Package/${prefix}VCRUNTIME140.dll" }
-if (!$Output) { $Output = Join-Path ([IO.Path]::GetTempPath()) ("InduForge-" + [Guid]::NewGuid().ToString('N')) }
+if (!$Output) { $Output = Join-Path ([IO.Path]::GetTempPath()) ("FanShape-" + [Guid]::NewGuid().ToString('N')) }
 $work = (New-Item -ItemType Directory -Force -Path $Output).FullName
 $exe = Join-Path $Package $cli
 function Invoke-ForgeCheck([string[]]$Arguments) {
     $response = & $exe @Arguments --json
-    if ($LASTEXITCODE -ne 0) { throw "InduForge exited $LASTEXITCODE $response" }
+    if ($LASTEXITCODE -ne 0) { throw "FanShape exited $LASTEXITCODE $response" }
     $response | ConvertFrom-Json
 }
 $oldEnvironment = @{}
 Push-Location -LiteralPath $work
 try {
-    foreach ($key in 'PATH','LD_LIBRARY_PATH','DYLD_LIBRARY_PATH','DYLD_FALLBACK_LIBRARY_PATH','INDUFORGE_OCCT_DIR','INDUFORGE_TIMEOUT_MS','INDUFORGE_MEMORY_MB','CASROOT','CSF_STEPDefaults','CSF_XSMessage','CSF_UnitsLexicon','CSF_UnitsDefinition','PYTHONHOME','PYTHONPATH') {
+    foreach ($key in 'PATH','LD_LIBRARY_PATH','DYLD_LIBRARY_PATH','DYLD_FALLBACK_LIBRARY_PATH','FANSHAPE_OCCT_DIR','FANSHAPE_TIMEOUT_MS','FANSHAPE_MEMORY_MB','CASROOT','CSF_STEPDefaults','CSF_XSMessage','CSF_UnitsLexicon','CSF_UnitsDefinition','PYTHONHOME','PYTHONPATH') {
         $oldEnvironment[$key] = [Environment]::GetEnvironmentVariable($key)
         [Environment]::SetEnvironmentVariable($key, $null)
     }
     $env:PATH = if ($windows) { "$env:SystemRoot\System32;$env:SystemRoot" } else { '/usr/bin:/bin' }
     $version = & $exe --version
-    if ($LASTEXITCODE -or $version -ne "induforge $($manifest.version)") { throw "Unexpected CLI version: $version" }
+    if ($LASTEXITCODE -or $version -ne "fanshape $($manifest.version)") { throw "Unexpected CLI version: $version" }
     $spec = & $exe spec --topic core
     if ($LASTEXITCODE -or !$spec) { throw 'Missing ForgeScript spec' }
     $probe = Invoke-ForgeCheck @('doctor')

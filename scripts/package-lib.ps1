@@ -37,7 +37,7 @@ function Copy-ReleaseFiles($Root, $Assets, $Destination) {
         if ($file.Extension -eq '.md' -and $file.Name -ne 'SKILL.md') {
             # The skill entry point moves from the repository template to the release root.
             $text = [IO.File]::ReadAllText($file.FullName, [Text.Encoding]::UTF8)
-            [IO.File]::WriteAllText($path, $text.Replace('skills/induforge/SKILL.md)', 'SKILL.md)'))
+            [IO.File]::WriteAllText($path, $text.Replace('skills/fanshape/SKILL.md)', 'SKILL.md)'))
         } else {
             Copy-Item -LiteralPath $file.FullName -Destination $path
         }
@@ -54,7 +54,7 @@ function Copy-ReleaseCli($Release, $Destination, $Exe) {
         Copy-Item -LiteralPath "$runtime/bin/$lib" -Destination "$Destination/runtime/bin"
     }
     Copy-Item -LiteralPath "$Release/$Exe" -Destination $Destination
-    if ($Exe -eq 'induforge.exe') {
+    if ($Exe -eq 'fanshape.exe') {
         # The EXE imports the CRT before the private bridge loader can run.
         Copy-Item -LiteralPath "$runtime/bin/VCRUNTIME140.dll" -Destination $Destination
     } else {
@@ -103,8 +103,8 @@ function Copy-RustNotices($Packages, $Licenses) {
 function Write-ReleaseManifest($Directory, $Info, $Kind, $Cli) {
     $config = Get-Content -LiteralPath "$Directory/mcp-config.example.json" -Encoding UTF8 -Raw | ConvertFrom-Json
     $base = if ($Cli.EndsWith('.exe')) { 'C:/path/to' } else { '/path/to' }
-    $config.mcpServers.induforge.command = "$base/$(Split-Path $Directory -Leaf)/$Cli"
-    $config.mcpServers.induforge.args = @('mcp')
+    $config.mcpServers.fanshape.command = "$base/$(Split-Path $Directory -Leaf)/$Cli"
+    $config.mcpServers.fanshape.args = @('mcp')
     [IO.File]::WriteAllText("$Directory/mcp-config.example.json", ($config | ConvertTo-Json -Depth 5))
     $files = foreach ($file in Get-ChildItem -LiteralPath $Directory -File -Recurse | Sort-Object FullName) {
         $entry = [ordered]@{
@@ -161,13 +161,13 @@ function New-VerifiedArchive($Stage, $Folder, $Name, $Kind, $Root) {
 
 function Test-SourceZip($Root, $Archive, $Destination) {
     [IO.Compression.ZipFile]::ExtractToDirectory($Archive, $Destination)
-    foreach ($path in 'LICENSE','README.md','README.zh-CN.md','Cargo.lock','scripts/build-occt.ps1','scripts/occt-config.cmake','scripts/runtime-unix.sh','npm/cli.cjs','scripts/npm.mjs','scripts/package.ps1','scripts/package-lib.ps1','scripts/setup-occt.ps1','tests/verify.ps1','native/occt-bridge/CMakeLists.txt','skills/induforge/SKILL.md') {
+    foreach ($path in 'LICENSE','README.md','README.zh-CN.md','Cargo.lock','scripts/build-occt.ps1','scripts/occt-config.cmake','scripts/runtime-unix.sh','npm/cli.cjs','scripts/npm.mjs','scripts/package.ps1','scripts/package-lib.ps1','scripts/setup-occt.ps1','tests/verify.ps1','native/occt-bridge/CMakeLists.txt','skills/fanshape/SKILL.md') {
         if (!(Test-Path -LiteralPath "$Destination/$path" -PathType Leaf)) { throw "Missing source file: $path" }
     }
     # Cargo metadata does not notice a missing module, include or fixture. Check tracked project
     # files when building from Git, but keep the source bundle rebuildable without a checkout.
     if ((Test-Path -LiteralPath "$Root/.git") -and (Get-Command git -ErrorAction SilentlyContinue)) {
-        $tracked = git -C $Root -c core.quotepath=false ls-files -- .github/workflows npm crates native scripts tests benchmarks docs examples grammar licenses skills/induforge
+        $tracked = git -C $Root -c core.quotepath=false ls-files -- .github/workflows npm crates native scripts tests benchmarks docs examples grammar licenses skills/fanshape
         if ($LASTEXITCODE) { throw 'Cannot check the source inventory' }
         foreach ($path in $tracked) {
             if ((Test-Path -LiteralPath "$Root/$path" -PathType Leaf) -and !(Test-Path -LiteralPath "$Destination/$path" -PathType Leaf)) {
@@ -181,16 +181,16 @@ function Test-SourceZip($Root, $Archive, $Destination) {
 
 function Publish-SkillDirectory($Stage, $Dist) {
     $parent = (New-Item -ItemType Directory -Force -Path "$Dist/skills").FullName
-    $destination = Join-Path $parent 'induforge'
-    $extracted = Join-Path $Stage 'check skill/induforge'
-    if ((Get-Item -LiteralPath $parent).LinkType -or (Resolve-Path -LiteralPath $extracted).Path -ne (Join-Path $Stage 'check skill/induforge') -or
+    $destination = Join-Path $parent 'fanshape'
+    $extracted = Join-Path $Stage 'check skill/fanshape'
+    if ((Get-Item -LiteralPath $parent).LinkType -or (Resolve-Path -LiteralPath $extracted).Path -ne (Join-Path $Stage 'check skill/fanshape') -or
         (Get-Item -LiteralPath $extracted).LinkType) {
         throw 'Unexpected skill staging path'
     }
     # Swap only our generated folder. Never overlay stale binaries or replace an unrelated directory.
     if (Test-Path -LiteralPath $destination) {
         $previous = Get-Item -LiteralPath $destination -Force
-        if ($previous.LinkType -or $previous.FullName -ne (Join-Path $Dist 'skills/induforge') -or
+        if ($previous.LinkType -or $previous.FullName -ne (Join-Path $Dist 'skills/fanshape') -or
             (Get-Content -LiteralPath "$destination/manifest.json" -Encoding UTF8 -Raw | ConvertFrom-Json).kind -ne 'skill') {
             throw "Not a generated skill: $destination"
         }

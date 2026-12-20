@@ -3,8 +3,8 @@ $ErrorActionPreference='Stop'
 $root=Split-Path $PSScriptRoot
 $spec=Get-Content -Encoding UTF8 "$PSScriptRoot/occt.json"|ConvertFrom-Json
 $cache=New-Item -ItemType Directory -Force "$root/target/cache"
-$dest=if($env:INDUFORGE_OCCT_DIR){(Resolve-Path $env:INDUFORGE_OCCT_DIR).Path}else{"$root/target/occt"}
-if(!$env:INDUFORGE_OCCT_DIR -and !(Test-Path "$dest/.ready-$($spec.tag)")) {
+$dest=if($env:FANSHAPE_OCCT_DIR){(Resolve-Path $env:FANSHAPE_OCCT_DIR).Path}else{"$root/target/occt"}
+if(!$env:FANSHAPE_OCCT_DIR -and !(Test-Path "$dest/.ready-$($spec.tag)")) {
     if(!$Archive){
         $Archive="$cache/occt.zip"
         if(!(Test-Path $Archive) -or (Get-FileHash $Archive).Hash -ne $spec.sha256){
@@ -23,6 +23,6 @@ if(!$env:INDUFORGE_OCCT_DIR -and !(Test-Path "$dest/.ready-$($spec.tag)")) {
 $header=Get-ChildItem $dest -Recurse -File -Filter Standard_Version.hxx |Select-Object -First 1
 if(!$header){throw 'SDK missing headers'}
 if(!(Get-ChildItem $dest -Recurse -Filter TKernel.lib)){throw 'No MSVC import libraries'}
-if(!$env:INDUFORGE_OCCT_DIR){$spec.sha256|Set-Content -Encoding ascii "$dest/.ready-$($spec.tag)"}
+if(!$env:FANSHAPE_OCCT_DIR){$spec.sha256|Set-Content -Encoding ascii "$dest/.ready-$($spec.tag)"}
 Write-Host "OCCT SDK: $dest"
 

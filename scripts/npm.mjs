@@ -11,7 +11,7 @@ const dist = join(root, 'target/dist');
 const json = path => JSON.parse(readFileSync(path, 'utf8'));
 const targets = json(join(root, 'npm/platforms.json'));
 const occt = json(join(root, 'scripts/occt-source.json'));
-const skill = join(dist, 'skills/induforge');
+const skill = join(dist, 'skills/fanshape');
 const manifest = json(join(skill, 'manifest.json'));
 const { version, platform } = manifest;
 assert.match(version, /^\d+\.\d+\.\d+$/);
@@ -21,10 +21,10 @@ const [os, cpu] = target.split('-');
 assert.equal(os, process.platform);
 assert.equal(cpu, process.arch);
 const stage = mkdtempSync(join(dist, 'npm-'));
-const entry = 'induforge-mcp';
+const entry = 'fanshape-mcp';
 const metadata = {
-  version, license: 'MIT', repository: { type: 'git', url: 'git+https://github.com/Fantety/InduForge.git' },
-  description: 'InduForge: headless, parametric B-Rep CAD for AI agents',
+  version, license: 'MIT', repository: { type: 'git', url: 'git+https://github.com/Fantety/FanShape.git' },
+  description: 'FanShape: headless, parametric B-Rep CAD for AI agents',
 };
 function pack(name, properties, files) {
   const dir = join(stage, name);
@@ -45,19 +45,19 @@ function pack(name, properties, files) {
   assert.equal(report.version, version);
   const allowed = new Set(['package.json', 'LICENSE', 'README.md', ...config.files]);
   if (config.os) {
-    allowed.delete('skills/induforge');
-    allowed.add('skills/induforge/manifest.json');
+    allowed.delete('skills/fanshape');
+    allowed.add('skills/fanshape/manifest.json');
     for (const file of manifest.files) {
       assert(!/^(source\.zip|target\/|\.git|node_modules\/)|\.(rs|cpp|pdb|obj|lib|hxx|a)$/.test(file.path));
       assert.equal(createHash('sha256').update(readFileSync(join(skill, file.path))).digest('hex'), file.sha256);
-      allowed.add(`skills/induforge/${file.path}`);
+      allowed.add(`skills/fanshape/${file.path}`);
     }
   }
   assert.deepEqual(new Set(report.files.map(file => file.path)), allowed);
   console.log(`${report.filename} ${report.integrity}`);
 }
 try {
-  pack(`${entry}-${target}`, { os: [os], cpu: [cpu], ...(os === 'linux' && { libc: ['glibc'] }) }, { 'skills/induforge': skill });
+  pack(`${entry}-${target}`, { os: [os], cpu: [cpu], ...(os === 'linux' && { libc: ['glibc'] }) }, { 'skills/fanshape': skill });
   pack(entry, {
     engines: { node: '>=22.20.0' }, bin: { [entry]: 'cli.cjs' },
     optionalDependencies: Object.fromEntries(Object.values(targets).map(t => [`${entry}-${t}`, version])),
@@ -68,8 +68,8 @@ try {
     const source = join(root, 'target/cache', archive);
     assert.equal(createHash('sha256').update(readFileSync(source)).digest('hex'), occt.sha256);
     copyFileSync(source, join(dist, archive));
-    pack('induforge-occt-source', {
-      license: 'SEE LICENSE IN LICENSE', description: `Unmodified OCCT ${occt.version} source and build configuration for InduForge ${version}`,
+    pack('fanshape-occt-source', {
+      license: 'SEE LICENSE IN LICENSE', description: `Unmodified OCCT ${occt.version} source and build configuration for FanShape ${version}`,
     }, {
       [archive]: source, LICENSE: join(root, 'licenses/LICENSE_LGPL_21.txt'),
       'MIT.txt': join(root, 'LICENSE'), 'OCCT_LGPL_EXCEPTION.txt': join(root, 'licenses/OCCT_LGPL_EXCEPTION.txt'),

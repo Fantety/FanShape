@@ -11,22 +11,22 @@ const targets = json('npm/platforms.json');
 const occt = json('scripts/occt-source.json');
 const release = 'target/release-files';
 const npm = 'target/npm-files';
-const entry = 'induforge-mcp';
-const source = 'induforge-occt-source';
+const entry = 'fanshape-mcp';
+const source = 'fanshape-occt-source';
 const packages = [source, ...Object.values(targets).map(t => `${entry}-${t}`), entry];
 const archive = (name, version) => `${name}-${version}.tgz`;
 const hash = (path, algorithm = 'sha256', format = 'hex') => createHash(algorithm).update(readFileSync(path)).digest(format);
 const sums = (dir, files) => [...files].sort().map(name => `${hash(join(dir, name))}  ${name}\n`).join('');
 function filesFor(platform, version) {
   assert(Object.hasOwn(targets, platform));
-  const base = `InduForge-${version}-${platform}`;
+  const base = `FanShape-${version}-${platform}`;
   const ext = platform.startsWith('windows') ? 'zip' : 'tar.gz';
   const files = [`${base}.${ext}`, `${base}-skill.${ext}`, archive(`${entry}-${targets[platform]}`, version)];
-  if (platform === 'linux-x64') files.push(`InduForge-${version}-source.zip`, `OCCT-${occt.version}-source.tar.gz`, archive(source, version), archive(entry, version));
+  if (platform === 'linux-x64') files.push(`FanShape-${version}-source.zip`, `OCCT-${occt.version}-source.tar.gz`, archive(source, version), archive(entry, version));
   return files;
 }
 function stage(platform) {
-  const manifest = json('target/dist/skills/induforge/manifest.json');
+  const manifest = json('target/dist/skills/fanshape/manifest.json');
   assert.equal(manifest.platform, platform);
   assert.equal(manifest.occt.commit, occt.commit, 'Only pinned source builds may be published');
   assert.equal(manifest.occt.sha256, occt.sha256);

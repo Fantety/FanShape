@@ -9,10 +9,10 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
-const work = mkdtempSync(join(tmpdir(), 'induforge npm '));
+const work = mkdtempSync(join(tmpdir(), 'fanshape npm '));
 const win = process.platform === 'win32';
 const env = { ...process.env, npm_config_cache: join(work, 'cache'), DISABLE_TELEMETRY: '1' };
-for (const key of ['INDUFORGE_OCCT_DIR', 'CASROOT', 'LD_LIBRARY_PATH', 'DYLD_LIBRARY_PATH']) delete env[key];
+for (const key of ['FANSHAPE_OCCT_DIR', 'CASROOT', 'LD_LIBRARY_PATH', 'DYLD_LIBRARY_PATH']) delete env[key];
 function run(cwd, program, args, input) {
   if (win && ['npm', 'npx'].includes(program)) {
     args = [resolve(process.execPath, `../node_modules/npm/bin/${program}-cli.js`), ...args];
@@ -38,7 +38,7 @@ function probe(cwd, args) {
   console.log('PASS npx: initialize, tools/list, eval, STEP, clean EOF');
 }
 function verifySkill(cwd, manifest) {
-  const dir = join(cwd, '.agents/skills/induforge');
+  const dir = join(cwd, '.agents/skills/fanshape');
   for (const file of manifest.files) {
     const data = readFileSync(join(dir, file.path));
     assert.equal(createHash('sha256').update(data).digest('hex'), file.sha256, file.path);
@@ -50,18 +50,18 @@ try {
   if (process.argv[2] === '--registry') {
     const version = process.argv[3];
     assert.match(version, /^\d+\.\d+\.\d+$/);
-    probe(work, ['-y', `induforge-mcp@${version}`]);
+    probe(work, ['-y', `fanshape-mcp@${version}`]);
   } else {
     const dist = join(root, 'target/dist');
-    const skill = join(dist, 'skills/induforge');
+    const skill = join(dist, 'skills/fanshape');
     const manifest = JSON.parse(readFileSync(join(skill, 'manifest.json'), 'utf8'));
     const targets = JSON.parse(readFileSync(join(root, 'npm/platforms.json'), 'utf8'));
-    const name = `induforge-mcp-${targets[manifest.platform]}`;
+    const name = `fanshape-mcp-${targets[manifest.platform]}`;
     const tarball = id => join(dist, `${id}-${manifest.version}.tgz`);
     writeFileSync(join(work, 'package.json'), '{"private":true}');
-    run(work, 'npm', ['install', '--offline', '--ignore-scripts', '--no-audit', '--no-fund', tarball(name), tarball('induforge-mcp')]);
-    assert(existsSync(join(work, 'node_modules', name, 'skills/induforge/SKILL.md')));
-    probe(work, ['--offline', '-y', 'induforge-mcp']);
+    run(work, 'npm', ['install', '--offline', '--ignore-scripts', '--no-audit', '--no-fund', tarball(name), tarball('fanshape-mcp')]);
+    assert(existsSync(join(work, 'node_modules', name, 'skills/fanshape/SKILL.md')));
+    probe(work, ['--offline', '-y', 'fanshape-mcp']);
     const skills = ['-y', 'skills@1.11.0'];
     run(work, 'npx', [...skills, 'sync', '--copy', '-a', 'codex', '-y', '--no-remote', '--no-frozen-lockfile']);
     verifySkill(work, manifest);

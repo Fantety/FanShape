@@ -186,6 +186,85 @@ dependencies = [
 ]
 
 [[package]]
+name = "fanshape-cli"
+version = "0.1.1"
+dependencies = [
+ "clap",
+ "fanshape-core",
+ "fanshape-kernel",
+ "fanshape-lang",
+ "fanshape-mcp",
+ "fanshape-occt",
+ "libc",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "windows-sys",
+]
+
+[[package]]
+name = "fanshape-core"
+version = "0.1.1"
+dependencies = [
+ "fanshape-inspect",
+ "fanshape-kernel",
+ "fanshape-lang",
+ "fanshape-occt",
+ "fanshape-render",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+]
+
+[[package]]
+name = "fanshape-inspect"
+version = "0.1.1"
+dependencies = [
+ "fanshape-kernel",
+]
+
+[[package]]
+name = "fanshape-kernel"
+version = "0.1.1"
+dependencies = [
+ "serde",
+]
+
+[[package]]
+name = "fanshape-lang"
+version = "0.1.1"
+dependencies = [
+ "serde",
+]
+
+[[package]]
+name = "fanshape-mcp"
+version = "0.1.1"
+dependencies = [
+ "base64",
+ "fanshape-core",
+ "serde_json",
+]
+
+[[package]]
+name = "fanshape-occt"
+version = "0.1.1"
+dependencies = [
+ "fanshape-kernel",
+ "libc",
+ "windows-sys",
+]
+
+[[package]]
+name = "fanshape-render"
+version = "0.1.1"
+dependencies = [
+ "fanshape-kernel",
+ "png",
+]
+
+[[package]]
 name = "fastrand"
 version = "2.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -237,85 +316,6 @@ name = "heck"
 version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
-
-[[package]]
-name = "induforge-cli"
-version = "0.1.0"
-dependencies = [
- "clap",
- "induforge-core",
- "induforge-kernel",
- "induforge-lang",
- "induforge-mcp",
- "induforge-occt",
- "libc",
- "serde",
- "serde_json",
- "tempfile",
- "windows-sys",
-]
-
-[[package]]
-name = "induforge-core"
-version = "0.1.0"
-dependencies = [
- "induforge-inspect",
- "induforge-kernel",
- "induforge-lang",
- "induforge-occt",
- "induforge-render",
- "serde",
- "serde_json",
- "sha2",
- "tempfile",
-]
-
-[[package]]
-name = "induforge-inspect"
-version = "0.1.0"
-dependencies = [
- "induforge-kernel",
-]
-
-[[package]]
-name = "induforge-kernel"
-version = "0.1.0"
-dependencies = [
- "serde",
-]
-
-[[package]]
-name = "induforge-lang"
-version = "0.1.0"
-dependencies = [
- "serde",
-]
-
-[[package]]
-name = "induforge-mcp"
-version = "0.1.0"
-dependencies = [
- "base64",
- "induforge-core",
- "serde_json",
-]
-
-[[package]]
-name = "induforge-occt"
-version = "0.1.0"
-dependencies = [
- "induforge-kernel",
- "libc",
- "windows-sys",
-]
-
-[[package]]
-name = "induforge-render"
-version = "0.1.0"
-dependencies = [
- "induforge-kernel",
- "png",
-]
 
 [[package]]
 name = "is_terminal_polyfill"

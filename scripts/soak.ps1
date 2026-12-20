@@ -2,7 +2,7 @@
 param([ValidateRange(10,100000)][int]$Rounds=500)
 $ErrorActionPreference='Stop'
 $root=Split-Path $PSScriptRoot
-$exe=Join-Path $root 'target/release/induforge.exe'
+$exe=Join-Path $root 'target/release/fanshape.exe'
 $info=[Diagnostics.ProcessStartInfo]::new($exe,'mcp')
 $info.UseShellExecute=$false
 $info.CreateNoWindow=$true
@@ -25,7 +25,7 @@ function Invoke-SoakTool([string]$Name,[hashtable]$Arguments,[string]$ExpectedEr
     return $result
 }
 function Get-SoakWorker {
-    $child=Get-CimInstance Win32_Process -Filter "ParentProcessId=$($client.Id) AND Name='induforge.exe'"
+    $child=Get-CimInstance Win32_Process -Filter "ParentProcessId=$($client.Id) AND Name='fanshape.exe'"
     if (@($child).Count -ne 1 -or $child.ExecutablePath -ne $exe -or $child.CommandLine -notmatch '__worker') {throw 'Cannot identify test worker'}
     Get-Process -Id $child.ProcessId
 }

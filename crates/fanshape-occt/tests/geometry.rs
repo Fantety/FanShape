@@ -1,0 +1,287 @@
+use fanshape_kernel::*;
+use fanshape_occt::OcctKernel;
+use std::f64::consts::PI;
+fn close(a: f64, b: f64) {
+    assert!((a - b).abs() <= b.abs() * 1e-6 + 1e-10, "{a} != {b}")
+}
+#[test]
+fn machining_and_exchange() -> Result<()> {
+    let k = OcctKernel::new()?;
+    let block = k.make(&Op::Box([100., 60., 10.]), &[], 0)?;
+    let bore = k.make(&Op::Cylinder(5., 20.), &[], 0)?;
+    let body = k.make(&Op::Boolean(Boolean::Cut), &[&block, &bore], 1)?;
+    let summary = k.analyze(&body, true)?;
+    close(summary.volume, 60000. - 250. * PI);
+    close(
+        summary.area,
+        2. * (6000. + 1000. + 600.) - 50. * PI + 100. * PI,
+    );
+    let mut ids = Vec::new();
+    for e in k.edges(&body)? {
+        if e.axis[2].abs() > 0.999 && e.kind == GeometryKind::Line {
+            ids.push(e.id)
+        }
+    }
+    assert_eq!(ids.len(), 4);
+    let round = k.make(&Op::Fillet(4., ids), &[&body], 2)?;
+    close(
+        k.analyze(&round, false)?.volume,
+        summary.volume - (4. - PI) * 160.,
+    );
+    let ids = k
+        .edges(&round)?
+        .iter()
+        .filter(|e| e.rim == 1)
+        .map(|e| e.id)
+        .collect();
+    let part = k.make(&Op::Chamfer(1., ids), &[&round], 3)?;
+    let a = k.analyze(&part, true)?;
+    assert_eq!(a.solids, 1);
+    assert!(a.volume < summary.volume);
+    assert!(a.area > 0.);
+    for (i, x) in [100., 60., 10.].iter().enumerate() {
+        assert!((a.size[i] - x).abs() < 0.001)
+    }
+    assert!(!k.mesh(&part, 0.05)?.is_empty());
+    assert_eq!(a, k.analyze(&part, false)?);
+    for (format, ext) in [(Format::Step, "step"), (Format::Brep, "brep")] {
+        let p = std::env::temp_dir().join(format!("fanshape-m1-{}.{ext}", std::process::id()));
+        k.write(&part, &p, format)?;
+        let b = k.analyze(&k.read(&p, format)?, false)?;
+        assert_eq!(a.solids, b.solids);
+        close(a.volume, b.volume);
+        close(a.area, b.area);
+        for i in 0..3 {
+            assert!((a.size[i] - b.size[i]).abs() < 0.001)
+        }
+        std::fs::remove_file(p).unwrap();
+    }
+    assert!(k.make(&Op::Cylinder(-1., 3.), &[], 0).is_err());
+    assert!(OcctKernel::new()?.analyze(&part, false).is_err());
+    assert_eq!(a, k.analyze(&part, false)?);
+    Ok(())
+}
+#[test]
+fn analytic_baseline() -> Result<()> {
+    let k = OcctKernel::new()?;
+    for (op, volume, area, size) in [
+        (Op::Box([2., 3., 4.]), 24., 52., [2., 3., 4.]),
+        (
+            Op::Cylinder(10., 20.),
+            2000. * PI,
+            600. * PI,
+            [20., 20., 20.],
+        ),
+        (Op::Sphere(3.), 36. * PI, 36. * PI, [6.; 3]),
+        (Op::Cone(3., 0., 4.), 12. * PI, 24. * PI, [6., 6., 4.]),
+        (
+            Op::Torus(10., 2.),
+            80. * PI * PI,
+            80. * PI * PI,
+            [24., 24., 4.],
+        ),
+    ] {
+        let s = k.make(&op, &[], 0)?;
+        let a = k.analyze(&s, false)?;
+        close(a.volume, volume);
+        close(a.area, area);
+        for (v, want) in a.size.iter().zip(size) {
+            assert!((v - want).abs() < 0.001)
+        }
+    }
+    Ok(())
+}
+#[test]
+fn section_and_clearance() -> Result<()> {
+    let k = OcctKernel::new()?;
+    let a = k.make(&Op::Box([20., 10., 5.]), &[], 0)?;
+    let b = k.make(&Op::Move([0., 0., 12.]), &[&a], 0)?;
+    close(k.distance(&a, &b)?, 7.);
+    let (n, l) = k.section(&a, [0.; 3], [0., 0., 1.])?;
+    assert_eq!(n, 4);
+    close(l, 60.);
+    Ok(())
+}
+
+#[test]
+fn kernel_rejects_duplicate_occurrences_and_wrong_shape_types() -> Result<()> {
+    let k = OcctKernel::new()?;
+    let a = k.make(&Op::Box([20., 20., 5.]), &[], 0)?;
+    let duplicate = k.make(&Op::Compound, &[&a, &a], 0)?;
+    for deep in [false, true] {
+        let err = k.analyze(&duplicate, deep).unwrap_err();
+        assert_eq!(err.kind, KernelErrorKind::Topology);
+        assert!(err.message.contains("repeated solid"), "{err}");
+    }
+    let profile = k.make(&Op::Circle(1.), &[], 0)?;
+    assert!(
+        k.make(&Op::Boolean(Boolean::Cut), &[&a, &profile], 0)
+            .is_err()
+    );
+    let err = k.make(&Op::Extrude([0., 0., 10.]), &[&a], 0).err().unwrap();
+    assert_eq!(err.kind, KernelErrorKind::Feature);
+    let mixed = k.make(&Op::Compound, &[&a, &profile], 0)?;
+    assert!(k.analyze(&mixed, true).is_err());
+    assert!(
+        k.make(&Op::Boolean(Boolean::Cut), &[&a, &duplicate], 0)
+            .is_err()
+    );
+    close(k.analyze(&a, true)?.volume, 2000.);
+    Ok(())
+}
+
+#[test]
+fn trimmed_solid_roundtrips_without_losing_support_or_mass() -> Result<()> {
+    let k = OcctKernel::new()?;
+    let ball = k.make(&Op::Sphere(10.), &[], 0)?;
+    let cutter = k.make(&Op::Cylinder(8., 30.), &[], 0)?;
+    let cutter = k.make(&Op::Rotate([1., 0., 0.], 90.), &[&cutter], 0)?;
+    let part = k.make(&Op::Boolean(Boolean::Cut), &[&ball, &cutter], 1)?;
+    let expected = 288. * PI;
+    for format in [Format::Step, Format::Brep] {
+        let path = std::env::temp_dir().join(format!(
+            "fanshape-trimmed-{}-{format:?}",
+            std::process::id()
+        ));
+        k.write(&part, &path, format)?;
+        let restored = k.read(&path, format);
+        std::fs::remove_file(path).unwrap();
+        let measured = k.analyze(&restored?, true)?;
+        assert!((measured.size[1] - 12.).abs() < 0.001, "{measured:?}");
+        close(measured.volume, expected);
+        close(measured.area, 432. * PI);
+        assert!(measured.centroid.iter().all(|v| v.abs() < 0.001));
+    }
+    Ok(())
+}
+
+#[test]
+fn thick_solid_offsets_are_signed_and_leave_input_immutable() -> Result<()> {
+    let k = OcctKernel::new()?;
+    for (primitive, inward, outward) in [
+        (
+            Op::Box([20., 16., 10.]),
+            3200. - 16. * 12. * 8.,
+            24. * 20. * 12. - 3200.,
+        ),
+        (
+            Op::Cylinder(10., 10.),
+            PI * (1000. - 64. * 8.),
+            PI * (144. * 12. - 1000.),
+        ),
+    ] {
+        let src = k.make(&primitive, &[], 0)?;
+        let before = k.analyze(&src, true)?;
+        let id = k
+            .faces(&src)?
+            .iter()
+            .find(|f| f.kind == SurfaceKind::Plane && f.axis[2] > 0.99)
+            .unwrap()
+            .id;
+        for (offset, expected) in [(-2., inward), (2., outward)] {
+            let s = k.make(
+                &Op::Shell {
+                    offset,
+                    openings: vec![id],
+                },
+                &[&src],
+                1,
+            )?;
+            close(k.analyze(&s, true)?.volume, expected);
+            assert!(k.history(&s)?.origins.values().any(|ids| ids.contains(&1)));
+        }
+        for openings in [vec![], vec![0], vec![id, id], vec![u32::MAX]] {
+            assert!(
+                k.make(
+                    &Op::Shell {
+                        offset: -1.,
+                        openings
+                    },
+                    &[&src],
+                    0
+                )
+                .is_err()
+            );
+        }
+        assert_eq!(before, k.analyze(&src, true)?);
+    }
+    Ok(())
+}
+
+#[test]
+fn perforated_loft_validates_all_tracks() -> Result<()> {
+    let k = OcctKernel::new()?;
+    let a = k.make(&Op::Circle(10.), &[], 0)?;
+    let b = k.make(&Op::Circle(5.), &[], 0)?;
+    let c = k.make(&Op::Move([0., 0., 12.]), &[&a], 0)?;
+    let d = k.make(&Op::Move([0., 0., 12.]), &[&b], 0)?;
+    let loft = Op::LoftRegions {
+        loops: 2,
+        ruled: true,
+    };
+    let result = k.make(&loft, &[&a, &b, &c, &d], 0)?;
+    close(k.analyze(&result, true)?.volume, 900. * PI);
+    for bad in [
+        vec![&a, &b, &c],
+        vec![&a, &a, &c, &d],
+        vec![&a, &b, &c, &c],
+        vec![&b, &a, &d, &c],
+    ] {
+        assert!(k.make(&loft, &bad, 0).is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn guided_sweep_validates_paths_and_station_matrix_before_building() -> Result<()> {
+    let k = OcctKernel::new()?;
+    let profile = k.make(&Op::Circle(2.), &[], 0)?;
+    let path = SweepPath {
+        start: [0.; 3],
+        segments: vec![Segment::Line([0., 0., 15.])],
+        closed: false,
+    };
+    let sweep = |spine: SweepPath, stations| Op::GuidedSweep {
+        spine,
+        guide: None,
+        xdir: None,
+        twist_deg: -30.,
+        stations,
+        smooth: false,
+    };
+    for ts in [
+        vec![],
+        vec![0., 0.5],
+        vec![0., 1., 1.],
+        vec![0., f64::NAN, 1.],
+        vec![0.; 33],
+    ] {
+        let inputs = vec![&profile; ts.len()];
+        assert!(k.make(&sweep(path.clone(), ts), &inputs, 0).is_err());
+    }
+    let op = sweep(path.clone(), vec![0., 1.]);
+    assert!(k.make(&op, &[&profile], 0).is_err());
+    for segments in [
+        vec![],
+        vec![Segment::Line([1., 2., 3.]); 129],
+        vec![Segment::Line([0.; 3])],
+    ] {
+        assert!(
+            k.make(
+                &sweep(
+                    SweepPath {
+                        segments,
+                        ..path.clone()
+                    },
+                    vec![0.]
+                ),
+                &[&profile],
+                0
+            )
+            .is_err()
+        );
+    }
+    let result = k.make(&op, &[&profile, &profile], 0)?;
+    close(k.analyze(&result, true)?.volume, 60. * PI);
+    Ok(())
+}

@@ -400,7 +400,7 @@ void dispatch(Reply *res, Operation op, const Shape *const *input, size_t n,
     const auto shapes = XCAFDoc_DocumentTool::ShapeTool(doc->Main());
     const auto colors = XCAFDoc_DocumentTool::ColorTool(doc->Main());
     const auto root = shapes->NewShape();
-    TDataStd_Name::Set(root, "InduForge");
+    TDataStd_Name::Set(root, "FanShape");
     size_t cursor = 0;
     auto integer = [&](double max) {
       const auto x = v(cursor++);

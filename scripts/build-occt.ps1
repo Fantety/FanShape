@@ -1,6 +1,6 @@
 #Requires -Version 7.2
 [CmdletBinding()]
-param([string]$Destination = $env:INDUFORGE_OCCT_DIR, [string]$Archive, [switch]$SourceOnly)
+param([string]$Destination = $env:FANSHAPE_OCCT_DIR, [string]$Archive, [switch]$SourceOnly)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
 $spec = Get-Content -Raw -Encoding UTF8 "$PSScriptRoot/occt-source.json" | ConvertFrom-Json
@@ -8,7 +8,12 @@ $config = "$PSScriptRoot/occt-config.cmake"
 $stamp = "$($spec.commit) $($spec.sha256) $((Get-FileHash $config).Hash)"
 if (!$Destination) { $Destination = "$root/target/occt-source-sdk" }
 $Destination = [IO.Path]::GetFullPath($Destination)
-$marker = "$Destination/.induforge-sdk"
+$marker = "$Destination/.fanshape-sdk"
+# Reuse pre-rename SDKs only when the source and CMake configuration still match.
+$legacy = "$Destination/.induforge-sdk"
+if (!$SourceOnly -and !(Test-Path $marker) -and (Test-Path $legacy) -and (Get-Content $legacy -Encoding UTF8) -eq $stamp) {
+    Set-Content -LiteralPath $marker -Value $stamp -Encoding ascii
+}
 if (!$SourceOnly -and (Test-Path $marker) -and (Get-Content $marker -Encoding UTF8) -eq $stamp) {
     Write-Host "Using cached OCCT: $Destination"
     return

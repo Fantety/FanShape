@@ -11,7 +11,7 @@ $encoding = [Console]::OutputEncoding
 Push-Location -LiteralPath $root
 try {
     [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
-    $sdk = if ($env:INDUFORGE_OCCT_DIR) { $env:INDUFORGE_OCCT_DIR }
+    $sdk = if ($env:FANSHAPE_OCCT_DIR) { $env:FANSHAPE_OCCT_DIR }
            elseif (Test-Path -LiteralPath "$root/target/occt") { "$root/target/occt" }
            else { "$root/target/occt-source-sdk" }
     if (!(Test-Path -LiteralPath $sdk -PathType Container)) { throw 'Run scripts/build-occt.ps1 first; see docs/Build.md' }
@@ -23,12 +23,12 @@ try {
         'aarch64-apple-darwin' { 'macos-arm64' }
         default { throw "Unsupported native target: $triple" }
     }
-    $exe = if ($platform -eq 'windows-x64') { 'induforge.exe' } else { 'induforge' }
+    $exe = if ($platform -eq 'windows-x64') { 'fanshape.exe' } else { 'fanshape' }
     $metadata = cargo metadata --locked --offline --format-version 1 --filter-platform $triple | ConvertFrom-Json
     if ($LASTEXITCODE) { throw 'Cargo metadata failed' }
-    $version = ($metadata.packages | Where-Object name -EQ 'induforge-cli').version
+    $version = ($metadata.packages | Where-Object name -EQ 'fanshape-cli').version
     if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid release version' }
-    $name = "InduForge-$version-$platform"
+    $name = "FanShape-$version-$platform"
     $release = Join-Path $metadata.target_directory 'release'
     cargo test --locked --workspace --offline
     if ($LASTEXITCODE) { throw 'Regression tests failed' }
@@ -42,20 +42,20 @@ try {
     $common = Join-Path $stage 'common'
     $cli = Join-Path $stage 'cli'
     $assets = @(Get-ReleaseAssets $root)
-    $templateRoot = Join-Path $root 'skills/induforge'
+    $templateRoot = Join-Path $root 'skills/fanshape'
     $template = @(Get-SkillTemplate $templateRoot)
     Copy-ReleaseFiles $root $assets $common
     Copy-ReleaseFiles $templateRoot $template $common
     Copy-Item -LiteralPath "$root/tests/verify.ps1" -Destination $common
-    $used = @(cargo tree --color never --locked --offline -p induforge-cli --target $triple --edges normal --prefix none --format '{p}' | ForEach-Object { ($_ -split ' ')[0..1] -join ' ' })
+    $used = @(cargo tree --color never --locked --offline -p fanshape-cli --target $triple --edges normal --prefix none --format '{p}' | ForEach-Object { ($_ -split ' ')[0..1] -join ' ' })
     if ($LASTEXITCODE) { throw 'Cannot identify runtime dependencies' }
     Copy-RustNotices ($metadata.packages | Where-Object { $used -contains "$($_.name) v$($_.version)" }) "$common/licenses"
     Copy-ReleaseCli $release $cli $exe
     $libraries = [IO.File]::ReadAllLines("$cli/runtime/libraries.txt", [Text.Encoding]::UTF8)
     Select-NativeNotices "$common/licenses" $libraries
-    $occtSpec = if (Test-Path "$sdk/.induforge-sdk") { 'occt-source.json' } else { 'occt.json' }
+    $occtSpec = if (Test-Path "$sdk/.fanshape-sdk") { 'occt-source.json' } else { 'occt.json' }
     $info = [ordered]@{
-        name = 'InduForge'; version = $version; platform = $platform
+        name = 'FanShape'; version = $version; platform = $platform
         occt = Get-Content -LiteralPath "$PSScriptRoot/$occtSpec" -Encoding UTF8 -Raw | ConvertFrom-Json
         rustc = rustc --version
         libraries = $libraries
@@ -70,13 +70,13 @@ try {
         New-VerifiedArchive $stage $name $name 'portable' $root
     }
     if ($Package -in 'All','Skill') {
-        $source = Join-Path $stage "InduForge-$version-source.zip"
+        $source = Join-Path $stage "FanShape-$version-source.zip"
         New-ReleaseZip $root $source '' (Get-ProjectFiles $root $assets $template)
-        $skill = Join-Path $stage 'induforge'
+        $skill = Join-Path $stage 'fanshape'
         Copy-Item -LiteralPath $common -Destination $skill -Recurse
         Copy-Item -LiteralPath $cli -Destination "$skill/bin" -Recurse
         Write-ReleaseManifest $skill $info 'skill' "bin/$exe"
-        New-VerifiedArchive $stage 'induforge' "$name-skill" 'skill' $root
+        New-VerifiedArchive $stage 'fanshape' "$name-skill" 'skill' $root
         Test-SourceZip $root $source "$stage/check source"
         Publish-SkillDirectory $stage $dist
     }

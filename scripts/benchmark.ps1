@@ -5,12 +5,12 @@ $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot/measure-structure.ps1"
 $root = Split-Path $PSScriptRoot
 $work = (New-Item -Type Directory -Force -Path "$root/target/bench").FullName
-$exe = "$root/target/release/induforge.exe"
-$archive = Get-Item -Path "$root/target/dist/InduForge-*-windows-x64.zip" | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+$exe = "$root/target/release/fanshape.exe"
+$archive = Get-Item -Path "$root/target/dist/FanShape-*-windows-x64.zip" | Sort-Object LastWriteTime -Descending | Select-Object -First 1
 if (!$archive -or !(Test-Path -LiteralPath $exe)) { throw 'Run scripts/package.ps1 first' }
 $zip = [IO.Compression.ZipFile]::OpenRead($archive.FullName)
 try { $unpacked = ($zip.Entries | Measure-Object -Property Length -Sum).Sum } finally { $zip.Dispose() }
-$sdk = if ($env:INDUFORGE_OCCT_DIR) { $env:INDUFORGE_OCCT_DIR } else { "$root/target/occt" }
+$sdk = if ($env:FANSHAPE_OCCT_DIR) { $env:FANSHAPE_OCCT_DIR } else { "$root/target/occt" }
 $bytes = (Get-ChildItem $sdk -Recurse -File | Where-Object Extension -NE '.zip' | Measure-Object -Property Length -Sum).Sum
 $plate = Get-Content -Raw -Encoding UTF8 "$root/examples/plate.iforge"
 $sector = Get-Content -Raw -Encoding UTF8 "$root/examples/sketch-sector.iforge"
@@ -71,7 +71,7 @@ try {
     $tools = Invoke-Protocol 'tools/list' @{} ''
     $messages.tools = ConvertTo-Json -InputObject $tools.tools -Depth 20 -Compress
     $null = Invoke-Tool eval @{code=$scene} firstEval
-    $workerInfo = Get-CimInstance Win32_Process -Filter "ParentProcessId = $($client.Id) AND Name = 'induforge.exe'"
+    $workerInfo = Get-CimInstance Win32_Process -Filter "ParentProcessId = $($client.Id) AND Name = 'fanshape.exe'"
     $worker = Get-Process -Id $workerInfo.ProcessId
     $initialMemory = $worker.WorkingSet64
     for ($i=0; $i -lt $Samples; $i++) {

@@ -1,0 +1,532 @@
+//! Read-only queries shared by model revisions and external solids.
+use crate::diagnostic::{classified, query_error};
+use fanshape_kernel::geometry::{Frame, dot, unit};
+use fanshape_kernel::{Edge, Face, Kernel, SurfaceKind, TOL, TopologyHistory, Vector3};
+use fanshape_lang::{Error, Result, invalid};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value as Json, json};
+use std::path::PathBuf;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FeatureType {
+    Plane,
+    Cylinder,
+    Hole,
+    Slot,
+    Pocket,
+    Step,
+    Boss,
+    Pattern,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AnalysisMode {
+    #[default]
+    Compact,
+    Full,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RelationType {
+    Coaxial,
+    Symmetry,
+    HoleSystem,
+    Repetition,
+    Thickness,
+}
+
+fn page_size() -> usize {
+    32
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Drive {
+    pub joint: String,
+    pub coordinate: String,
+    pub from: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub to: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rate: Option<f64>,
+}
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Motion {
+    pub drives: Vec<Drive>,
+    pub steps: usize,
+    pub duration: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub instances: Option<Vec<String>>,
+    #[serde(default)]
+    pub pairs: Vec<[String; 2]>,
+}
+
+/// The same schema is used for direct calls, active models and external files.
+/// Empty struct variants (rather than unit variants) reject stray fields too.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
+pub enum Query {
+    Faces(FaceQuery),
+    Adjacency {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        face: Option<u32>,
+        #[serde(default)]
+        offset: usize,
+        #[serde(default = "page_size")]
+        limit: usize,
+    },
+    Features {
+        #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
+        filter: Option<FeatureType>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        subtype: Option<String>,
+        #[serde(default)]
+        detail: bool,
+        #[serde(default)]
+        unique: bool,
+        #[serde(default)]
+        offset: usize,
+        #[serde(default = "page_size")]
+        limit: usize,
+    },
+    Structure {
+        #[serde(default)]
+        mode: AnalysisMode,
+    },
+    Relations {
+        #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
+        filter: Option<RelationType>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+        #[serde(default)]
+        mode: AnalysisMode,
+        #[serde(default)]
+        detail: bool,
+        #[serde(default)]
+        unique: bool,
+        #[serde(default)]
+        offset: usize,
+        #[serde(default = "page_size")]
+        limit: usize,
+    },
+    Thickness {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        face: Option<u32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        point: Option<Vector3>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        samples: Option<usize>,
+    },
+    Assembly {},
+    Motion(Motion),
+    Edges {},
+    Section {
+        #[serde(default)]
+        axis: Axis,
+        #[serde(default)]
+        offset: f64,
+    },
+    Distance {
+        a: String,
+        b: String,
+    },
+    Interference {
+        a: String,
+        b: String,
+    },
+    Sketch {
+        name: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        code: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        file: Option<PathBuf>,
+    },
+}
+impl Query {
+    pub fn parse(value: Json) -> Result<Self> {
+        // Keep the original shorthand for parameterless geometry queries.
+        let value = match value {
+            Json::String(kind) => json!({"kind":kind}),
+            Json::Object(ref obj)
+                if obj.values().any(Json::is_null)
+                    || obj.get("drives").and_then(Json::as_array).is_some_and(|a| {
+                        a.iter()
+                            .filter_map(Json::as_object)
+                            .any(|d| d.values().any(Json::is_null))
+                    }) =>
+            {
+                return Err(invalid("omit unused query fields instead of null"));
+            }
+            other => other,
+        };
+        let query = serde_json::from_value(value).map_err(|e| invalid(e.to_string()))?;
+        match query {
+            Self::Thickness { face: Some(0), .. } => Err(invalid("face must be 1-based")),
+            Self::Thickness {
+                point: Some(_),
+                face: None,
+                ..
+            }
+            | Self::Thickness {
+                point: Some(_),
+                samples: Some(_),
+                ..
+            } => Err(invalid("point requires face and excludes samples")),
+            Self::Thickness {
+                samples: Some(n), ..
+            } if !(1..=256).contains(&n) => Err(invalid("samples must be in 1..=256")),
+            Self::Relations {
+                id: Some(ref id), ..
+            } if id.trim().is_empty() => Err(invalid("expected nonempty relation id")),
+            Self::Relations { limit, .. }
+            | Self::Features { limit, .. }
+            | Self::Adjacency { limit, .. }
+                if !(1..=128).contains(&limit) =>
+            {
+                Err(invalid("limit must be in 1..=128"))
+            }
+            Self::Features {
+                filter,
+                subtype: Some(ref subtype),
+                ..
+            } if !matches!(
+                (filter, subtype.as_str()),
+                (
+                    Some(FeatureType::Hole),
+                    "through" | "blind" | "counterbore" | "countersink"
+                ) | (Some(FeatureType::Slot), "rectangular" | "obround")
+                    | (Some(FeatureType::Pocket), "polygonal" | "profile")
+                    | (Some(FeatureType::Step), "linear" | "shoulder")
+                    | (
+                        Some(FeatureType::Pattern),
+                        "linear" | "rectangular" | "circular"
+                    )
+            ) =>
+            {
+                Err(invalid(
+                    "expected a matching features type and subtype; inspect topic=inspection",
+                ))
+            }
+            Self::Adjacency { face: Some(0), .. } => Err(invalid("face must be 1-based")),
+            _ => Ok(query),
+        }
+    }
+    pub(crate) fn is_shape(&self) -> bool {
+        matches!(
+            self,
+            Self::Faces(_)
+                | Self::Edges {}
+                | Self::Section { .. }
+                | Self::Features { .. }
+                | Self::Adjacency { .. }
+                | Self::Structure { .. }
+                | Self::Relations { .. }
+                | Self::Thickness { .. }
+        )
+    }
+}
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Axis {
+    X,
+    Y,
+    #[default]
+    Z,
+}
+impl Axis {
+    fn unit(&self) -> Vector3 {
+        match self {
+            Self::X => [1., 0., 0.],
+            Self::Y => [0., 1., 0.],
+            Self::Z => [0., 0., 1.],
+        }
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(untagged)]
+enum Direction {
+    Named(Axis),
+    Vector(Vector3),
+}
+impl Direction {
+    fn unit(self) -> Result<Vector3> {
+        match self {
+            Self::Named(axis) => Ok(axis.unit()),
+            Self::Vector(v) => unit(v).ok_or_else(|| invalid("expected a nonzero direction")),
+        }
+    }
+}
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct FaceQuery {
+    #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
+    surface: Option<SurfaceKind>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    radius: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    area: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    wires: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    x: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    y: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    z: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    normal: Option<Direction>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    axis: Option<Direction>,
+    unique: bool,
+}
+/// The same geometry payload can be embedded in an asset or an active revision.
+#[derive(Serialize)]
+#[serde(untagged)]
+pub(super) enum ShapeReport {
+    Analysis(Json),
+    Faces {
+        faces: Vec<Json>,
+        count: usize,
+    },
+    Edges {
+        edges: Vec<Edge>,
+        history: TopologyHistory,
+    },
+    Section {
+        edges: usize,
+        length: f64,
+    },
+}
+impl FaceQuery {
+    /// Bind ForgeScript face criteria to the same typed filters as inspect.
+    pub(crate) fn opening(c: &fanshape_lang::Call) -> Result<Self> {
+        use fanshape_lang::Value;
+        let number = |name| c.args.get(name).map(Value::num).transpose();
+        let direction = |name| -> Result<Option<Direction>> {
+            let Some(value) = c.args.get(name) else {
+                return Ok(None);
+            };
+            let v = match value {
+                Value::Symbol(s) => fanshape_inspect::axis(s).map_err(invalid)?,
+                _ => {
+                    let [x, y, z] = value.list()? else {
+                        return Err(invalid("expected a 3D direction"));
+                    };
+                    [x.num()?, y.num()?, z.num()?]
+                }
+            };
+            Ok(Some(Direction::Vector(v)))
+        };
+        let surface = c
+            .args
+            .get("type")
+            .map(|v| {
+                serde_json::from_value(json!(v.symbol()?)).map_err(|_| invalid("unknown face type"))
+            })
+            .transpose()?;
+        let wires = number("wires")?
+            .map(|n| {
+                if n.fract() != 0. || !(1.0..=u32::MAX as f64).contains(&n) {
+                    return Err(invalid("expected positive integer wire count"));
+                }
+                Ok(n as u32)
+            })
+            .transpose()?;
+        Ok(Self {
+            surface,
+            wires,
+            normal: direction("normal")?,
+            axis: direction("axis")?,
+            radius: number("radius")?,
+            area: number("area")?,
+            x: number("x")?,
+            y: number("y")?,
+            z: number("z")?,
+            unique: c.symbol("unique", "true")? == "true",
+        })
+    }
+    pub(crate) fn matching<'a>(self, faces: &'a [Face], path: &str) -> Result<Vec<&'a Face>> {
+        if self.axis.is_some() && self.normal.is_some() {
+            return Err(invalid("use axis or normal"));
+        }
+        if self.radius.is_some_and(|r| r <= 0.) || self.area.is_some_and(|a| a <= 0.) {
+            return Err(invalid("face radius and area must be positive"));
+        }
+        let normal = self.normal.map(Direction::unit).transpose()?;
+        let axis = self.axis.map(Direction::unit).transpose()?;
+        let near = |v: f64, target: f64| (v - target).abs() <= TOL.position(target);
+        let matches: Vec<_> = faces
+            .iter()
+            .filter(|f| {
+                self.surface.is_none_or(|kind| kind == f.kind)
+                    && self
+                        .radius
+                        .is_none_or(|r| f.radius > 0. && near(f.radius, r))
+                    && self
+                        .area
+                        .is_none_or(|a| (f.area - a).abs() <= TOL.area + TOL.relative * a)
+                    && self.wires.is_none_or(|n| f.wires == n)
+                    && [self.x, self.y, self.z]
+                        .into_iter()
+                        .zip(f.centroid)
+                        .all(|(filter, x)| filter.is_none_or(|t| near(x, t)))
+                    && normal.is_none_or(|n| {
+                        f.kind == SurfaceKind::Plane
+                            && dot(n, f.axis) > 0.
+                            && TOL.parallel(dot(n, f.axis))
+                    })
+                    && axis.is_none_or(|d| TOL.parallel(dot(d, f.axis)))
+            })
+            .collect();
+        if self.unique && matches.len() != 1 {
+            return Err(Error::selection(
+                path,
+                matches.len(),
+                matches.iter().map(|f| format!("face/{}", f.id)),
+                "inspect faces without unique; refine normal, position, radius or area",
+            ));
+        }
+        Ok(matches)
+    }
+    fn select(self, faces: Vec<Face>) -> Result<ShapeReport> {
+        let faces = self.matching(&faces, "faces")?;
+        Ok(ShapeReport::Faces {
+            count: faces.len(),
+            faces: faces
+                .iter()
+                .map(|f| {
+                    let mut out = json!(f);
+                    if f.kind == SurfaceKind::Plane {
+                        out["datum"] = json!(Frame::from_normal(f.centroid, f.axis));
+                    }
+                    out
+                })
+                .collect(),
+        })
+    }
+}
+
+/// Distances alone cannot distinguish touching from penetration or containment.
+/// Use the bounds only to exclude unambiguously separated solids.
+pub(super) fn interference<K: Kernel>(
+    k: &K,
+    a: &crate::ValidatedSolid<K::Shape>,
+    b: &crate::ValidatedSolid<K::Shape>,
+    names: (&str, &str),
+) -> Result<Json> {
+    let (aa, bb) = (a.summary(), b.summary());
+    let apart = (0..3).any(|i| {
+        aa.bbox[0][i] > bb.bbox[1][i] + TOL.length || bb.bbox[0][i] > aa.bbox[1][i] + TOL.length
+    });
+    let distance = k.distance(a.shape(), b.shape()).map_err(query_error)?;
+    let (volume, error) = if apart {
+        (0., 0.)
+    } else {
+        k.overlap(a.shape(), b.shape())
+            .map_err(|s| classified("E_BOOLEAN_FAILED", s))?
+    };
+    let limit = aa.volume.min(bb.volume);
+    if volume > limit + TOL.volume + TOL.relative * limit || distance < 0. {
+        return Err(Error::new(
+            "E_MEASUREMENT",
+            "inconsistent distance or common volume",
+        ));
+    }
+    let state = if volume > TOL.volume + error && distance <= TOL.length {
+        "penetrating"
+    } else if volume == 0. && distance > TOL.length {
+        "separated"
+    } else if volume == 0. && distance == 0. && !apart {
+        "contact"
+    } else {
+        "uncertain"
+    };
+    Ok(
+        json!({"a":names.0,"b":names.1,"state":state,"distance":distance,"common_volume":volume,"volume_error":error,"length_tolerance":TOL.length}),
+    )
+}
+
+pub(super) fn shape<K: Kernel>(k: &K, s: &K::Shape, q: Query) -> Result<ShapeReport> {
+    match q {
+        Query::Faces(query) => query.select(k.faces(s).map_err(query_error)?),
+        Query::Edges {} => Ok(ShapeReport::Edges {
+            edges: k.edges(s).map_err(query_error)?,
+            history: k.history(s).map_err(query_error)?,
+        }),
+        Query::Section { axis, offset } => {
+            let axis = axis.unit();
+            let (edges, length) = k
+                .section(s, axis.map(|x| x * offset), axis)
+                .map_err(query_error)?;
+            Ok(ShapeReport::Section { edges, length })
+        }
+        _ => Err(invalid("expected a faces, edges or section query")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn queries_round_trip_through_the_worker_schema() {
+        for q in [
+            json!("edges"),
+            json!({"kind":"assembly"}),
+            json!({"kind":"motion","steps":2,"duration":1,"drives":[{"joint":"j","coordinate":"travel","from":0,"rate":2}]}),
+            json!("faces"),
+            json!("section"),
+            json!("structure"),
+            json!({"kind":"structure","mode":"full"}),
+            json!({"kind":"relations","type":"hole_system","id":"hole_system/1","detail":true,"unique":true}),
+            json!({"kind":"thickness","face":4,"point":[1,2,3]}),
+            json!({"kind":"thickness","samples":256}),
+            json!("features"),
+            json!({"kind":"features","type":"hole","detail":true,"unique":true,"limit":1}),
+            json!({"kind":"features","type":"slot","subtype":"obround"}),
+            json!({"kind":"adjacency","face":3}),
+            json!({"kind":"section","axis":"y","offset":0.3}),
+            json!({"kind":"distance","a":"a","b":"b"}),
+            json!({"kind":"interference","a":"a","b":"b"}),
+            json!({"kind":"sketch","name":"s"}),
+        ] {
+            let query = Query::parse(q).unwrap();
+            let encoded = serde_json::to_value(&query).unwrap();
+            let decoded = Query::parse(encoded.clone()).unwrap();
+            assert_eq!(serde_json::to_value(decoded).unwrap(), encoded);
+        }
+        for q in [
+            json!({"kind":"motion","steps":2,"duration":1,"drives":[{"joint":"j","coordinate":"travel","from":0,"to":1,"rate":null}]}),
+            json!({"kind":"motion","steps":2,"duration":1,"drives":[{"joint":"j","coordinate":"travel","from":0,"to":1,"speed":1}]}),
+            json!({"kind":"structure","mode":"fast"}),
+            json!({"kind":"structure","detail":true}),
+            json!({"kind":"relations","limit":129}),
+            json!({"kind":"relations","type":"hole"}),
+            json!({"kind":"relations","id":""}),
+            json!({"kind":"thickness","point":[0,0,1]}),
+            json!({"kind":"thickness","face":1,"point":[0,0,1],"samples":1}),
+            json!({"kind":"thickness","samples":257}),
+            json!({"kind":"thickness","face":0}),
+            json!({"kind":"edges","length":3}),
+            json!({"kind":"features","limit":129}),
+            json!({"kind":"features","type":"mounts"}),
+            json!({"kind":"features","type":"slot","subtype":"shoulder"}),
+            json!({"kind":"features","subtype":"rectangular"}),
+            json!({"kind":"features","detail":null}),
+            json!({"kind":"features","face":1}),
+            json!({"kind":"adjacency","limit":0}),
+            json!({"kind":"adjacency","face":0}),
+            json!({"kind":"adjacency","offset":-2}),
+            json!({"kind":"adjacency","edges":true}),
+            json!({"kind":"section","axis":"w"}),
+            json!({"kind":"sketch","name":"s","coed":""}),
+            json!({"kind":"distance","a":"a"}),
+            json!({"kind":"interference","a":2,"b":"b"}),
+        ] {
+            assert!(Query::parse(q).is_err());
+        }
+    }
+}

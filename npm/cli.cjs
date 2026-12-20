@@ -11,7 +11,7 @@ function start() {
   if (!targets.includes(target) || (linux && !process.report.getReport().header.glibcVersionRuntime)) {
     throw new Error(`Unsupported ${process.platform}/${process.arch}. Expected Windows x64, Linux x64 (glibc), or macOS arm64/x64.`);
   }
-  const name = `induforge-mcp-${target}`;
+  const name = `fanshape-mcp-${target}`;
   let manifest;
   try {
     manifest = require.resolve(`${name}/package.json`);
@@ -21,8 +21,8 @@ function start() {
   if (require(manifest).version !== version || optionalDependencies[name] !== version) {
     throw new Error(`Version mismatch: reinstall ${name}@${version}.`);
   }
-  const exe = process.platform === 'win32' ? 'induforge.exe' : 'induforge';
-  const child = spawn(join(dirname(manifest), 'skills', 'induforge', 'bin', exe), ['mcp'], {
+  const exe = process.platform === 'win32' ? 'fanshape.exe' : 'fanshape';
+  const child = spawn(join(dirname(manifest), 'skills', 'fanshape', 'bin', exe), ['mcp'], {
     stdio: 'inherit', windowsHide: true,
   });
   const forward = signal => { if (child.exitCode === null && !child.killed) child.kill(signal); };
@@ -35,7 +35,7 @@ function start() {
   });
 }
 function fail(err) {
-  console.error(`induforge-mcp: ${err.message}`);
+  console.error(`fanshape-mcp: ${err.message}`);
   process.exitCode = 1;
 }
 try { start(); } catch (err) { fail(err); }

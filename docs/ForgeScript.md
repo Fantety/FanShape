@@ -93,7 +93,7 @@ part plate = box(100, 60, 10)
 
 ## 基础实体和轮廓
 
-注册表的可执行签名由 `induforge-lang` 生成；运行 `induforge spec --topic core` 可查看操作参数顺序。`?` 表示可选参数，`|` 前缀表示管道操作。
+注册表的可执行签名由 `fanshape-lang` 生成；运行 `fanshape spec --topic core` 可查看操作参数顺序。`?` 表示可选参数，`|` 前缀表示管道操作。
 
 - `box(w,l,h, at=..., z0=...)`
 - `cyl(r=...|d=..., h=..., at=..., z0=...)`
@@ -117,7 +117,7 @@ let disk = sketch([pt(o,1,1)], [scircle(rim,o,4)],
 part boss = extrude(disk,10)
 ```
 
-[约束支架](../examples/sketch-bracket.iforge)演示共享端点、有向尺寸和只读参考尺寸。[圆弧长圆槽](../examples/sketch-slot.iforge)演示圆弧方向、构造线及相切。`induforge spec --topic sketches` 列出可执行签名。
+[约束支架](../examples/sketch-bracket.iforge)演示共享端点、有向尺寸和只读参考尺寸。[圆弧长圆槽](../examples/sketch-slot.iforge)演示圆弧方向、构造线及相切。`fanshape spec --topic sketches` 列出可执行签名。
 
 ### 图元和尺寸
 
@@ -245,7 +245,7 @@ part transition = loft([section(circle(10)),section(circle(5),upper)],ruled=true
 - `sweep(profile,path,xdir=...,at=...,z0=...,guide=...,twist=0,smooth=false)` 将局部 XY 截面原点放在路径起点，局部 +Z 对齐起始切向。初始 +X 取 `xdir` 在法平面的投影，不能传零向量或与切向平行的向量。缺省参考为世界 +X；当单位切向的 X 分量绝对值 ≥ 0.99 时用 +Y。非对称截面建议显式指定。所有扫掠截面都使用局部 XY，不能指定额外草图坐标系。见[带孔弯管](../examples/elbow.iforge)。
 - `section(profile,frame=...,origin=...,u=...,v=...,holes=...)` 将局部 XY 轮廓放在指定基准。缺省为世界 XY。已有坐标系的草图或选区可以直接传入列表，或用 `section(s,holes=[...])` 指定对应关系，不可再叠加第二个坐标系。
 - `loft(sections,ruled=false,at=...,z0=...)` 按列表顺序通过 2 至 32 个截面。默认尝试光顺过渡，`ruled=true` 在相邻截面间做直纹过渡。相邻截面不得相交或重合。放样自动调整轮廓方向和起点，不手动匹配顶点；需要沿指定路径控制方向或扭转时用 `sweep`。见[锥台](../examples/reducer.iforge)。
-- 扫掠与放样均生成精确实体并通过既有提交校验。`at` 和 `z0` 只能指定一种。`induforge spec --topic profiles` 可查看签名。
+- 扫掠与放样均生成精确实体并通过既有提交校验。`at` 和 `z0` 只能指定一种。`fanshape spec --topic profiles` 可查看签名。
 
 ### 导轨、扭转与变截面
 
@@ -342,7 +342,7 @@ chamfer(edges(from=mounts,rim=top_inner), 0.5)
 CLI：
 
 ```powershell
-induforge eval part.iforge --set width=160 --save part-v2.iforge
+fanshape eval part.iforge --set width=160 --save part-v2.iforge
 ```
 
 MCP：

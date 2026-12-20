@@ -1,8 +1,8 @@
-# InduForge
+# FanShape
 
 **English** | [简体中文](README.zh-CN.md)
 
-InduForge is a headless parametric CAD tool for AI agents. Create, inspect, and export mechanical parts and assemblies locally using an Agent Skill, the CLI, or the MCP server.
+FanShape is a headless parametric CAD tool for AI agents. Create, inspect, and export mechanical parts and assemblies locally using an Agent Skill, the CLI, or the MCP server.
 
 <p align="center">
   <a href="docs/images/enclosure-assembled.png"><img src="docs/images/enclosure-assembled.png" alt="Electronics enclosure with the cover installed" width="49%"></a>
@@ -22,40 +22,40 @@ The **Skill** includes the CLI and MCP server. For CLI or MCP use only, download
 
 | Platform | Full Skill | Portable CLI / MCP |
 |---|---|---|
-| Windows x64 | [ZIP](https://github.com/Fantety/InduForge/releases/download/v0.1.0/InduForge-0.1.0-windows-x64-skill.zip) | [ZIP](https://github.com/Fantety/InduForge/releases/download/v0.1.0/InduForge-0.1.0-windows-x64.zip) |
-| Linux x64 (glibc) | [TAR.GZ](https://github.com/Fantety/InduForge/releases/download/v0.1.0/InduForge-0.1.0-linux-x64-skill.tar.gz) | [TAR.GZ](https://github.com/Fantety/InduForge/releases/download/v0.1.0/InduForge-0.1.0-linux-x64.tar.gz) |
-| macOS Apple Silicon | [TAR.GZ](https://github.com/Fantety/InduForge/releases/download/v0.1.0/InduForge-0.1.0-macos-arm64-skill.tar.gz) | [TAR.GZ](https://github.com/Fantety/InduForge/releases/download/v0.1.0/InduForge-0.1.0-macos-arm64.tar.gz) |
-| macOS Intel | [TAR.GZ](https://github.com/Fantety/InduForge/releases/download/v0.1.0/InduForge-0.1.0-macos-x64-skill.tar.gz) | [TAR.GZ](https://github.com/Fantety/InduForge/releases/download/v0.1.0/InduForge-0.1.0-macos-x64.tar.gz) |
+| Windows x64 | [ZIP](https://github.com/Fantety/FanShape/releases/download/v0.1.1/FanShape-0.1.1-windows-x64-skill.zip) | [ZIP](https://github.com/Fantety/FanShape/releases/download/v0.1.1/FanShape-0.1.1-windows-x64.zip) |
+| Linux x64 (glibc) | [TAR.GZ](https://github.com/Fantety/FanShape/releases/download/v0.1.1/FanShape-0.1.1-linux-x64-skill.tar.gz) | [TAR.GZ](https://github.com/Fantety/FanShape/releases/download/v0.1.1/FanShape-0.1.1-linux-x64.tar.gz) |
+| macOS Apple Silicon | [TAR.GZ](https://github.com/Fantety/FanShape/releases/download/v0.1.1/FanShape-0.1.1-macos-arm64-skill.tar.gz) | [TAR.GZ](https://github.com/Fantety/FanShape/releases/download/v0.1.1/FanShape-0.1.1-macos-arm64.tar.gz) |
+| macOS Intel | [TAR.GZ](https://github.com/Fantety/FanShape/releases/download/v0.1.1/FanShape-0.1.1-macos-x64-skill.tar.gz) | [TAR.GZ](https://github.com/Fantety/FanShape/releases/download/v0.1.1/FanShape-0.1.1-macos-x64.tar.gz) |
 
-[Release notes · v0.1.0](https://github.com/Fantety/InduForge/releases/tag/v0.1.0) · [SHA-256 checksums](https://github.com/Fantety/InduForge/releases/download/v0.1.0/SHA256SUMS)
+[Release notes · v0.1.1](https://github.com/Fantety/FanShape/releases/tag/v0.1.1) · [SHA-256 checksums](https://github.com/Fantety/FanShape/releases/download/v0.1.1/SHA256SUMS)
 
 ## Usage
 
 ### Skill
 
-1. Extract the Skill archive and copy the entire `induforge/` folder into your agent's skills directory.
-2. Ask the agent to use `induforge` and specify the part dimensions and output format. No MCP configuration is required.
+1. Extract the Skill archive and copy the entire `fanshape/` folder into your agent's skills directory.
+2. Ask the agent to use `fanshape` and specify the part dimensions and output format. No MCP configuration is required.
 
 ### CLI
 
-Run these commands from the root of the extracted portable package. In Windows PowerShell, replace `./induforge` with `.\induforge.exe`.
+Run these commands from the root of the extracted portable package. In Windows PowerShell, replace `./fanshape` with `.\fanshape.exe`.
 
 ```sh
-./induforge doctor --json
-./induforge eval examples/plate.iforge --set width=160 --save plate.iforge --out plate.step --out plate.png
+./fanshape doctor --json
+./fanshape eval examples/plate.iforge --set width=160 --save plate.iforge --out plate.step --out plate.png
 ```
 
 The first command checks the runtime. The second changes the mounting plate width from 120 mm to 160 mm and saves the updated source, a STEP model, and a PNG preview.
 
 ### MCP
 
-Add the following to your MCP client configuration. Set `command` to the absolute path of the executable in the portable package root or the Skill's `bin/` directory. On Windows, use `induforge.exe`.
+Add the following to your MCP client configuration. Set `command` to the absolute path of the executable in the portable package root or the Skill's `bin/` directory. On Windows, use `fanshape.exe`.
 
 ```json
 {
   "mcpServers": {
-    "induforge": {
-      "command": "/absolute/path/to/induforge",
+    "fanshape": {
+      "command": "/absolute/path/to/fanshape",
       "args": ["mcp"]
     }
   }
@@ -66,4 +66,4 @@ Add the following to your MCP client configuration. Set `command` to the absolut
 
 [Examples](examples/) · [ForgeScript syntax](docs/ForgeScript.md) · [CLI and MCP](docs/Agent.md) · [Build and release](docs/Build.md) (guides in Chinese)
 
-InduForge: [MIT](LICENSE) · OCCT 8.0.2: [LGPL 2.1 + Open CASCADE Exception](licenses/README.md)
+FanShape: [MIT](LICENSE) · OCCT 8.0.2: [LGPL 2.1 + Open CASCADE Exception](licenses/README.md)

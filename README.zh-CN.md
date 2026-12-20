@@ -1,8 +1,8 @@
-# InduForge
+# FanShape
 
 [English](README.md) | **简体中文**
 
-InduForge 是面向 AI Agent 的无界面参数化 CAD 工具。通过 Skill、命令行或 MCP 在本地创建、检查和导出机械零件与装配体。
+FanShape 是面向 AI Agent 的无界面参数化 CAD 工具。通过 Skill、命令行或 MCP 在本地创建、检查和导出机械零件与装配体。
 
 <p align="center">
   <a href="docs/images/enclosure-assembled.png"><img src="docs/images/enclosure-assembled.png" alt="装好上盖的电子设备外壳" width="49%"></a>
@@ -22,40 +22,40 @@ InduForge 是面向 AI Agent 的无界面参数化 CAD 工具。通过 Skill、�
 
 | 平台 | 完整 Skill | CLI / MCP 便携包 |
 |---|---|---|
-| Windows x64 | [ZIP](https://github.com/Fantety/InduForge/releases/download/v0.1.0/InduForge-0.1.0-windows-x64-skill.zip) | [ZIP](https://github.com/Fantety/InduForge/releases/download/v0.1.0/InduForge-0.1.0-windows-x64.zip) |
-| Linux x64（glibc） | [TAR.GZ](https://github.com/Fantety/InduForge/releases/download/v0.1.0/InduForge-0.1.0-linux-x64-skill.tar.gz) | [TAR.GZ](https://github.com/Fantety/InduForge/releases/download/v0.1.0/InduForge-0.1.0-linux-x64.tar.gz) |
-| macOS Apple Silicon | [TAR.GZ](https://github.com/Fantety/InduForge/releases/download/v0.1.0/InduForge-0.1.0-macos-arm64-skill.tar.gz) | [TAR.GZ](https://github.com/Fantety/InduForge/releases/download/v0.1.0/InduForge-0.1.0-macos-arm64.tar.gz) |
-| macOS Intel | [TAR.GZ](https://github.com/Fantety/InduForge/releases/download/v0.1.0/InduForge-0.1.0-macos-x64-skill.tar.gz) | [TAR.GZ](https://github.com/Fantety/InduForge/releases/download/v0.1.0/InduForge-0.1.0-macos-x64.tar.gz) |
+| Windows x64 | [ZIP](https://github.com/Fantety/FanShape/releases/download/v0.1.1/FanShape-0.1.1-windows-x64-skill.zip) | [ZIP](https://github.com/Fantety/FanShape/releases/download/v0.1.1/FanShape-0.1.1-windows-x64.zip) |
+| Linux x64（glibc） | [TAR.GZ](https://github.com/Fantety/FanShape/releases/download/v0.1.1/FanShape-0.1.1-linux-x64-skill.tar.gz) | [TAR.GZ](https://github.com/Fantety/FanShape/releases/download/v0.1.1/FanShape-0.1.1-linux-x64.tar.gz) |
+| macOS Apple Silicon | [TAR.GZ](https://github.com/Fantety/FanShape/releases/download/v0.1.1/FanShape-0.1.1-macos-arm64-skill.tar.gz) | [TAR.GZ](https://github.com/Fantety/FanShape/releases/download/v0.1.1/FanShape-0.1.1-macos-arm64.tar.gz) |
+| macOS Intel | [TAR.GZ](https://github.com/Fantety/FanShape/releases/download/v0.1.1/FanShape-0.1.1-macos-x64-skill.tar.gz) | [TAR.GZ](https://github.com/Fantety/FanShape/releases/download/v0.1.1/FanShape-0.1.1-macos-x64.tar.gz) |
 
-[发布说明 · v0.1.0](https://github.com/Fantety/InduForge/releases/tag/v0.1.0) · [SHA-256 校验清单](https://github.com/Fantety/InduForge/releases/download/v0.1.0/SHA256SUMS)
+[发布说明 · v0.1.1](https://github.com/Fantety/FanShape/releases/tag/v0.1.1) · [SHA-256 校验清单](https://github.com/Fantety/FanShape/releases/download/v0.1.1/SHA256SUMS)
 
 ## 使用
 
 ### Skill
 
-1. 解压 Skill 包，将整个 `induforge/` 文件夹放入 Agent 的 Skills 目录。
-2. 让 Agent 加载 `induforge`，指定零件尺寸和输出格式。无需配置 MCP。
+1. 解压 Skill 包，将整个 `fanshape/` 文件夹放入 Agent 的 Skills 目录。
+2. 让 Agent 加载 `fanshape`，指定零件尺寸和输出格式。无需配置 MCP。
 
 ### 命令行
 
-在便携包根目录运行。Windows PowerShell 使用 `.\induforge.exe` 替代 `./induforge`。
+在便携包根目录运行。Windows PowerShell 使用 `.\fanshape.exe` 替代 `./fanshape`。
 
 ```sh
-./induforge doctor --json
-./induforge eval examples/plate.iforge --set width=160 --save plate.iforge --out plate.step --out plate.png
+./fanshape doctor --json
+./fanshape eval examples/plate.iforge --set width=160 --save plate.iforge --out plate.step --out plate.png
 ```
 
 第一条命令检查运行环境。第二条将安装板宽度从 120 mm 改为 160 mm，保存源文件、STEP 模型和 PNG 预览。
 
 ### MCP
 
-将以下配置加入 MCP 客户端，`command` 填可执行文件的绝对路径。程序位于便携包根目录或 Skill 的 `bin/` 目录，Windows 文件名为 `induforge.exe`。
+将以下配置加入 MCP 客户端，`command` 填可执行文件的绝对路径。程序位于便携包根目录或 Skill 的 `bin/` 目录，Windows 文件名为 `fanshape.exe`。
 
 ```json
 {
   "mcpServers": {
-    "induforge": {
-      "command": "/absolute/path/to/induforge",
+    "fanshape": {
+      "command": "/absolute/path/to/fanshape",
       "args": ["mcp"]
     }
   }
@@ -66,4 +66,4 @@ InduForge 是面向 AI Agent 的无界面参数化 CAD 工具。通过 Skill、�
 
 [建模示例](examples/) · [ForgeScript 语法](docs/ForgeScript.md) · [CLI 与 MCP](docs/Agent.md) · [构建与发布](docs/Build.md)
 
-InduForge：[MIT](LICENSE) · OCCT 8.0.2：[LGPL 2.1 + Open CASCADE Exception](licenses/README.md)
+FanShape：[MIT](LICENSE) · OCCT 8.0.2：[LGPL 2.1 + Open CASCADE Exception](licenses/README.md)

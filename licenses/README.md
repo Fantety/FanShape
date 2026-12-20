@@ -1,8 +1,8 @@
 # Third-party components
 
-**InduForge uses Open CASCADE Technology (OCCT) 8.0.2, © OPEN CASCADE SAS, under the GNU LGPL 2.1 with the Open CASCADE exception.** Read `LICENSE_LGPL_21.txt` and `OCCT_LGPL_EXCEPTION.txt`. The MIT license for InduForge does not replace these terms.
+**FanShape uses Open CASCADE Technology (OCCT) 8.0.2, © OPEN CASCADE SAS, under the GNU LGPL 2.1 with the Open CASCADE exception.** Read `LICENSE_LGPL_21.txt` and `OCCT_LGPL_EXCEPTION.txt`. The MIT license for FanShape does not replace these terms.
 
-Release builds use unmodified OCCT, dynamically linked. Obtain the matching `OCCT-8.0.2-source.tar.gz` from the same GitHub release, or run `npm pack induforge-occt-source@VERSION` with the version shown in `manifest.json`. The source package includes build configuration. Upstream: https://github.com/Open-Cascade-SAS/OCCT/tree/83f9abe9477af36e4ca218e1468068aed052779f . Local Windows development can instead use the [combined SDK](https://github.com/Open-Cascade-SAS/OCCT/releases/tag/V8_0_2).
+Release builds use unmodified OCCT, dynamically linked. Obtain the matching `OCCT-8.0.2-source.tar.gz` from the same GitHub release, or run `npm pack fanshape-occt-source@VERSION` with the version shown in `manifest.json`. The source package includes build configuration. Upstream: https://github.com/Open-Cascade-SAS/OCCT/tree/83f9abe9477af36e4ca218e1468068aed052779f . Local Windows development can instead use the [combined SDK](https://github.com/Open-Cascade-SAS/OCCT/releases/tag/V8_0_2).
 
 `runtime/libraries.txt`, relative to the CLI, lists the shared libraries. You can replace OCCT in `runtime/bin` with an ABI-compatible build, including for debugging modifications. Verification reports changed hashes but is not enforced at startup. macOS may require local re-signing of modified libraries. Cargo dependency versions, licenses and sources are in `cargo.json` with notices under `rust/` in binary packages.
 

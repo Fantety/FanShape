@@ -12,7 +12,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: induforge-release
+  group: fanshape-release
   cancel-in-progress: false
 
 jobs:
@@ -54,7 +54,7 @@ jobs:
                 "build / Build and verify macos-arm64", "build / Build and verify macos-x64"] - $passed) == []'
             git checkout --detach "$sha"
           fi
-          version=$(cargo metadata --no-deps --locked --offline --format-version 1 | jq -er '.packages[] | select(.name == "induforge-cli") | .version')
+          version=$(cargo metadata --no-deps --locked --offline --format-version 1 | jq -er '.packages[] | select(.name == "fanshape-cli") | .version')
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$tag" == "v$version" ]] || { echo 'Tag must match Cargo version vX.Y.Z'; exit 1; }
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
@@ -127,7 +127,7 @@ jobs:
           NPM_CONFIG_PROVENANCE: ${{ github.event.repository.visibility == 'public' }}
         run: |
           if [[ -n "$NODE_AUTH_TOKEN" ]]; then
-            export NPM_CONFIG_USERCONFIG="$RUNNER_TEMP/induforge.npmrc"
+            export NPM_CONFIG_USERCONFIG="$RUNNER_TEMP/fanshape.npmrc"
             printf '%s\n' '//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}' > "$NPM_CONFIG_USERCONFIG"
           else
             unset NODE_AUTH_TOKEN
@@ -172,7 +172,7 @@ jobs:
           sha256sum -c SHA256SUMS
           [[ $(gh api "repos/$GH_REPO/commits/$TAG" --jq .sha) == "$SHA" ]]
           if ! gh release view "$TAG" --json isDraft >/dev/null; then
-            gh release create "$TAG" --verify-tag --target "$SHA" --draft --generate-notes --title "InduForge $TAG"
+            gh release create "$TAG" --verify-tag --target "$SHA" --draft --generate-notes --title "FanShape $TAG"
           fi
           id=$(gh release view "$TAG" --json databaseId --jq .databaseId)
           api="repos/$GH_REPO/releases/$id"

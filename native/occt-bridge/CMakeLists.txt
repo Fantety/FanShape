@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(InduForgeBridge LANGUAGES CXX)
+project(FanShapeBridge LANGUAGES CXX)
 file(GLOB_RECURSE HEADER "${SDK}/Standard_Version.hxx")
 if(WIN32)
   file(GLOB_RECURSE KERNEL "${SDK}/TKernel.lib")

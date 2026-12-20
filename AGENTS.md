@@ -2,16 +2,16 @@
 
 ## 项目说明
 
-InduForge 是面向 AI Agent 的无界面参数化机械建模工具。Rust 负责 ForgeScript、参数依赖、事务、诊断和 Agent 接口；OCCT 8.0.2 通过 `native/occt-bridge` 的 C ABI 提供精确 B-Rep 运算。
+FanShape 是面向 AI Agent 的无界面参数化机械建模工具。Rust 负责 ForgeScript、参数依赖、事务、诊断和 Agent 接口；OCCT 8.0.2 通过 `native/occt-bridge` 的 C ABI 提供精确 B-Rep 运算。
 
 ## 开发约定
 
 - 读取文本文件时使用 UTF-8。
 - 统一使用毫米、度、右手坐标系和 Z 轴向上。
-- `induforge-core` 只通过 `induforge-kernel` 访问几何后端，不直接依赖 OCCT 类型；集成测试可使用 `induforge-occt`。
+- `fanshape-core` 只通过 `fanshape-kernel` 访问几何后端，不直接依赖 OCCT 类型；集成测试可使用 `fanshape-occt`。
 - 不以网格替代精确 B-Rep；STL/PNG 只能从独立三角化结果生成。
 - 设计源 `.iforge` 是参数化模型的权威来源；STEP/BREP/STL/PNG 是导出结果。
-- 修改建模语义或操作签名时，同时更新 `crates/induforge-lang/src/registry.rs`、`grammar/ForgeScript.ebnf`、`docs/ForgeScript.md` 和对应测试。
+- 修改建模语义或操作签名时，同时更新 `crates/fanshape-lang/src/registry.rs`、`grammar/ForgeScript.ebnf`、`docs/ForgeScript.md` 和对应测试。
 - 构建和测试优先使用 `--offline`，OCCT SDK 由 `scripts/setup-occt.ps1` 准备。
 
 ## 常用命令

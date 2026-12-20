@@ -2,7 +2,7 @@
 
 ## 连续会话
 
-在便携包根目录或 Skill 的 `bin/` 目录运行 `./induforge mcp`（Windows PowerShell 使用 `.\induforge.exe mcp`）。配置客户端时，将 `command` 设为该程序的绝对路径，`args` 设为 `["mcp"]`。
+在便携包根目录或 Skill 的 `bin/` 目录运行 `./fanshape mcp`（Windows PowerShell 使用 `.\fanshape.exe mcp`）。配置客户端时，将 `command` 设为该程序的绝对路径，`args` 设为 `["mcp"]`。
 
 服务通过标准输入输出交换每行一条的 JSON-RPC 2.0 消息。客户端先 `initialize`，再发送 `notifications/initialized`。支持协商 `2025-11-25` 和若干早期协议版本。下面每行是一次 `tools/call` 的 `params`，按顺序发送给同一个进程。输出目录需要预先存在。
 
@@ -64,7 +64,7 @@
 摆臂在 2 秒内从 0° 转至 120°，首个检出穿透的采样点是第 5 帧（从 0 计，1.25 s，75°）。直线滑台以 5 mm/s 前进，30 mm 时接触，35 mm 时穿透。可缩小范围复查，也可用 CLI 单次运行：
 
 ```powershell
-induforge inspect examples/linear-stage.iforge --query '{"kind":"motion","steps":6,"duration":1,"drives":[{"joint":"slide","coordinate":"travel","from":29,"to":31}],"pairs":[["slider","stop"]]}' --json
+fanshape inspect examples/linear-stage.iforge --query '{"kind":"motion","steps":6,"duration":1,"drives":[{"joint":"slide","coordinate":"travel","from":29,"to":31}],"pairs":[["slider","stop"]]}' --json
 ```
 
 - `steps` 是含首尾的等时间距采样数（2–128），`duration` 是正秒数。`drives` 为 1–16 个不重复的 `(joint,coordinate)`，每个从 `from` 到 `to` 线性插值，或用 `rate`（mm/s 或 °/s）代替 `to`，允许反向。所有驱动共用时间轴，只临时替代对应坐标目标，不取消限位、固定或其他配合。未驱动的坐标继续按设计求解。
@@ -85,8 +85,8 @@ induforge inspect examples/linear-stage.iforge --query '{"kind":"motion","steps"
 ## 外部 CAD 只读检查
 
 ```powershell
-induforge inspect supplier.step --json
-induforge inspect supplier.step --member 1 --sha256 $digest --query '{"kind":"faces","type":"cylinder"}' --json
+fanshape inspect supplier.step --json
+fanshape inspect supplier.step --member 1 --sha256 $digest --query '{"kind":"faces","type":"cylinder"}' --json
 ```
 
 ```jsonl
@@ -231,8 +231,8 @@ induforge inspect supplier.step --member 1 --sha256 $digest --query '{"kind":"fa
 CLI 使用位置参数提供文件。PowerShell 7.3 及以上可直接传递 JSON 字符串。
 
 ```powershell
-induforge inspect examples/sketch-bracket.iforge --query '{"kind":"sketch","name":"outline"}' --json
-induforge inspect examples/sketch-sector.iforge --query '{"kind":"sketch","name":"outline"}' --json
+fanshape inspect examples/sketch-bracket.iforge --query '{"kind":"sketch","name":"outline"}' --json
+fanshape inspect examples/sketch-sector.iforge --query '{"kind":"sketch","name":"outline"}' --json
 ```
 
 - `ready` 表示可直接使用该草图或选区。`closed` 表示轮廓闭合且通过边界分类；多个材料区域时可为 `true` 而 `ready=false`。检查 `regions` 中的 `outer`、`depth`、`holes`，用 `let r=region(s,id)` 指定外边界，再用 `name=r` 检查该选区。`chains` 列出各链的曲线名和闭合情况，`profile_error` 指出轮廓问题。
@@ -247,9 +247,9 @@ induforge inspect examples/sketch-sector.iforge --query '{"kind":"sketch","name"
 ## CLI
 
 ```powershell
-'part p = cyl(10, 12)' | .\induforge.exe eval - --json
-.\induforge.exe inspect examples\plate.iforge --query '{"kind":"section","axis":"z","offset":0}' --json
-.\induforge.exe export examples\flange.iforge --out flange.stp --out flange.png --view top --size 512 --json
+'part p = cyl(10, 12)' | .\fanshape.exe eval - --json
+.\fanshape.exe inspect examples\plate.iforge --query '{"kind":"section","axis":"z","offset":0}' --json
+.\fanshape.exe export examples\flange.iforge --out flange.stp --out flange.png --view top --size 512 --json
 ```
 
 每次 CLI 调用独立。退出码 0 表示成功，2 表示输入、解析、类型或依赖错误，3 表示建模或几何检查失败，4 表示内核或通信故障，5 表示至少一项导出失败。单次请求最多 16 个输出，预览分辨率 128 至 2048，默认 1024。源文件上限 1 MiB、32768 个词法单元。会话最多保留 32 次撤销和 64 个命名检查点。

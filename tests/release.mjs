@@ -9,10 +9,10 @@ import { publishVerified } from '../scripts/release.mjs';
 
 const root = process.cwd();
 const targets = JSON.parse(readFileSync('npm/platforms.json', 'utf8'));
-const work = mkdtempSync(join(tmpdir(), 'induforge-release-'));
+const work = mkdtempSync(join(tmpdir(), 'fanshape-release-'));
 const version = '1.2.3';
-const entry = 'induforge-mcp';
-const source = 'induforge-occt-source';
+const entry = 'fanshape-mcp';
+const source = 'fanshape-occt-source';
 const native = Object.values(targets).map(target => `${entry}-${target}`);
 const release = (...args) => execFileSync(process.execPath, [join(root, 'scripts/release.mjs'), ...args], { stdio: 'pipe' });
 const json = (file, value) => writeFileSync(file, JSON.stringify(value));
@@ -22,24 +22,24 @@ const pack = (name, fields) => {
 };
 try {
   process.chdir(work);
-  for (const dir of ['scripts', 'npm', 'package', 'target/artifacts', 'target/dist/skills/induforge']) mkdirSync(dir, { recursive: true });
+  for (const dir of ['scripts', 'npm', 'package', 'target/artifacts', 'target/dist/skills/fanshape']) mkdirSync(dir, { recursive: true });
   copyFileSync(join(root, 'npm/platforms.json'), 'npm/platforms.json');
   const occt = { version: '8.0.2', commit: 'fixture', sha256: createHash('sha256').update('source').digest('hex') };
   json('scripts/occt-source.json', occt);
   writeFileSync(`target/dist/OCCT-${occt.version}-source.tar.gz`, 'source');
-  writeFileSync(`target/dist/InduForge-${version}-source.zip`, 'project');
+  writeFileSync(`target/dist/FanShape-${version}-source.zip`, 'project');
   pack(source, {});
   pack(entry, { optionalDependencies: Object.fromEntries(native.map(name => [name, version])) });
   for (const [platform, target] of Object.entries(targets)) {
     const ext = platform.startsWith('windows') ? 'zip' : 'tar.gz';
-    for (const kind of ['', '-skill']) writeFileSync(`target/dist/InduForge-${version}-${platform}${kind}.${ext}`, platform);
+    for (const kind of ['', '-skill']) writeFileSync(`target/dist/FanShape-${version}-${platform}${kind}.${ext}`, platform);
     const [os, cpu] = target.split('-');
     pack(`${entry}-${target}`, { os: [os], cpu: [cpu], ...(os === 'linux' && { libc: ['glibc'] }) });
-    json('target/dist/skills/induforge/manifest.json', { version, platform, occt });
+    json('target/dist/skills/fanshape/manifest.json', { version, platform, occt });
     release('stage', platform);
     renameSync('target/publish', `target/artifacts/native-${platform}`);
   }
-  const asset = `target/artifacts/native-windows-x64/InduForge-${version}-windows-x64.zip`;
+  const asset = `target/artifacts/native-windows-x64/FanShape-${version}-windows-x64.zip`;
   renameSync(asset, 'missing');
   assert.throws(() => release('collect', version), /native-windows-x64/);
   writeFileSync(asset, 'corrupt');
@@ -97,7 +97,7 @@ try {
   assert.deepEqual(uploaded, [source, ...native, entry]);
 
   clear();
-  await assert.rejects(publishVerified(version, async () => missing(), upload, clock), /did not expose induforge-occt-source@1.2.3/);
+  await assert.rejects(publishVerified(version, async () => missing(), upload, clock), /did not expose fanshape-occt-source@1.2.3/);
   assert.equal(now, 20 * 60000);
   assert.deepEqual(uploaded, [source], 'do not upload twice or release dependent packages on timeout');
   // Retry the workflow before the target version is visible. The temporary
@@ -130,5 +130,5 @@ try {
   console.log('PASS release: inventory, tamper detection, publish order, delayed visibility, timeout and retry');
 } finally {
   process.chdir(root);
-  if (resolve(work) !== root && basename(work).startsWith('induforge-release-')) rmSync(work, { recursive: true, force: true });
+  if (resolve(work) !== root && basename(work).startsWith('fanshape-release-')) rmSync(work, { recursive: true, force: true });
 }

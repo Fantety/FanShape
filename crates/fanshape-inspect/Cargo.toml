@@ -1,0 +1,9 @@
+[package]
+name="fanshape-inspect"
+version.workspace=true
+edition.workspace=true
+license.workspace=true
+
+[dependencies]
+fanshape-kernel.workspace=true
+
