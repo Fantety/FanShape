@@ -266,6 +266,69 @@ impl Kernel for OcctKernel {
             })
             .collect()
     }
+    fn equivalent(
+        &self,
+        s: &Shape,
+        transform: Isometry,
+        source: &[u32],
+        target: &[u32],
+    ) -> Result<bool> {
+        let mut v: Vec<_> = transform.into_iter().flatten().collect();
+        v.push(source.len() as f64);
+        v.extend(source.iter().chain(target).map(|&x| x as f64));
+        Ok(self.data(Operation::Equivalent, &[s], &v)?[0] == 1.)
+    }
+    fn thickness(
+        &self,
+        s: &Shape,
+        reach: f64,
+        probes: &[(u32, Option<Point3>)],
+    ) -> Result<Vec<ProbeResult>> {
+        let mut v = vec![reach];
+        for &(face, p) in probes {
+            v.extend([face as f64, if p.is_some() { -1. } else { 0. }]);
+            v.extend(p.unwrap_or_default());
+        }
+        let data = self.data(Operation::Thickness, &[s], &v)?;
+        if data.len() != probes.len() * 12 {
+            return Err("invalid probe count".into());
+        }
+        data.as_chunks::<12>()
+            .0
+            .iter()
+            .zip(probes)
+            .map(|(row, &(face, _))| {
+                let p = point(&row[1..]);
+                let reason = match row[0] {
+                    0. if row[7] > 0.
+                        && row[7].fract() == 0.
+                        && row[11] > TOL.length
+                        && row[11] <= reach =>
+                    {
+                        return Ok(Ok(WallSample {
+                            face,
+                            point: p,
+                            direction: point(&row[4..]),
+                            exit_face: row[7] as u32,
+                            exit_point: point(&row[8..]),
+                            thickness: row[11],
+                        }));
+                    }
+                    1. => "no interior sample in trimmed domain",
+                    2. => "point is off the face, on its boundary or inside a cutout",
+                    3. => "singular normal or ambiguous material interval",
+                    4. => "no reliable first exit from solid",
+                    5. => "surface evaluation or intersection failed",
+                    _ => return Err("invalid probe response".into()),
+                };
+                Ok(Err(ProbeFailure {
+                    face,
+                    point: (row[0] != 1.).then_some(p),
+                    reason,
+                }))
+            })
+            .collect()
+    }
     fn topology(&self, s: &Shape) -> Result<Topology> {
         let data = self.data(Operation::Topology, &[s], &[])?;
         let mut graph = topology::decode(self.faces(s)?, &data)?;

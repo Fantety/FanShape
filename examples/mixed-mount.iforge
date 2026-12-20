@@ -1,0 +1,7 @@
+param pitch = 22
+param spacing = 26
+part mount = box(120,80,12)
+  | hole(d=6,at=[(-pitch,25),(0,25),(pitch,25)])
+  | hole(d=6,at=[(-spacing,-25),(0,-25),(spacing,-25)])
+  | hole(d=5,cbore=10,cbdepth=4,at=[(-42,0),(42,0)])
+  | hole(d=3,depth=6,at=(15,2))

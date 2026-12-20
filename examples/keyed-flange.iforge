@@ -1,0 +1,6 @@
+param count = 6
+param radius = 36
+part flange = cyl(48,12)
+  | hole(d=28)
+  | hole(d=6,at=radial(count,r=radius,angle=13))
+  | hole(d=4,at=(20,11),depth=5)

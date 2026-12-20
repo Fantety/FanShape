@@ -90,6 +90,8 @@ void validateTopology(const TopoDS_Shape &, int unique);
 Data summary(const TopoDS_Shape &, bool deep, const Policy &, bool detailed);
 Data edges(const Shape &, const Policy &);
 Data faceInfo(const TopoDS_Shape &, const Policy &);
+Data equivalent(const TopoDS_Shape &, const Data &, const Policy &);
+Data thickness(const TopoDS_Shape &, const Data &, const Policy &);
 Data topology(const TopoDS_Shape &, const Policy &);
 Data ellipseInfo(const TopoDS_Shape &, const Policy &);
 TopoDS_Face sectionFace(const TopoDS_Shape &);

@@ -1,7 +1,8 @@
 #Requires -Version 7.2
-param([ValidateRange(3,100)][int]$Samples = 7)
+param([ValidateRange(3,100)][int]$Samples = 7, [string]$StructureCorpus)
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot/measure-recognition.ps1"
+. "$PSScriptRoot/measure-structure.ps1"
 $root = Split-Path $PSScriptRoot
 $work = (New-Item -Type Directory -Force -Path "$root/target/bench").FullName
 $exe = "$root/target/release/induforge.exe"
@@ -44,7 +45,7 @@ function Invoke-Protocol([string]$Method, [hashtable]$Parameters, [string]$Label
         if (!$data.result.isError -or $data.result.structuredContent.state_changed) { throw 'invalid design committed' }
         $stats.expectedFailures++
     } elseif ($data.result.isError) { throw $data.result.content[0].text }
-    if ($Label -in 'firstEval','edit','invalid','featuresCold','featuresWarm','compoundSlot','adjacency','externalFeatures','sketchDraft','sectorEdit','shellModel','loftPassages','sweepBuild','sweepEdit','assemblyBuild','assemblyEdit','assemblyInspect','motionPoses','motionPairs','coverBuild','coverEdit','coverMove','apertureBuild','apertureEdit','apertureInspect' -and !$messages.Contains($Label)) {
+    if ($Label -in 'firstEval','edit','invalid','featuresCold','featuresWarm','structureCold','structureWarm','structureFull','compoundSlot','adjacency','externalFeatures','sketchDraft','sectorEdit','shellModel','loftPassages','sweepBuild','sweepEdit','assemblyBuild','assemblyEdit','assemblyInspect','motionPoses','motionPairs','coverBuild','coverEdit','coverMove','apertureBuild','apertureEdit','apertureInspect' -and !$messages.Contains($Label)) {
         $messages[$Label] = $data.result.content[0].text
         $structured = ConvertTo-Json -InputObject $data.result.structuredContent -Depth 20 -Compress
         $structuredBytes[$Label] = [Text.Encoding]::UTF8.GetByteCount($structured)
@@ -146,6 +147,11 @@ try {
             $checks.counts.separated -ne 6 -or [math]::Abs($checks.frames[5].poses.arm.u[0]-[math]::Cos(75*[math]::PI/180)) -gt 1e-6) {
             throw 'Read-only motion sample mismatch'
         }
+        $model = Invoke-Tool eval @{code='part test=box(90,60,10)|hole(d=5,at=grid(4,3,70,40))'} ''
+        $structure = Invoke-Tool inspect @{query=@{kind='structure'}} structureCold
+        $warm = Invoke-Tool inspect @{query=@{kind='structure'}} structureWarm
+        $full = Invoke-Tool inspect @{query=@{kind='structure';mode='full'}} structureFull
+        if ($structure.hole_count -ne 12 -or $warm.thickness.status -ne 'unchecked' -or !$full.thickness.valid -or $full.revision -ne $model.revision) { throw 'Invalid structure result' }
         $plateFacts = Invoke-Tool eval @{code=$insert;out=@('insert.step')} ''
         $slot = Invoke-Tool inspect @{file='insert.step';query=@{kind='features';type='slot';subtype='obround';unique=$true;detail=$true}} compoundSlot
         if ($slot.revision -ne $plateFacts.revision -or $slot.counts.hole -ne 6 -or $slot.counts.pattern -ne 2 -or
@@ -160,6 +166,13 @@ try {
     $timedRequests = $stats.id
     $quality = Measure-Recognition
     $quality.requests = $stats.id - $timedRequests
+    $synthetic = Measure-Structure (Get-StructureLabels)
+    $independent = $null
+    if ($StructureCorpus) {
+        $cases = @(Get-Content -Raw -Encoding UTF8 -LiteralPath $StructureCorpus | ConvertFrom-Json -AsHashtable)
+        if (!$cases.Count -or @($cases | Where-Object { !$_.file }).Count) { throw 'Expected independent file labels' }
+        $independent = Measure-Structure $cases
+    }
 } finally {
     $client.StandardInput.Close()
     if (!$client.WaitForExit(4000)) { $client.Kill($true) }
@@ -186,8 +199,11 @@ $report = [ordered]@{
     cpu=(Get-CimInstance Win32_Processor | Select-Object -First 1 -ExpandProperty Name); os=[Environment]::OSVersion.VersionString
     bytes=[ordered]@{sdk=$bytes; zip=$archive.Length;unpacked=$unpacked}; working_set_bytes=$memory
     cover_components=[ordered]@{build=$built.sketch_solve.cover;edit=$edited.sketch_solve.cover;move=$moved.sketch_solve.cover}
+    structure=[ordered]@{synthetic=$synthetic;independent=$independent}
     ms=$metrics; messages_utf8_bytes=$lengths; messages_o200k_base=$tokens; structured_utf8_bytes=$structuredBytes
     requests=$stats.id;expected_rejections=$stats.expectedFailures;unexpected_errors=0;recognition=$quality
 }
 $report | ConvertTo-Json -Depth 6 | Tee-Object -FilePath "$work/report.json" -Encoding UTF8
 if ($quality.failures.Count) { throw "Recognition regressions: $($quality.failures -join ', ')" }
+
+if ($synthetic.failures.Count -or $independent.failures.Count) { throw "Structure regression: $($synthetic.failures) $($independent.failures)" }

@@ -1,0 +1,6 @@
+param bore = 8
+param shoulder = 18
+let section = polygon([(0,0),(12,0),(12,16),(shoulder,16),(shoulder,42),(11,42),(11,64),(0,64)])
+part spindle = revolve(section,axis=x)
+  | hole(d=bore,face=right,cbore=12,cbdepth=10)
+  | move(-32,0,0)

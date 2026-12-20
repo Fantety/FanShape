@@ -102,7 +102,7 @@ pub(super) fn analyze(g: &Topology, deck: &TopologyFace) -> Option<Feature> {
                 data,
                 json!({"corner_edge":base.id,"upper_edge":riser.far.id,
                 "side_face":side,"end_faces":floor.caps,"basis":"two perpendicular ledges with common ends; shorter leg is height"}),
-            ))
+            ).at(Site::new("step", start, f.axis, height, vec![length,width],vec![f.id,w.id])))
         }
         Joint::Concave => {
             let back = g.face(other(g, floor.far.id, f.id)?);
@@ -123,7 +123,7 @@ pub(super) fn analyze(g: &Topology, deck: &TopologyFace) -> Option<Feature> {
                 data,
                 json!({"floor_edges":[base.id,floor.far.id],"end_faces":floor.caps,
                 "basis":"two facing equal-height walls, complete rectangular floor and common open ends"}),
-            ))
+            ).at(Site::new("channel",along(f.centroid,f.axis,height),opposite(f.axis),height,vec![length,width],vec![f.id,w.id,back.face.id])))
         }
         _ => None,
     }

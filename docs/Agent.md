@@ -18,7 +18,7 @@
 
 `eval` 的 `code` 和 `file` 互斥，每次表示完整设计。`set` 可以与二者之一合用，也能单独修改当前设计。`part` 只限定几何导出和预览，`.iforge` 始终保存全部源文件。当前加载的源文件路径不接受覆盖。`export` 每个目标单独用同目录临时文件替换。版本变化后，原有导出会在 `stale` 里提示，直至对应路径重新生成或会话重置。
 
-`inspect` 单独使用 `topic` 可在设计加载前查询文档，主题有 `core`、`features`、`inspection`、`profiles`、`sketches`、`assembly`、`motion`、`selectors`、`patterns`、`parameters`、`validation`、`export`。`topic=features` 说明加工语法，`topic=inspection` 说明只读查询。省略查询可获得参数、尺寸、包围盒、体积、面积、质心和拓扑数量。`lint=true` 加入自交检查。除下述草图查询外，`query` 还支持以下形式。
+`inspect` 单独使用 `topic` 可在设计加载前查询文档，主题有 `core`、`features`、`inspection`、`structure`、`profiles`、`sketches`、`assembly`、`motion`、`selectors`、`patterns`、`parameters`、`validation`、`export`。`topic=features` 说明加工语法，`topic=inspection` 说明只读查询。省略查询可获得参数、尺寸、包围盒、体积、面积、质心和拓扑数量。`lint=true` 加入自交检查。除下述草图查询外，`query` 还支持以下形式。
 
 ```jsonl
 {"part":"p","query":{"kind":"edges"}}
@@ -96,8 +96,37 @@ induforge inspect supplier.step --member 1 --sha256 $digest --query '{"kind":"fa
 
 - `inspect` 顶层 `file` 接受 `.step`、`.stp`、`.brep`，仅处理独立文件，最大 64 MiB、1 至 256 个实体。该参数与草图的 `query.file` 不同。`eval file` 仍只接受 `.iforge`。无需活动设计，不提交、不改变检查点或撤销栈。
 - Worker 将输入拷贝到临时目录，读取与计算 SHA-256 相同的字节。`asset` 包含 `format`、`bytes`、`sha256`、`solids` 和结果单位 `units`（毫米；BREP 坐标按毫米解释）。`members` 列出实体编号、`summary` 及单实体深度 `validation`。不保留 STEP 装配树，不自动修复几何，不推断原始特征历史。
-- 可用 `member` 按当前文件的实体顺序从 1 开始指定一个实体。附带 `faces`、`edges`、`section`、`features` 或 `adjacency` 查询时，多实体必须指定 `member`；不与 `part`、`topic` 或 `lint` 合用。
+- 可用 `member` 按当前文件的实体顺序从 1 开始指定一个实体。附带 `faces`、`edges`、`section`、`features`、`adjacency`、`structure`、`relations` 或 `thickness` 查询时，多实体必须指定 `member`；不与 `part`、`topic` 或 `lint` 合用。
 - 离线复查时保留原文件，传入第一次返回的 `asset.sha256`（CLI 用 `--sha256`，MCP 用顶层 `sha256`）。不符时报 `E_ASSET_CHANGED`，文件缺失或无法读取时报 `E_ASSET`。检查不会永久存储原件，也不会把文件加入设计依赖。不要将导出目标设为需保留的原件路径。
+
+## 结构理解与配套设计
+
+先用 `structure`，再按需要追查 `relations` 或 `thickness`。三个查询均只读一个活动零件、装配实例（世界坐标）或外部文件成员。它们不读取建模历史，也不将文件变为设计依赖。下例为独立的 MCP 调用；CLI 将 `query` 内的 JSON 对象传给 `--query`，用 `--json` 读取未舍入值。面号、特征和关系 ID 只能在同一修订与零件，或相同 `sha256` 与 `member` 内使用。
+
+```jsonl
+{"name":"inspect","arguments":{"topic":"structure"}}
+{"name":"inspect","arguments":{"file":"supplier.step","query":{"kind":"structure"}}}
+{"name":"inspect","arguments":{"file":"supplier.step","query":{"kind":"relations","type":"hole_system","id":"hole_system/1","detail":true}}}
+{"name":"inspect","arguments":{"part":"shaft","query":{"kind":"relations","type":"coaxial","unique":true}}}
+{"name":"inspect","arguments":{"part":"flange","query":{"kind":"structure","mode":"full"}}}
+{"name":"inspect","arguments":{"part":"casing","query":{"kind":"thickness","samples":96}}}
+```
+
+- `structure` 默认 `mode=compact`：返回 `datums`、`coaxial`、`hole_systems`、`hole_count`、`symmetries`、`repetitions`、`candidates`、`limitations`。不执行整件布尔复核和壁厚采样。`mode=full` 再复核至多 32 个不同变换并自动取样 64 次。查看 `partial` 和 `limitations`，未检查不等于不存在。每类候选比较预算 200 万次，基础分析越限为 `E_BUDGET`。面、边上限同下节。
+- `relations` 返回 `relations` 数组。`type`、`id` 可选，先过滤、再检查 `unique`、最后按 `offset` 和 `limit` 分页（默认 0、32；每页 1–128）。跟随 `next_offset` 直至 `null`。`detail=true` 展开 `evidence`，包括下述成员映射、来源面或边及容差。完整模式若达到整件复核预算，可按未检查项的 `id` 加 `mode=full` 单独复核。整件布尔差确认的关系需 `mode=full`；指定 `type=thickness` 时即使省略模式也会执行采样。
+- `verified` 仅表示在所述范围内几何成立。`candidate` 是用途建议，例如配合段、定位轴肩或安装孔，仍须确认功能、余量、公差及规格。`uncertain` 表示无法可靠判定；`unchecked` 表示未复核。不要将诊断中的未确认项转成设计参数。无匹配不表示已穷举所有几何表达。
+
+| 关系类型 | 如何使用 |
+|---|---|
+| `coaxial` | `origin + axis × t` 给出轴上世界点。内外段各有轴向 `range`、直径、有效长度和两端支撑面；`shoulders` 给出位置、高度和法向；`transitions` 是完整同轴锥段。`members` 为参与圆柱壁面号。复合孔的同轴段沿用同一物理孔的 `hole` 与 `termination`。阵列内可由孔规格和布局完整重建的孔轴，摘要用规格族 `coaxial_refs` 引用，计入 `coaxial_count` 但不重复展开。用 `relations` 查完整轴段或逐孔对应。只有通过共享环形台肩连接的外段才报 `stepped_shaft`。不要把分离区间之间的总跨度当作可用长度。见[空心轴](../examples/hollow-spindle.iforge)。 |
+| `hole_system` | 按实际开口平面和入内轴向分组。简单通孔可从反面归组，物理孔只计一次。`families` 按直径、深度、孔型与沉头参数区分。`patterns` 给完整排列，`independent_centers` 保留剩余实测世界点。歧义不补孔。`members` 给每孔的 `center`、局部 `uv` 与端面。`datum` 引用 `datums` 中的右手系，优先选轴面交点、对称开口中心、布局中心，最后才用支撑面面积质心；这些不是原设计基准。`evidence` 给最近邻孔距、点到直线边界的垂足和距离，以及子阵列成员（规格和阵列下标从 0 开始）。见[混合安装座](../examples/mixed-mount.iforge)。 |
+| `symmetry` | `mirror` 为平面反射，`central` 为三维点反演，`rotational` 为绕轴转动，不能将后两者混用。`scope=feature_group` 只证明列出的成员存在一一映射。`solid_check` 独立报告整件是否成立：`verified`、`rejected`（有残余材料）、`uncertain` 或 `unchecked`。整件离散复核比较两个方向的精确布尔差；全由完整同轴回转面及相应端面组成时，可直接分析证明 `continuous_rotation`，不猜有限阶数。见[偏置定位孔法兰](../examples/keyed-flange.iforge)。 |
+| `repetition` | 两个成员为 `pair`，多个可为 `array` 或 `discrete`。`base` 描述基元，`origin` 为其锚点。`orientation=fixed` 的完整阵列可按锚点平移；其他情形以 `transforms` 的 3×4 行矩阵 `[R \| t]` 直接作用于基元世界坐标。镜像不是刚体复制。`patch` 指由单个支撑面封闭内环隔离的未命名局部面组（边界最多 64 边，面组最多 64 面），其 `boundary_edges` 可经面邻接追查。见[凸台及加强结构](../examples/repeated-bosses.iforge)和[多槽镶板](../examples/repeated-seats.iforge)。 |
+| `thickness` | 一条关系是一个测点，`members` 为起点面和出口面；失败时只保留起点面及原因。`thickness_summary` 汇总默认采样范围。 |
+
+**按布局重建。** 直线用 `origin + i × pitch × direction`；矩形用 `origin + i × pitch[0] × u + j × pitch[1] × v`。注意 ForgeScript `grid` 的参数是两端**总跨度**，不是相邻孔距。圆周用 `center + pcd/2 × (cos(θ) × start_direction + sin(θ) × (axis × start_direction))`，θ 为 `i × step_deg`。不能假设首孔沿世界 X 轴。所有坐标以毫米表示，角度以度表示。先转换到目标工作面，再加明确的配合间隙。例如衬套内径为实测轴径加两倍径向间隙。用独立 `.iforge` 保存设计，逐孔核对位置、尺寸、使用范围，再在共同坐标系内复核距离及公共体积。外部只读文件不能直接作为活动装配的零件名。
+
+**复测局部壁厚。** 自动模式 `samples=1..256`，可用 `face` 限定；读取 `samples` 数组中的有效 `face` 和 `point` 后，发送 `{"kind":"thickness","face":12,"point":[20,10,12]}`（替换成实际值，不能同时指定 `samples`）。有效点须在裁剪面内部，质心可能在孔洞内。沿内法向 `direction` 对精确实体求交并分类，只量到首个真实出口 `exit_point`，不累计空气间隙后的材料。相切、边界或奇异法向无法排除歧义时不返回厚度。查 `measured_faces`、`unmeasured_faces`、`valid` 和 `failed`；`min_sample`、`max_sample` 给出可直接复测的样本，`min_sampled/max_sampled` 仅代表有效样本，不是全局最薄或最厚值，也不构成强度证明。见[变厚壳体](../examples/variable-casing.iforge)。
 
 ## 机械特征和面邻接
 

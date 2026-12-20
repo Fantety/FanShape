@@ -20,6 +20,23 @@ pub enum FeatureType {
     Pattern,
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AnalysisMode {
+    #[default]
+    Compact,
+    Full,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RelationType {
+    Coaxial,
+    Symmetry,
+    HoleSystem,
+    Repetition,
+    Thickness,
+}
+
 fn page_size() -> usize {
     32
 }
@@ -75,6 +92,34 @@ pub enum Query {
         #[serde(default = "page_size")]
         limit: usize,
     },
+    Structure {
+        #[serde(default)]
+        mode: AnalysisMode,
+    },
+    Relations {
+        #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
+        filter: Option<RelationType>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+        #[serde(default)]
+        mode: AnalysisMode,
+        #[serde(default)]
+        detail: bool,
+        #[serde(default)]
+        unique: bool,
+        #[serde(default)]
+        offset: usize,
+        #[serde(default = "page_size")]
+        limit: usize,
+    },
+    Thickness {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        face: Option<u32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        point: Option<Vector3>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        samples: Option<usize>,
+    },
     Assembly {},
     Motion(Motion),
     Edges {},
@@ -119,7 +164,26 @@ impl Query {
         };
         let query = serde_json::from_value(value).map_err(|e| invalid(e.to_string()))?;
         match query {
-            Self::Features { limit, .. } | Self::Adjacency { limit, .. }
+            Self::Thickness { face: Some(0), .. } => Err(invalid("face must be 1-based")),
+            Self::Thickness {
+                point: Some(_),
+                face: None,
+                ..
+            }
+            | Self::Thickness {
+                point: Some(_),
+                samples: Some(_),
+                ..
+            } => Err(invalid("point requires face and excludes samples")),
+            Self::Thickness {
+                samples: Some(n), ..
+            } if !(1..=256).contains(&n) => Err(invalid("samples must be in 1..=256")),
+            Self::Relations {
+                id: Some(ref id), ..
+            } if id.trim().is_empty() => Err(invalid("expected nonempty relation id")),
+            Self::Relations { limit, .. }
+            | Self::Features { limit, .. }
+            | Self::Adjacency { limit, .. }
                 if !(1..=128).contains(&limit) =>
             {
                 Err(invalid("limit must be in 1..=128"))
@@ -158,6 +222,9 @@ impl Query {
                 | Self::Section { .. }
                 | Self::Features { .. }
                 | Self::Adjacency { .. }
+                | Self::Structure { .. }
+                | Self::Relations { .. }
+                | Self::Thickness { .. }
         )
     }
 }
@@ -412,6 +479,11 @@ mod tests {
             json!({"kind":"motion","steps":2,"duration":1,"drives":[{"joint":"j","coordinate":"travel","from":0,"rate":2}]}),
             json!("faces"),
             json!("section"),
+            json!("structure"),
+            json!({"kind":"structure","mode":"full"}),
+            json!({"kind":"relations","type":"hole_system","id":"hole_system/1","detail":true,"unique":true}),
+            json!({"kind":"thickness","face":4,"point":[1,2,3]}),
+            json!({"kind":"thickness","samples":256}),
             json!("features"),
             json!({"kind":"features","type":"hole","detail":true,"unique":true,"limit":1}),
             json!({"kind":"features","type":"slot","subtype":"obround"}),
@@ -429,6 +501,15 @@ mod tests {
         for q in [
             json!({"kind":"motion","steps":2,"duration":1,"drives":[{"joint":"j","coordinate":"travel","from":0,"to":1,"rate":null}]}),
             json!({"kind":"motion","steps":2,"duration":1,"drives":[{"joint":"j","coordinate":"travel","from":0,"to":1,"speed":1}]}),
+            json!({"kind":"structure","mode":"fast"}),
+            json!({"kind":"structure","detail":true}),
+            json!({"kind":"relations","limit":129}),
+            json!({"kind":"relations","type":"hole"}),
+            json!({"kind":"relations","id":""}),
+            json!({"kind":"thickness","point":[0,0,1]}),
+            json!({"kind":"thickness","face":1,"point":[0,0,1],"samples":1}),
+            json!({"kind":"thickness","samples":257}),
+            json!({"kind":"thickness","face":0}),
             json!({"kind":"edges","length":3}),
             json!({"kind":"features","limit":129}),
             json!({"kind":"features","type":"mounts"}),

@@ -1,4 +1,5 @@
 //! A cylindrical surface is a fact, a hole or boss requires two proven ends.
+pub(super) mod axes;
 mod turned;
 use super::*;
 use induforge_kernel::{CurveKind, TopologyFace};
@@ -45,7 +46,7 @@ struct Rim {
     edges: BTreeSet<u32>,
     support: u32,
 }
-struct Checked {
+pub(super) struct Checked {
     wall: Wall,
     boundary: BTreeSet<u32>,
     rims: std::result::Result<[Rim; 2], &'static str>,
@@ -225,7 +226,7 @@ pub(super) fn analyze(
     mechanical: &mut Vec<Feature>,
     holes: &mut Vec<Hole>,
     covered: &mut BTreeMap<u32, &'static str>,
-) {
+) -> Vec<Checked> {
     let mut walls = vec![];
     let mut seen = BTreeSet::new();
     for base in &g.faces {
@@ -297,6 +298,9 @@ pub(super) fn analyze(
                         data[if through { "exit_face" } else { "bottom_face" }] =
                             json!(ends[end].face);
                         holes.push(Hole {
+                            wall_faces: w.faces.clone(),
+                            entry: ends[start].face,
+                            terminal: ends[end].face,
                             id,
                             diameter,
                             axis,
@@ -313,7 +317,18 @@ pub(super) fn analyze(
                         FeatureType::Boss
                     };
                     cylinder["classification"] = json!(kind);
-                    mechanical.push(Feature::new(kind, data, evidence.clone()));
+                    let mut feature = Feature::new(kind, data, evidence.clone());
+                    if boss {
+                        feature = feature.at(Site::new(
+                            "boss",
+                            w.centers[start],
+                            axis,
+                            w.length,
+                            vec![diameter],
+                            w.faces.iter().copied().collect(),
+                        ));
+                    }
+                    mechanical.push(feature);
                 } else {
                     cylinder["classification"] = json!("cylinder");
                 }
@@ -321,4 +336,5 @@ pub(super) fn analyze(
         }
         basic.push(Feature::new(FeatureType::Cylinder, cylinder, evidence));
     }
+    walls
 }

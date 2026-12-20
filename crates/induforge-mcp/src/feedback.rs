@@ -343,7 +343,82 @@ pub(super) fn inspect(data: &Value) -> Option<String> {
     } else {
         format!("rev={}", data["revision"])
     };
-    let body = if let Some(items) = data["features"].as_array() {
+    let body = if let Some(groups) = data["hole_systems"].as_array() {
+        let mut text = format!(
+            "structure {}: {} axes, {} holes in {} systems, {} repetitions, {} symmetries; wall {}{}",
+            data["mode"].as_str()?,
+            data["coaxial_count"],
+            data["hole_count"],
+            groups.len(),
+            data["repetitions"].as_array()?.len(),
+            data["symmetries"].as_array()?.len(),
+            data["thickness"]["status"].as_str()?,
+            if data["partial"] == true {
+                "; partial"
+            } else {
+                ""
+            }
+        );
+        for family in groups
+            .iter()
+            .filter_map(|g| g["families"].as_array())
+            .flatten()
+            .take(4)
+        {
+            text.push_str(&format!(
+                "\n{} × Ø{} {}",
+                family["count"],
+                num(&family["diameter"]),
+                family["hole_kind"].as_str()?
+            ));
+            if let Some(p) = family["patterns"].as_array()?.first() {
+                text.push_str(&format!("; {} {}", p["count"], p["kind"].as_str()?));
+                if p["pcd"].is_number() {
+                    text.push_str(&format!(" PCD={}", num(&p["pcd"])));
+                }
+            }
+        }
+        text.push_str(
+            "\nUse structuredContent for exact parameters, verification scope and limitations.",
+        );
+        text
+    } else if let Some(rows) = data["relations"].as_array() {
+        let mut text = format!("relations {}/{}", data["count"], data["total"]);
+        if data["partial"] == true {
+            text.push_str("; partial");
+        }
+        for row in rows.iter().take(6) {
+            text.push_str(&format!(
+                "\n{} {} {}",
+                row["id"].as_str()?,
+                row["kind"].as_str().unwrap_or("sample"),
+                row["status"].as_str()?
+            ));
+            if let Some(solid) = row["solid_check"].as_str() {
+                text.push_str(&format!("; solid {solid}"));
+            }
+        }
+        text
+    } else if data["samples"].is_array() {
+        format!(
+            "local wall: {} verified, {} uncertain; sampled range {}–{} mm (not global)",
+            data["valid"],
+            data["failed"],
+            num(&data["min_sampled"]),
+            num(&data["max_sampled"])
+        )
+    } else if data["type"] == "thickness" {
+        if data["status"] == "verified" {
+            format!(
+                "wall {} → {}: {} mm",
+                data["face"],
+                data["exit_face"],
+                num(&data["thickness"])
+            )
+        } else {
+            format!("wall uncertain: {}", data["reason"].as_str()?)
+        }
+    } else if let Some(items) = data["features"].as_array() {
         features(data, items)
     } else if let Some(rows) = data["adjacency"].as_array() {
         let mut text = format!(

@@ -1,0 +1,3 @@
+# Reference dimensions for directed, first-interval wall measurements.
+param t = 6
+part gauge = box(40,30,t)

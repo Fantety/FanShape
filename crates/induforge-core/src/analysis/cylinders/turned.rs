@@ -62,6 +62,9 @@ impl Mouth {
             return None;
         }
         let h = Hole {
+            wall_faces: self.faces.union(&w.faces).copied().collect(),
+            entry: self.entry,
+            terminal: end.face,
             id: format!("hole/{n}"),
             diameter: 2. * w.radius,
             axis,
@@ -88,7 +91,7 @@ impl Mouth {
 
 // The larger cylinder ends at the outer wire and the smaller one begins
 // at the sole inner wire. The material side distinguishes a shaft from a cut.
-fn annulus<'a>(
+pub(super) fn annulus<'a>(
     g: &Topology,
     owners: &Owners<'a>,
     p: &TopologyFace,

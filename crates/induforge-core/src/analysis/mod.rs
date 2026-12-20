@@ -3,6 +3,7 @@
 mod cylinders;
 mod patterns;
 mod prisms;
+mod structure;
 use crate::{FeatureType, Query, ValidatedSolid, diagnostic::query_error};
 use induforge_kernel::{Kernel, Point3, Side, SurfaceKind, TOL, Topology, Vector3, geometry::*};
 use induforge_lang::{Error, Result, invalid};
@@ -11,11 +12,14 @@ use std::{
     cell::OnceCell,
     collections::{BTreeMap, BTreeSet},
 };
+use structure::Site;
 
 #[derive(Default)]
 pub(crate) struct Cache {
     graph: OnceCell<Topology>,
-    features: OnceCell<Vec<Feature>>,
+    features: OnceCell<FeatureFacts>,
+    structure: OnceCell<structure::Graph>,
+    samples: OnceCell<structure::Samples>,
 }
 impl Cache {
     pub fn query<K: Kernel>(
@@ -37,6 +41,12 @@ impl Cache {
             let _ = self.graph.set(graph);
         }
         let graph = self.graph.get().unwrap();
+        if !matches!(q, Query::Adjacency { .. })
+            && !structure::wall_only(&q)
+            && self.features.get().is_none()
+        {
+            let _ = self.features.set(recognize(graph)?);
+        }
         let mut report = match q {
             Query::Adjacency {
                 face,
@@ -50,22 +60,16 @@ impl Cache {
                 unique,
                 offset,
                 limit,
-            } => {
-                if self.features.get().is_none() {
-                    let features = recognize(graph)?;
-                    let _ = self.features.set(features);
-                }
-                features(
-                    self.features.get().unwrap(),
-                    path,
-                    (filter, subtype.as_deref()),
-                    detail,
-                    unique,
-                    offset,
-                    limit,
-                )?
-            }
-            _ => return Err(invalid("expected features or adjacency")),
+            } => features(
+                &self.features.get().unwrap().items,
+                path,
+                (filter, subtype.as_deref()),
+                detail,
+                unique,
+                offset,
+                limit,
+            )?,
+            _ => structure::query(self, k, solid, graph, q, path)?,
         };
         report["size"] = json!(summary.size);
         Ok(report)
@@ -127,15 +131,26 @@ fn adjacency(
     Ok(out)
 }
 
+struct FeatureFacts {
+    items: Vec<Feature>,
+    holes: Vec<Hole>,
+    walls: Vec<cylinders::Checked>,
+}
 struct Feature {
+    site: Option<Site>,
     kind: FeatureType,
     data: Json,
     evidence: Json,
 }
 impl Feature {
+    fn at(mut self, site: Site) -> Self {
+        self.site = Some(site);
+        self
+    }
     fn new(kind: FeatureType, mut data: Json, evidence: Json) -> Self {
         data["type"] = json!(kind);
         Self {
+            site: None,
             kind,
             data,
             evidence,
@@ -158,7 +173,11 @@ impl Recess {
         }
     }
 }
+#[derive(Clone)]
 struct Hole {
+    wall_faces: BTreeSet<u32>,
+    entry: u32,
+    terminal: u32,
     id: String,
     diameter: f64,
     axis: Vector3,
@@ -201,7 +220,7 @@ fn other(g: &Topology, edge: u32, face: u32) -> Option<u32> {
     }
 }
 
-fn recognize(g: &Topology) -> Result<Vec<Feature>> {
+fn recognize(g: &Topology) -> Result<FeatureFacts> {
     let mut basic = vec![];
     let mut mechanical = vec![];
     let mut holes = vec![];
@@ -219,7 +238,7 @@ fn recognize(g: &Topology) -> Result<Vec<Feature>> {
     }
     let mut covered = BTreeMap::new();
     prisms::analyze(g, &mut mechanical, &mut covered);
-    cylinders::analyze(g, &mut basic, &mut mechanical, &mut holes, &mut covered);
+    let walls = cylinders::analyze(g, &mut basic, &mut mechanical, &mut holes, &mut covered);
     // The most useful information must be available on page one even for a
     // large pattern; raw planar and cylindrical surfaces follow it.
     let mut result = patterns::find(&holes)?;
@@ -230,7 +249,11 @@ fn recognize(g: &Topology) -> Result<Vec<Feature>> {
             item.data["id"] = json!(format!("feature/{}", i + 1));
         }
     }
-    Ok(result)
+    Ok(FeatureFacts {
+        items: result,
+        holes,
+        walls,
+    })
 }
 fn features(
     items: &[Feature],

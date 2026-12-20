@@ -19,6 +19,7 @@ add_library(forge_occt SHARED
   src/inspection.cpp
   src/topology.cpp
   src/overlay.cpp
+  src/structure.cpp
   src/sections.cpp
   src/sweep.cpp
   src/shell.cpp

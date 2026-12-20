@@ -3,7 +3,7 @@
 use super::*;
 use std::f64::consts::TAU;
 
-fn compatible(a: &Hole, b: &Hole) -> bool {
+pub(super) fn compatible(a: &Hole, b: &Hole) -> bool {
     let same_recess = match (a.recess, b.recess) {
         (None, None) => true,
         (Some(x), Some(y)) => {
@@ -24,11 +24,10 @@ fn compatible(a: &Hole, b: &Hole) -> bool {
         && norm(sub(a.axis, b.axis)) <= TOL.direction
         && dot(a.axis, sub(a.start, b.start)).abs() <= TOL.length
 }
-fn layout(group: &[&Hole]) -> Option<(Json, f64)> {
+pub(super) fn layout(group: &[Point3], axis: Vector3) -> Option<(Json, f64)> {
     let n = group.len();
-    let axis = group[0].axis;
-    let origin = group[0].start;
-    let offset = |h: &&Hole| sub(h.start, origin);
+    let origin = group[0];
+    let offset = |h: &Point3| sub(*h, origin);
     let nearest = group
         .iter()
         .skip(1)
@@ -66,7 +65,7 @@ fn layout(group: &[&Hole]) -> Option<(Json, f64)> {
                 break;
             }
             let predicted = along(along(base, u, dx * i as f64), v, dy * j as f64);
-            error = error.max(norm(sub(h.start, predicted)));
+            error = error.max(norm(sub(*h, predicted)));
         }
         if error <= TOL.length {
             let mut data = if y.len() == 1 {
@@ -94,14 +93,14 @@ fn layout(group: &[&Hole]) -> Option<(Json, f64)> {
     let mut slots = BTreeSet::new();
     let mut error = 0f64;
     for h in group {
-        let r = sub(h.start, center);
+        let r = sub(*h, center);
         let index = (dot(v, r).atan2(dot(u, r)) / step).round() as i64;
         if !slots.insert(index.rem_euclid(n as i64)) {
             return None;
         }
         let (sin, cos) = (index as f64 * step).sin_cos();
         let predicted = along(along(center, u, radius * cos), v, radius * sin);
-        error = error.max(norm(sub(predicted, h.start)));
+        error = error.max(norm(sub(predicted, *h)));
     }
     (error <= TOL.length).then(|| {
         (
@@ -134,7 +133,10 @@ pub(super) fn find(holes: &[Hole]) -> Result<Vec<Feature>> {
     }
     let mut patterns = vec![];
     for group in groups.into_iter().filter(|g| g.len() >= 3) {
-        let Some((mut data, error)) = layout(&group) else {
+        let Some((mut data, error)) = layout(
+            &group.iter().map(|h| h.start).collect::<Vec<_>>(),
+            group[0].axis,
+        ) else {
             continue;
         };
         let first = group[0];

@@ -32,6 +32,23 @@
 - `by_label`：逐实体、逐类别按数量匹配，取标注和结果数量的较小值为 TP，超出为 FP，漏掉为 FN；分别统计精确率 `TP/(TP+FP)` 与召回率 `TP/(TP+FN)`。分母为零时返回 `null`。方向、尺寸、位置与逐孔对应另由 Rust 几何测试复核。
 - `cylinders`：在标准组和歧义组分别统计 `uncertain` 占合并后圆柱壁的比例。交叉孔、截断、偏心、多级、两端沉头及破壁槽等反例应保留不确定证据；已验证复合孔、槽或型腔的圆柱段不算不确定。纯锥口无直壁，不应检出锪孔。
 
+## 结构关系与局部测厚
+
+每轮重新构建一块 12 孔板，依次测 `structureCold`（该实体首次结构查询，含拓扑及特征提取）、`structureWarm`（同一修订重复轻量查询）和 `structureFull`（复用上述几何事实，首次执行整件对称复核和 64 次壁厚采样）。计时不含建模，不是进程冷启动。`ms`、文本字节数与可选 Token、结构化字节数沿用上文口径；进程峰值是整轮基准的工作集，不是单次查询的内存增量。
+
+`scripts/measure-structure.ps1` 在计时后独立统计 `structure.synthetic`。`Get-StructureLabels` 中 10 条标注分别检查活动设计、STEP 和 BREP，共 30 次读取，包含同一模型的不同标注和应当不存在的反例，不代表 30 个独立样本。每条标注只对指定类型和筛选条件下的一个预期关系或其缺失计分，不对未标注关系推算精度。`by_type` 记录精确率、召回率、不确定比例、成员匹配率及最大残差（mm）；无分母时为 `null`。成员按几何量在 0.001 mm 内一一匹配，不跨读次比较 ID。对称检查局部成员双射、阶数和整件判定；壁厚按批次及每个有效测点分别核对。
+
+独立来源另用 `./scripts/benchmark.ps1 -Samples 7 -StructureCorpus .\labels.json`。没有提供时 `structure.independent` 为 `null`。文件是 UTF-8 JSON 数组，每项指定 `name`、`file`、`type`，可加 `member`、`sha256`。请在本地使用有权读取的独立样本，并按实际世界坐标标注，例如：
+
+```json
+[
+  {"name":"fixture-A","file":"D:/cad/fixture-A.step","member":1,"type":"hole_system","points":[[-15,0,6],[15,0,6]]},
+  {"name":"fixture-A","file":"D:/cad/fixture-A.step","member":1,"type":"coaxial","kind":"stepped_shaft","absent":true}
+]
+```
+
+`points` 每行分别为孔系的 `[x,y,直径]`、同轴外段的 `[起点轴向值,终点轴向值,直径]`，或重复结构的世界锚点 `[x,y,z]`（可用 `feature` 筛选类别）。局部旋转对称用 `kind=rotational`、`order`、`members` 和 `solid`。`thickness` 的 `size=[长,宽,高]` 解析标注**仅适用于轴对齐实心长方体**；其他壁厚模型应使用指定测点的几何测试，不套用此公式。
+
 ## 连续重建与故障恢复
 
 先运行 `cargo build --release --offline --locked`，再运行 `.\scripts\soak.ps1 -Rounds 500`。脚本单独启动 MCP，每轮改变孔径、尝试一次非法改参、重新检查实体，并与解析体积及固定零件比较。每 10 轮采样主进程和 Worker 的私有内存，在中点定向停止测试自身的 Worker 一次，验证下一请求失败且最后一次提交得到恢复。输出为 JSON，内存单位为字节。比较同一 Worker 内的样本趋势，跨重启分别统计。该脚本不依赖发布压缩包。

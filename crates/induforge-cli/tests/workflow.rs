@@ -1,5 +1,8 @@
 //! Exercise the distributed binary, including its real child, pipe and OCCT DLLs.
-use induforge_kernel::{Format, Kernel};
+use induforge_kernel::{
+    Format, Kernel,
+    geometry::{Frame, along, cross, dot, norm, sub},
+};
 use induforge_occt::OcctKernel;
 use serde_json::{Value as Json, json};
 use std::{
@@ -612,6 +615,15 @@ fn read_only_cad_snapshots_and_face_queries_survive_worker_replay() {
     }
     let pair = m.call("inspect", json!({"file":"pair.brep"}));
     assert_eq!(pair["members"].as_array().unwrap().len(), 2, "{pair}");
+    let structure = m.call("inspect",json!({"file":"pair.brep","sha256":pair["asset"]["sha256"],"member":1,"query":{"kind":"structure"}}));
+    assert_eq!(structure["hole_count"], 1, "{structure}");
+    let missing = m.call(
+        "inspect",
+        json!({"file":"pair.brep","query":{"kind":"structure"}}),
+    );
+    assert_eq!(missing["state_changed"], false, "{missing}");
+    let changed=m.call("inspect",json!({"file":"pair.brep","member":1,"sha256":pinned["sha256"],"query":{"kind":"relations","type":"hole_system"}}));
+    assert_eq!(changed["error"]["code"], "E_ASSET_CHANGED", "{changed}");
     let second = m.call(
         "inspect",
         json!({"file":"pair.brep","member":2,"query":{"kind":"section"}}),
@@ -1487,4 +1499,288 @@ fn variable_sweep_survives_exchange_rejected_edits_and_rollback() {
         3
     );
     assert_eq!(m.call("inspect", json!({}))["parts"], first["parts"]);
+}
+
+fn coordinates(p: &Json) -> [f64; 3] {
+    std::array::from_fn(|i| p[i].as_f64().unwrap())
+}
+fn place_on(frame: Frame) -> String {
+    let [rx, ry, rz] = frame.rotations();
+    let [x, y, z] = frame.origin();
+    format!(
+        "rotate(x,{rx:.12})|rotate(y,{ry:.12})|rotate(z,{rz:.12})|move({x:.12},{y:.12},{z:.12})"
+    )
+}
+
+// The adapter sees only the inspection results and an explicit clearance.
+// It cannot consult the supplier's source, parameter names or operation tags.
+fn mating_design(task: &str, summary: &Json, relation: &Json, gap: f64) -> String {
+    let n = |x: &Json| x.as_f64().unwrap();
+    let (body, placement) = match task {
+        "shaft" => {
+            let a = &summary["coaxial"][0];
+            let end = a["outer_segments"].as_array().unwrap().last().unwrap();
+            let start = n(&end["range"][0]);
+            assert!(
+                a["shoulders"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|s| (n(&s["position"]) - start).abs() < 0.001)
+            );
+            let frame =
+                Frame::from_normal(coordinates(&a["origin"]), coordinates(&a["axis"])).unwrap();
+            let span = n(&end["length"]) / 2.;
+            let d = n(&end["diameter"]);
+            let width = d + 16.;
+            (
+                format!("box({width},{width},{span},z0={start}+gap)|hole(d={d}+2*gap)"),
+                place_on(frame),
+            )
+        }
+        "flange" | "mount" => {
+            let datum = summary["datums"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|d| d["id"] == relation["datum"])
+                .unwrap();
+            let frame = Frame::new(
+                coordinates(&datum["origin"]),
+                coordinates(&datum["u"]),
+                coordinates(&datum["v"]),
+            )
+            .unwrap();
+            let mut cuts = String::new();
+            let (mut width, mut height) = (0f64, 0f64);
+            for h in relation["members"].as_array().unwrap() {
+                let (x, y) = (n(&h["uv"][0]), n(&h["uv"][1]));
+                let d = n(&h["diameter"]);
+                width = width.max(2. * x.abs() + d + 14.);
+                height = height.max(2. * y.abs() + d + 14.);
+                cuts.push_str(&format!("|hole(d={d}+2*gap,at=({x:.10},{y:.10}))"));
+            }
+            // The datum normal points into the inspected solid. The mate
+            // belongs on the other side of its actual opening plane.
+            (
+                format!("box({width},{height},6,z0=-6-gap){cuts}"),
+                place_on(frame),
+            )
+        }
+        "carrier" => {
+            let bosses = summary["repetitions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|r| r["feature_type"] == "boss")
+                .unwrap();
+            let p = &bosses["patterns"][0];
+            let pitch = n(&p["pitch"]);
+            let count = p["count"].as_u64().unwrap();
+            let width = (count - 1) as f64 * pitch + 18.;
+            let centers = (0..count)
+                .map(|i| format!("({},0)", (i as f64 - (count - 1) as f64 / 2.) * pitch))
+                .collect::<Vec<_>>()
+                .join(",");
+            let u = coordinates(&p["direction"]);
+            let axis = coordinates(&bosses["axis"]);
+            let center = along(
+                coordinates(&p["origin"]),
+                u,
+                pitch * (count - 1) as f64 / 2.,
+            );
+            let frame = Frame::new(center, u, cross(axis, u)).unwrap();
+            let d = n(&bosses["base"]["diameter"]);
+            (
+                format!("box({width},16,3,z0=gap)|hole(d={d}+2*gap,at=[{centers}])"),
+                place_on(frame),
+            )
+        }
+        "casing" => {
+            // Locate a verified floor exit from the underside and size a stop
+            // from the measured available height, not the nominal stock size.
+            let z = n(&summary["members"][0]["summary"]["bbox"][0][2]);
+            let sample = relation["samples"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|s| {
+                    s["status"] == "verified"
+                        && (n(&s["point"][2]) - z).abs() < 1e-6
+                        && n(&s["direction"][2]) > 0.99
+                        && n(&s["thickness"]) < n(&summary["size"][2]) / 2.
+                })
+                .max_by(|a, b| n(&a["thickness"]).total_cmp(&n(&b["thickness"])))
+                .unwrap();
+            let floor = n(&sample["exit_point"][2]);
+            let depth = n(&summary["size"][2]) + z - floor;
+            let bounds = &summary["members"][0]["summary"]["bbox"];
+            let mid = |i: usize| (n(&bounds[0][i]) + n(&bounds[1][i])) / 2.;
+            let (x, y) = (mid(0), mid(1));
+            (
+                format!("cyl(8,{depth}-gap,z0=0)"),
+                format!("move({x},{y},{floor}+gap)"),
+            )
+        }
+        _ => unreachable!(),
+    };
+    format!("param gap={gap};part mate={body}|{placement}")
+}
+
+#[test]
+fn structure_drives_independent_mates_after_exchange_and_worker_loss() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let mut m = Mcp::new(root);
+    let k = OcctKernel::new().unwrap();
+    assert!(
+        m.call("inspect", json!({"topic":"structure"}))["spec"]
+            .as_str()
+            .unwrap()
+            .contains("min_sampled")
+    );
+    for (task, fixture) in [
+        ("shaft", include_str!("../../../examples/shaft.iforge")),
+        ("flange", include_str!("../../../examples/flange.iforge")),
+        (
+            "mount",
+            include_str!("../../../examples/mixed-mount.iforge"),
+        ),
+        (
+            "carrier",
+            include_str!("../../../examples/repeated-bosses.iforge"),
+        ),
+        (
+            "casing",
+            include_str!("../../../examples/variable-casing.iforge"),
+        ),
+    ] {
+        let pose = if task == "casing" {
+            "|move(13,9,17)"
+        } else {
+            "|rotate(y,27)|rotate(z,19)|move(13,9,17)"
+        };
+        let built = m.call(
+            "eval",
+            json!({"code":format!("{fixture}{pose}"),"out":["supplier.step","supplier.brep"]}),
+        );
+        assert!(built.get("error").is_none(), "{built}");
+        for (file, format) in [
+            ("supplier.step", Format::Step),
+            ("supplier.brep", Format::Brep),
+        ] {
+            let r = m.rpc(
+                "tools/call",
+                json!({"name":"inspect","arguments":{"file":file,"query":{"kind":"structure"}}}),
+            );
+            let text = r["content"][0]["text"].as_str().unwrap();
+            assert!(
+                text.contains("structure compact") && text.len() < 512,
+                "{text}"
+            );
+            let data = &r["structuredContent"];
+            assert!(data.get("params").is_none());
+            let followup =
+                |q: Json| json!({"file":file,"sha256":data["asset"]["sha256"],"query":q});
+            let detail = match task {
+                "mount" | "flange" => {
+                    let q = json!({"kind":"relations","type":"hole_system","unique":true});
+                    m.call("inspect", followup(q))["relations"][0].clone()
+                }
+                "casing" => m.call("inspect", followup(json!({"kind":"thickness"}))),
+                _ => Json::Null,
+            };
+            let code = mating_design(task, data, &detail, 0.25);
+            let mate = m.call(
+                "eval",
+                json!({"code":code,"out":["mate.iforge","mate.brep"]}),
+            );
+            assert!(mate.get("error").is_none(), "{task}: {code} {mate}");
+            let reference = k.read(&root.join(file), format).unwrap();
+            let designed = k.read(&root.join("mate.brep"), Format::Brep).unwrap();
+            let gap = k.distance(&reference, &designed).unwrap();
+            assert!((gap - 0.25).abs() < 0.001, "{task} {gap} {code}");
+            assert_eq!(k.overlap(&reference, &designed).unwrap().0, 0.);
+            if task != "casing" {
+                let holes = m.call(
+                    "inspect",
+                    json!({"query":{"kind":"relations","type":"hole_system","unique":true}}),
+                );
+                let system = &holes["relations"][0];
+                let actual = system["members"].as_array().unwrap();
+                let number = |x: &Json| x.as_f64().unwrap();
+                let mut expected = Vec::new();
+                let axis = match task {
+                    "shaft" => {
+                        let shaft = &data["coaxial"][0];
+                        let axis = coordinates(&shaft["axis"]);
+                        let seg = shaft["outer_segments"].as_array().unwrap().last().unwrap();
+                        let start = along(
+                            coordinates(&shaft["origin"]),
+                            axis,
+                            number(&seg["range"][0]),
+                        );
+                        expected.push((start, number(&seg["diameter"])));
+                        axis
+                    }
+                    "carrier" => {
+                        let bosses = data["repetitions"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .find(|r| r["feature_type"] == "boss")
+                            .unwrap();
+                        let pattern = &bosses["patterns"][0];
+                        for i in 0..pattern["count"].as_u64().unwrap() {
+                            let pt = along(
+                                coordinates(&pattern["origin"]),
+                                coordinates(&pattern["direction"]),
+                                i as f64 * number(&pattern["pitch"]),
+                            );
+                            expected.push((pt, number(&bosses["base"]["diameter"])));
+                        }
+                        coordinates(&bosses["axis"])
+                    }
+                    _ => {
+                        for h in detail["members"].as_array().unwrap() {
+                            expected.push((coordinates(&h["center"]), number(&h["diameter"])));
+                        }
+                        coordinates(&detail["axis"]).map(|x| -x)
+                    }
+                };
+                let drilled = coordinates(&system["axis"]);
+                assert!(norm(cross(axis, drilled)) < 1e-6);
+                assert_eq!(actual.len(), expected.len());
+                for (origin, diameter) in expected {
+                    assert!(
+                        actual.iter().any(|h| {
+                            let delta = sub(coordinates(&h["center"]), origin);
+                            let t = dot(delta, axis);
+                            let other = t + dot(drilled, axis) * number(&h["depth"]);
+                            norm(cross(delta, axis)) < 0.001
+                                && (t.min(other) - 0.25).abs() < 0.001
+                                && (number(&h["diameter"]) - diameter - 0.5).abs() < 0.001
+                        }),
+                        "{task}: {origin:?} {actual:?}"
+                    );
+                }
+            }
+            fs::remove_file(root.join(file)).unwrap();
+            let reload = m.call(
+                "eval",
+                json!({"file":"mate.iforge","set":{"gap":0.5},"out":["edited.step"]}),
+            );
+            assert!(reload.get("error").is_none(), "{reload}");
+            if file.ends_with("brep") {
+                let q = json!({"query":{"kind":"structure"}});
+                let before = m.call("inspect", q.clone());
+                stop_test_worker(&m);
+                assert_eq!(m.call("inspect", q.clone())["error"]["code"], "E_KERNEL");
+                let after = m.call("inspect", q);
+                assert_eq!(after["revision"], before["revision"]);
+                assert_eq!(after["hole_systems"], before["hole_systems"]);
+                assert_eq!(after["size"], before["size"]);
+            }
+        }
+    }
 }

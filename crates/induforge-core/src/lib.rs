@@ -5,7 +5,7 @@ mod diagnostic;
 mod external;
 mod numeric;
 mod query;
-pub use query::{Axis, Drive, FaceQuery, FeatureType, Motion, Query};
+pub use query::{AnalysisMode, Axis, Drive, FaceQuery, FeatureType, Motion, Query, RelationType};
 use session::BuildReport;
 mod sketch;
 mod validation;
@@ -347,7 +347,11 @@ impl<K: Kernel> Engine<K> {
                 query::interference(k, &self.part(&a)?.solid, &self.part(&b)?.solid, (&a, &b))
             }
             Query::Sketch { .. } => Err(invalid("use a session for sketch inspection")),
-            q @ (Query::Features { .. } | Query::Adjacency { .. }) => {
+            q @ (Query::Features { .. }
+            | Query::Adjacency { .. }
+            | Query::Structure { .. }
+            | Query::Relations { .. }
+            | Query::Thickness { .. }) => {
                 let name = match part {
                     Some(name) => name,
                     None if self.parts.len() == 1 => self.parts.first_key_value().unwrap().0,

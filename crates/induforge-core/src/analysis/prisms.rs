@@ -318,7 +318,7 @@ fn closed(
         data,
         json!({"contour":s.iter().map(Strip::profile).collect::<Vec<_>>(),
         "basis":"ordered entry loop, paired translated edges, full straight walls and one complete terminal wire"}),
-    ))
+    ).at(Site::new(label, start, axis, depth, vec![if through {1.} else {0.},area.sqrt(),s.iter().map(|strip|strip.top.length).sum()], walls)))
 }
 
 pub(super) fn analyze(

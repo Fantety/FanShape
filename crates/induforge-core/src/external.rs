@@ -143,7 +143,11 @@ pub(super) fn inspect<K: Kernel>(
         if let Some(q) = q.take() {
             // With a query, the selection above guarantees exactly one member.
             report.geometry = Some(match q {
-                query::Query::Features { .. } | query::Query::Adjacency { .. } => {
+                query::Query::Features { .. }
+                | query::Query::Adjacency { .. }
+                | query::Query::Structure { .. }
+                | query::Query::Relations { .. }
+                | query::Query::Thickness { .. } => {
                     query::ShapeReport::Analysis(crate::analysis::Cache::default().query(
                         k,
                         &checked,

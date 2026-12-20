@@ -1,0 +1,6 @@
+param wall = 3
+param floor = 5
+part casing = box(80,60,30,z0=0)
+  | fillet(vertical,8)
+  | cut(box(80-2*wall,60-2*wall,30,z0=floor) | fillet(vertical,8-wall))
+  | cut(cyl(6,4,z0=-1) | move(22,0,0))

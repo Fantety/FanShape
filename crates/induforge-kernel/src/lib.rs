@@ -232,6 +232,25 @@ pub struct StyledShape<'a, S> {
     pub shape: &'a S,
     pub rgb: [u8; 3],
 }
+/// A world-space orthogonal transformation, including reflections. Rows of [R | t].
+pub type Isometry = [[f64; 4]; 3];
+#[derive(Clone, Copy, Debug, Serialize)]
+pub struct WallSample {
+    pub face: u32,
+    pub point: Point3,
+    pub direction: Vector3,
+    pub exit_face: u32,
+    pub exit_point: Point3,
+    pub thickness: f64,
+}
+#[derive(Clone, Debug)]
+pub struct ProbeFailure {
+    pub face: u32,
+    pub point: Option<Point3>,
+    pub reason: &'static str,
+}
+pub type ProbeResult = std::result::Result<WallSample, ProbeFailure>;
+
 /// Opaque shapes are immutable and owned by a single session. Angles in degrees.
 pub trait Kernel {
     type Shape: Clone;
@@ -244,6 +263,21 @@ pub trait Kernel {
     fn history(&self, s: &Self::Shape) -> Result<TopologyHistory>;
     fn verify_cut(&self, result: &Self::Shape, tool: &Self::Shape, planes: &[Plane]) -> Result<()>;
     fn faces(&self, s: &Self::Shape) -> Result<Vec<Face>>;
+    /// Check both directed differences. Empty face sets mean the entire solid.
+    fn equivalent(
+        &self,
+        s: &Self::Shape,
+        transform: Isometry,
+        source: &[u32],
+        target: &[u32],
+    ) -> Result<bool>;
+    /// One row per request. Missing points advance a deterministic per-face sequence in batch order.
+    fn thickness(
+        &self,
+        s: &Self::Shape,
+        reach: f64,
+        probes: &[(u32, Option<Point3>)],
+    ) -> Result<Vec<ProbeResult>>;
     fn topology(&self, s: &Self::Shape) -> Result<Topology>;
     fn nesting(&self, contours: &[&Self::Shape]) -> Result<Vec<Nesting>>;
     fn edges(&self, s: &Self::Shape) -> Result<Vec<Edge>>;

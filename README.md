@@ -13,7 +13,7 @@ InduForge is a headless parametric CAD tool for AI agents. Create, inspect, and 
 
 - **Parts:** Constrained sketches, extrusions, revolves, sweeps, lofts, Boolean operations, holes, chamfers, and fillets.
 - **Assemblies:** Position parts, apply mates, analyze degrees of freedom, check for interference, and sample motion.
-- **Inspection:** Measure dimensions, area, and volume. Check geometry validity and inspect external STEP/BREP files in read-only mode.
+- **Inspection:** Measure dimensions, area, and volume. Check geometry validity and [inspect](docs/Agent.md) coaxial segments, hole layouts, symmetry, repeated geometry, and local wall thickness on active parts or read-only STEP/BREP files.
 - **Editing and export:** Change parameters in an `.iforge` source file, rebuild the model, and export STEP/BREP solids, STL meshes, or PNG previews.
 
 ## Downloads

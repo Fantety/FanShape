@@ -1,0 +1,6 @@
+param pitch = 24
+param radius = 4
+param height = 6
+part carrier = box(86,52,8)
+  | add(cyl(radius,height+1,z0=3),at=[(-pitch,12),(0,12),(pitch,12)])
+  | add(box(12,4,6,z0=3),at=[(-pitch,-12),(0,-12),(pitch,-12)])

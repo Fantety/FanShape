@@ -1,0 +1,6 @@
+param depth = 4
+param pitch = 26
+let seat = polygon([(-8,-5),(5,-5),(8,-2),(8,5),(-8,5)])
+part guide = box(98,52,10)
+  | slot(18,6,depth=depth,at=[(-pitch,12),(0,12),(pitch,12)])
+  | pocket(seat,depth,at=[(-pitch,-12),(0,-12),(pitch,-12)])
