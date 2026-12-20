@@ -17,6 +17,7 @@
 - `apertureBuild` 构建斜环和孔板，`apertureEdit` 同时改变倾角、孔径和厚度，核对解析净体积和分量复用；`apertureInspect` 只读复核投影标记、修订和孔的 12、6 mm 半轴。三项均记录文本、结构化字节数与时间，不含导出。
 - `shellModel` 和 `loftPassages` 各测一次含校验的完整建模请求（不含导出）。前者以两层圆角矩形柱的体积差校验 `shell-tray`，后者以外锥台减去两条锥形孔道的体积校验 `twin-reducer`。两项都记录 MCP 文本及结构化字节数。
 
+- `sweepBuild` 构建 [变径弯管](../examples/tapered-elbow.iforge)，`sweepEdit` 同时修改弯曲半径与出口半径。两次均按圆弧长度 × 平均环形面积核对净体积；计时含孔道、壁面、开口、积分、自交检查，不含导出。
 - `compoundSlot` 读取 `examples/machined-insert.iforge` 导出的 STEP，用一次 `slot/obround` 唯一查询提取带轮廓证据的长圆槽，同时校验全实体孔及孔组数量、槽长和活动修订。计时不含导出。
 - `assemblyBuild` 从 `examples/fixture.iforge` 建立两定义、三实例的静态装配。`assemblyEdit` 只抬起 `pin_b` 3 mm，断言 `rebuilt` 为空且只有一个实例变化。`assemblyInspect` 一次调用复核位姿、漂移和只读修订号。三项均记录时间、文本和结构化字节数。
 - `motionPoses` 和 `motionPairs` 在同一分度摆臂修订上分别一次采样 9 帧（0° 到 120°，2 秒），只返回摆臂位姿。前者不检查干涉，后者逐帧检查摆臂与挡块的精确距离和公共体积。校验首个穿透采样点、状态计数、角度和修订。两项均记录时间、文本 Token 和结构化字节数，不含初次建模。

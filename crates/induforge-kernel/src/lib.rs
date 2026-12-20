@@ -157,6 +157,13 @@ pub enum Boolean {
     Cut,
     Intersect,
 }
+/// A connected chain of lines and three-point arcs. Closed chains repeat the start.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SweepPath {
+    pub start: Point3,
+    pub segments: Vec<Segment>,
+    pub closed: bool,
+}
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Op {
     Box(Vector3),
@@ -171,6 +178,16 @@ pub enum Op {
         start: Point3,
         segments: Vec<Segment>,
         xdir: Option<Vector3>,
+    },
+    /// Single-loop faces, station-major (outer first, then ordered holes).
+    /// One station at 0 denotes a constant profile; otherwise include both ends.
+    GuidedSweep {
+        spine: SweepPath,
+        guide: Option<SweepPath>,
+        xdir: Option<Vector3>,
+        twist_deg: f64,
+        stations: Vec<f64>,
+        smooth: bool,
     },
     Loft {
         ruled: bool,

@@ -20,6 +20,7 @@ add_library(forge_occt SHARED
   src/topology.cpp
   src/overlay.cpp
   src/sections.cpp
+  src/sweep.cpp
   src/shell.cpp
 )
 target_compile_features(forge_occt PRIVATE cxx_std_17)

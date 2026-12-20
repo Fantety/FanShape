@@ -12,6 +12,7 @@ pub(super) enum Output {
     Path,
     Datum,
     Section,
+    Station,
     Segment,
     Point,
     Curve,
@@ -38,6 +39,7 @@ enum Input {
     Sketch,
     Path,
     Sections,
+    SweepProfile,
     Openings,
     Direction,
     Selector,
@@ -90,6 +92,12 @@ impl Parameter {
                 v.output(),
                 Some(Output::Profile | Output::Sketch | Output::Region)
             ),
+            SweepProfile => {
+                matches!(
+                    v.output(),
+                    Some(Output::Profile | Output::Sketch | Output::Region)
+                ) || matches!(v, Value::List(items) if items.iter().all(|item| item.output()==Some(Output::Station)))
+            }
             Datum => v.output() == Some(Output::Datum),
             Path => v.output() == Some(Output::Path),
             Sketch => v.output() == Some(Output::Sketch),
@@ -260,9 +268,11 @@ const OPS: &[Operation] = &[
     op!(profiles, datum => Datum; origin: List, u: List Optional, v: List Optional),
     op!(profiles, section => Section; profile: Profile, frame: Datum Optional,
         origin: List Optional, u: List Optional, v: List Optional, holes: Symbols Optional),
-    op!(profiles, path => Path; points: List),
-    op!(profiles, sweep => Solid; profile: Profile, path: Path, xdir: List Optional,
-        at: Placement Optional, z0: Num Optional),
+    op!(profiles, path => Path; points: List, closed: Flag Optional),
+    op!(profiles, station => Station; profile: Profile, t: Num, holes: Symbols Optional),
+    op!(profiles, sweep => Solid; profile: SweepProfile, path: Path, xdir: List Optional,
+        at: Placement Optional, z0: Num Optional, guide: Path Optional, twist: Num Optional,
+        smooth: Flag Optional),
     op!(profiles, loft => Solid; sections: Sections, ruled: Flag Optional,
         at: Placement Optional, z0: Num Optional),
     op!(profiles, extrude => Solid; profile: Profile, h: Num, axis: Axis Optional,
@@ -318,7 +328,7 @@ pub fn spec(topic: &str) -> Option<String> {
             "Local XY. let s=sketch([pt(o,0,0)],[scircle(c,o,4)],[fix(o,0,0),radius(c,5)]); part p=extrude(s,10). IDs are local. references=[project(id,sourceSketch,pointOrCurve),project_boundary(prefix,sourceSketch,loopCurve),project_edge(id,solid,edges(...))] creates read-only construction references; boundary names prefix_sourceID. Use one exact line, circle, ellipse or trimmed arc. Endpoints: id_a/id_b, center: id_center, ellipse tip: id_axis. Oblique circles project as ellipses; edge-on conics fail. sellipse and selliptic_arc use center and axis point IDs; their difference sets major radius and direction. initial seeds the minor radius. Drive with major_radius, minor_radius and direction. equal_axes copies both radii, not orientation (circle: both equal). Elliptic trims use eccentric anomaly, not polar angles. Initial values are seeds except rigid([a,b,curve]) preserves the initial shape, including listed radii. Needs two distinct positions; fix one point and drive direction to place. arc_length(id,value) drives positive mm along sarc a to b (CCW unless clockwise=true), including major arcs. Closed loops only, no auto-close. Even nesting depths are material. Use region(s,outerCurveId) for multiple regions. dx/dy are signed b-a. direction is degrees. tangent side=left|right for directed line, internal=true for circles. Flags true/false. parallel/perpendicular/collinear/equal_length take segments; angle is directed from a to b. concentric accepts circular or elliptic curves. equal_radius is circular only. on_curve and midpoint take point,curve. symmetric uses a segment axis. Optional origin,u,v or frame=datum(...) defines placement. Inspect query {kind:sketch,name:s} for diagnostics."
         }
         "profiles" => {
-            "XY closed loops. circle requires r or d. ellipse(major,minor,angle=0) takes semi-axes in mm (major >= minor > 0) and major axis angle in degrees from +X. profile([(0,0),line((5,0)),arc((6,2),(5,4)),(0,4)]). extrude(profile,h,axis=z) from 0. pocket and revolve require local z=0. revolve uses (radius,height), angle=360, axis=z. sweep(profile,path([start,line(end),arc(mid,end)])) uses an open tangent path. loft([section(circle(4)),section(circle(2),datum((0,0,8)))],ruled=true) uses 2..32 sections. Same hole count required. One hole is implicit; multiple holes match identical local curve ID sets or give section(s,holes=[a,b]) on every section, one curve per hole in matching order."
+            "XY closed loops. circle requires r or d. ellipse(major,minor,angle=0) takes semi-axes in mm (major >= minor > 0) and major axis angle in degrees from +X. profile([(0,0),line((5,0)),arc((6,2),(5,4)),(0,4)]). extrude(profile,h,axis=z) from 0. pocket and revolve require local z=0. revolve uses (radius,height), angle=360, axis=z. sweep(profile,path([start,line(end),arc(mid,end)])) uses local XY and a tangent path. closed=true requires an explicit tangent return and matching frame. Initial X: xdir projected normal to path OR guide=path(...) at equal arc length fractions. twist=degrees adds right-hand rotation along travel (±1440). On open paths replace profile with [station(rect(6,3),0),station(rect(4,2),1)] (2..32 rising t, same ordered edges and arc spans); smooth=true eases size changes to zero slope at stations. Hole matching as for loft. loft([section(circle(4)),section(circle(2),datum((0,0,8)))],ruled=true) uses 2..32 sections. Same hole count required. One hole is implicit; multiple holes match identical local curve ID sets or give section(s,holes=[a,b]) on every section, one curve per hole in matching order."
         }
         "features" => {
             "Pipe onto solid. face=top|bottom|front|back|left|right. Keep entry strictly inside material, clear of edges and openings. depth=through or positive mm with intact floor. Pocket profiles use local z=0. Use cut for openings. hole: cbore and cbdepth for counterbore; csink and angle=90 for countersink with a straight bore below the cone. slot(length,width). pocket(rect(w,l),depth). tag=name for edge history. shell(t,open=top,side=inward): positive wall, inward|outward, sharp joins. open accepts a face name, faces(normal=(0,0,-1)) or [top,bottom]."
@@ -399,6 +409,12 @@ mod tests {
             assert!(crate::compile(source.into()).is_ok(), "{source}");
         }
         for source in [
+            "sweep([section(rect(3,2))],path([(0,0),(1,0)]))",
+            "sweep([station(rect(3,2),0),circle(1)],path([(0,0),(1,0)]))",
+            "sweep(circle(1),path([(0,0),(1,0)],closed=maybe))",
+            "sweep(circle(1),path([(0,0),(1,0)]),guide=[(0,1),(1,1)])",
+            "sweep(circle(1),path([(0,0),(1,0)]),twist=true)",
+            "loft([station(circle(1),0),station(circle(2),1)])",
             "cyl(h=3)",
             "cyl(1,3,2)",
             "cyl(d=2)",

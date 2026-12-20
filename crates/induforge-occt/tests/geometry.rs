@@ -231,3 +231,57 @@ fn perforated_loft_validates_all_tracks() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn guided_sweep_validates_paths_and_station_matrix_before_building() -> Result<()> {
+    let k = OcctKernel::new()?;
+    let profile = k.make(&Op::Circle(2.), &[], 0)?;
+    let path = SweepPath {
+        start: [0.; 3],
+        segments: vec![Segment::Line([0., 0., 15.])],
+        closed: false,
+    };
+    let sweep = |spine: SweepPath, stations| Op::GuidedSweep {
+        spine,
+        guide: None,
+        xdir: None,
+        twist_deg: -30.,
+        stations,
+        smooth: false,
+    };
+    for ts in [
+        vec![],
+        vec![0., 0.5],
+        vec![0., 1., 1.],
+        vec![0., f64::NAN, 1.],
+        vec![0.; 33],
+    ] {
+        let inputs = vec![&profile; ts.len()];
+        assert!(k.make(&sweep(path.clone(), ts), &inputs, 0).is_err());
+    }
+    let op = sweep(path.clone(), vec![0., 1.]);
+    assert!(k.make(&op, &[&profile], 0).is_err());
+    for segments in [
+        vec![],
+        vec![Segment::Line([1., 2., 3.]); 129],
+        vec![Segment::Line([0.; 3])],
+    ] {
+        assert!(
+            k.make(
+                &sweep(
+                    SweepPath {
+                        segments,
+                        ..path.clone()
+                    },
+                    vec![0.]
+                ),
+                &[&profile],
+                0
+            )
+            .is_err()
+        );
+    }
+    let result = k.make(&op, &[&profile, &profile], 0)?;
+    close(k.analyze(&result, true)?.volume, 60. * PI);
+    Ok(())
+}

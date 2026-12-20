@@ -14,6 +14,7 @@ $bytes = (Get-ChildItem $sdk -Recurse -File | Where-Object Extension -NE '.zip' 
 $plate = Get-Content -Raw -Encoding UTF8 "$root/examples/plate.iforge"
 $sector = Get-Content -Raw -Encoding UTF8 "$root/examples/sketch-sector.iforge"
 $tray = Get-Content -Raw -Encoding UTF8 "$root/examples/shell-tray.iforge"
+$elbow = Get-Content -Raw -Encoding UTF8 "$root/examples/tapered-elbow.iforge"
 $adapter = Get-Content -Raw -Encoding UTF8 "$root/examples/twin-reducer.iforge"
 $insert = Get-Content -Raw -Encoding UTF8 "$root/examples/machined-insert.iforge"
 $aperture = Get-Content -Raw -Encoding UTF8 "$root/examples/elliptic-aperture.iforge"
@@ -43,7 +44,7 @@ function Invoke-Protocol([string]$Method, [hashtable]$Parameters, [string]$Label
         if (!$data.result.isError -or $data.result.structuredContent.state_changed) { throw 'invalid design committed' }
         $stats.expectedFailures++
     } elseif ($data.result.isError) { throw $data.result.content[0].text }
-    if ($Label -in 'firstEval','edit','invalid','featuresCold','featuresWarm','compoundSlot','adjacency','externalFeatures','sketchDraft','sectorEdit','shellModel','loftPassages','assemblyBuild','assemblyEdit','assemblyInspect','motionPoses','motionPairs','coverBuild','coverEdit','coverMove','apertureBuild','apertureEdit','apertureInspect' -and !$messages.Contains($Label)) {
+    if ($Label -in 'firstEval','edit','invalid','featuresCold','featuresWarm','compoundSlot','adjacency','externalFeatures','sketchDraft','sectorEdit','shellModel','loftPassages','sweepBuild','sweepEdit','assemblyBuild','assemblyEdit','assemblyInspect','motionPoses','motionPairs','coverBuild','coverEdit','coverMove','apertureBuild','apertureEdit','apertureInspect' -and !$messages.Contains($Label)) {
         $messages[$Label] = $data.result.content[0].text
         $structured = ConvertTo-Json -InputObject $data.result.structuredContent -Depth 20 -Compress
         $structuredBytes[$Label] = [Text.Encoding]::UTF8.GetByteCount($structured)
@@ -124,6 +125,11 @@ try {
         $body = Invoke-Tool eval @{code=$adapter} loftPassages
         $net = [math]::PI * 36/3 * ((24*24 + 24*18 + 18*18) - 2*(6*6 + 6*4 + 4*4))
         if ([math]::Abs($body.parts.reducer.volume / $net - 1) -gt 1e-6) { throw 'Loft volume mismatch' }
+        $tube = Invoke-Tool eval @{code=$elbow} sweepBuild
+        $resized = Invoke-Tool eval @{set=@{bend=36;outlet=6}} sweepEdit
+        $unit = [math]::PI * [math]::PI * 1.5 / 2
+        if ([math]::Abs($tube.parts.reducer.volume/($unit*32*12.5)-1) -gt 1e-6 -or
+            [math]::Abs($resized.parts.reducer.volume/($unit*36*13.5)-1) -gt 1e-6) { throw 'Variable sweep volume mismatch' }
         $placed = Invoke-Tool eval @{code=$fixture} assemblyBuild
         if ($placed.assembly.instances -ne 3 -or $placed.assembly.dof -ne 2 -or $placed.rebuilt.Count -ne 2) { throw 'Assembly definition/instance mismatch' }
         $lifted = Invoke-Tool eval @{set=@{lift=3}} assemblyEdit

@@ -1,24 +1,16 @@
 #include "internal.hxx"
-#include <BRepAdaptor_Curve.hxx>
 #include <BRepAdaptor_Surface.hxx>
 #include <BRepAlgoAPI_Cut.hxx>
-#include <BRepBuilderAPI_MakeEdge.hxx>
-#include <BRepBuilderAPI_MakeWire.hxx>
-#include <BRepBuilderAPI_Transform.hxx>
 #include <BRepCheck_Analyzer.hxx>
 #include <BRepClass_FaceClassifier.hxx>
 #include <BRepExtrema_DistShapeShape.hxx>
 #include <BRepGProp.hxx>
-#include <BRepOffsetAPI_MakePipe.hxx>
 #include <BRepOffsetAPI_ThruSections.hxx>
 #include <BRepTools.hxx>
 #include <BRep_Builder.hxx>
-#include <TopoDS_Compound.hxx>
-#include <GC_MakeArcOfCircle.hxx>
 #include <GProp_GProps.hxx>
 #include <NCollection_List.hxx>
 #include <TopoDS_Wire.hxx>
-#include <gp_Ax3.hxx>
 
 // Exact planar loop classification, section construction, and surface queries.
 TopoDS_Face sectionFace(const TopoDS_Shape &shape) {
@@ -120,12 +112,8 @@ TopoDS_Face perforate(const std::vector<TopoDS_Face> &faces, const Policy &p) {
   return TopoDS::Face(result(1));
 }
 
-struct LoftBoundary {
-  TopoDS_Compound walls;
-  TopoDS_Shape first, last;
-};
 static TopoDS_Shape makeLoft(const std::vector<TopoDS_Face> &faces, bool ruled,
-                             const Policy &p, LoftBoundary *boundary) {
+                             const Policy &p, TrackBoundary *boundary) {
   check(faces.size() >= 2 && faces.size() <= 32, Status::Feature,
         "loft needs 2..32 sections");
   BRepOffsetAPI_ThruSections loft(true, ruled, p.fuzzy);
@@ -173,18 +161,23 @@ TopoDS_Shape loftRegions(const std::vector<TopoDS_Face> &faces, bool ruled,
             faces.size() / loops <= 32,
         Status::Feature, "invalid loft section matrix");
   const auto width = size_t(loops);
-  auto track = [&](size_t j, LoftBoundary *boundary) {
+  auto track = [&](size_t j, TrackBoundary *boundary) {
     std::vector<TopoDS_Face> column;
     for (size_t i = j; i < faces.size(); i += width)
       column.push_back(faces[i]);
     return makeLoft(column, ruled, p, boundary);
   };
+  return cutTracks(width, track, p, "loft");
+}
+
+TopoDS_Shape cutTracks(size_t width, const TrackBuilder &track, const Policy &p,
+                       const std::string &name) {
   auto volume = [&](const TopoDS_Shape &body) {
     const auto info = summary(body, true, p, true);
-    check(info[0] == 1, Status::Topology, "loft requires one solid per track");
+    check(info[0] == 1, Status::Topology, "expected one solid per track");
     return info[1];
   };
-  LoftBoundary boundary;
+  TrackBoundary boundary;
   const auto body = track(0, &boundary);
   const double stockVolume = volume(body);
   double removed = 0;
@@ -201,7 +194,7 @@ TopoDS_Shape loftRegions(const std::vector<TopoDS_Face> &faces, bool ruled,
     };
     if (!clear(boundary.walls))
       throw BridgeError(Status::Feature, "hole track " + std::to_string(j) +
-                                             " touches the outer loft wall");
+                                             " touches the outer " + name + " wall");
     size_t k = 0;
     for (const auto &other : tools) {
       ++k;
@@ -221,83 +214,17 @@ TopoDS_Shape loftRegions(const std::vector<TopoDS_Face> &faces, bool ruled,
   requireBoolean(cut);
   const auto result = cut.Shape();
   for (const auto &cap : {boundary.first, boundary.last}) {
+    if (cap.IsNull()) // A closed spine has no end caps.
+      continue;
     const auto &rim = cut.Modified(cap);
     check(rim.Extent() == 1 && rim.First().ShapeType() == TopAbs_FACE &&
               indexOf(rim.First(), TopAbs_WIRE).Extent() == int(width),
-          Status::Feature, "loft end cap is missing an opening");
+          Status::Feature, "end cap is missing an opening");
   }
   const double actual = stockVolume - volume(result);
   check(actual > p.volume &&
             std::abs(removed - actual) <=
                 p.volume + p.relative * removed + p.integration * stockVolume,
-        Status::Measurement, "loft holes not contained; volume mismatch");
+        Status::Measurement, "holes not contained; volume mismatch");
   return result;
-}
-
-// Input: optional local X (zero = deterministic default), start, line/arc
-// segments. Construct an open spine: never apply legacy profile auto-closing.
-TopoDS_Shape sweepSolid(const TopoDS_Face &profile, const Data &args,
-                        const Policy &p) {
-  auto point = [&](size_t k) {
-    return gp_Pnt(args.at(k), args.at(k + 1), args.at(k + 2));
-  };
-  gp_Pnt start = point(3), last = start;
-  gp_Dir first, previous;
-  BRepBuilderAPI_MakeWire spine;
-  int count = 0;
-  for (size_t i = 6; i < args.size();) {
-    bool arc = args.at(i++) != 0;
-    auto next = point(i);
-    i += 3;
-    TopoDS_Edge edge;
-    check(last.Distance(next) > p.length, Status::Feature,
-          "zero length path segment");
-    if (arc) {
-      auto end = point(i);
-      i += 3;
-      check(next.Distance(end) > p.length && last.Distance(end) > p.length,
-            Status::Feature, "coincident path arc points");
-      GC_MakeArcOfCircle curve(last, next, end);
-      check(curve.IsDone(), Status::Feature, "invalid path arc");
-      edge = BRepBuilderAPI_MakeEdge(curve.Value()).Edge();
-      next = end;
-    } else {
-      edge = BRepBuilderAPI_MakeEdge(last, next).Edge();
-    }
-    BRepAdaptor_Curve curve(edge);
-    gp_Pnt pos;
-    gp_Vec tangent;
-    curve.D1(curve.FirstParameter(), pos, tangent);
-    if (count == 0)
-      first = gp_Dir(tangent);
-    else if (!previous.IsEqual(gp_Dir(tangent), p.direction))
-      throw BridgeError(Status::Feature, "path is not tangent at segment " +
-                                             std::to_string(count + 1));
-    curve.D1(curve.LastParameter(), pos, tangent);
-    previous = gp_Dir(tangent);
-    spine.Add(edge);
-    check(spine.IsDone(), Status::Feature, "disconnected path");
-    ++count;
-    last = next;
-  }
-  check(count > 0 && count <= 128 && start.Distance(last) > p.length,
-        Status::Feature, "expected an open path of 1..128 segments");
-  auto wire = spine.Wire();
-  check(indexOf(wire, TopAbs_VERTEX).Extent() == count + 1, Status::Feature,
-        "repeated path vertices");
-  auto plane = BRepAdaptor_Surface(profile).Plane();
-  check(plane.Axis().Direction().IsParallel(gp::DZ(), p.direction) &&
-            plane.Contains(gp::Origin(), p.fuzzy),
-        Status::Feature, "sweep profile must use local XY");
-  gp_Vec x(args[0], args[1], args[2]);
-  if (x.SquareMagnitude() == 0)
-    x = std::abs(first.X()) < 0.99 ? gp_Vec(gp::DX()) : gp_Vec(gp::DY());
-  check(!first.IsParallel(gp_Dir(x), p.direction), Status::Feature,
-        "sweep xdir parallel to tangent");
-  gp_Trsf frame;
-  frame.SetDisplacement(gp_Ax3(), gp_Ax3(start, first, gp_Dir(x)));
-  auto section = BRepBuilderAPI_Transform(profile, frame, true).Shape();
-  BRepOffsetAPI_MakePipe sweep(wire, section);
-  check(sweep.IsDone(), Status::Feature, "sweep failed");
-  return sweep.Shape();
 }

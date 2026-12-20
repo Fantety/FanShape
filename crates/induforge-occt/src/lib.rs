@@ -7,6 +7,39 @@ pub use bridge::{OcctKernel, Shape};
 use induforge_kernel::*;
 use std::path::Path;
 
+fn encode_segments(v: &mut Vec<f64>, p: &Point3, segs: &[Segment], path: bool) -> Result<()> {
+    v.extend(p);
+    for seg in segs {
+        match seg {
+            Segment::Line(p) => {
+                v.push(0.);
+                v.extend(p)
+            }
+            Segment::Ellipse {
+                center,
+                major,
+                minor,
+                angle,
+                start,
+                sweep,
+            } => {
+                if path {
+                    return Err("elliptic sweep paths are not supported".into());
+                }
+                v.extend([
+                    2., center[0], center[1], *major, *minor, *angle, *start, *sweep,
+                ]);
+            }
+            Segment::Arc(m, p) => {
+                v.push(1.);
+                v.extend(m);
+                v.extend(p)
+            }
+        }
+    }
+    Ok(())
+}
+
 impl Kernel for OcctKernel {
     type Shape = Shape;
     fn make(&self, op: &Op, input: &[&Shape], feature: u32) -> Result<Shape> {
@@ -48,36 +81,36 @@ impl Kernel for OcctKernel {
                         vec![],
                     )
                 };
-                v.extend(p);
-                for seg in segs {
-                    match seg {
-                        Segment::Line(p) => {
-                            v.push(0.);
-                            v.extend(p)
-                        }
-                        Segment::Ellipse {
-                            center,
-                            major,
-                            minor,
-                            angle,
-                            start,
-                            sweep,
-                        } => {
-                            if matches!(op, Op::Sweep { .. }) {
-                                return Err("elliptic sweep paths are not supported".into());
-                            }
-                            v.extend([
-                                2., center[0], center[1], *major, *minor, *angle, *start, *sweep,
-                            ]);
-                        }
-                        Segment::Arc(m, p) => {
-                            v.push(1.);
-                            v.extend(m);
-                            v.extend(p)
-                        }
-                    }
-                }
+                encode_segments(&mut v, p, segs, matches!(op, Op::Sweep { .. }))?;
                 (name, v)
+            }
+            Op::GuidedSweep {
+                spine,
+                guide,
+                xdir,
+                twist_deg,
+                stations,
+                smooth,
+            } => {
+                if guide
+                    .as_ref()
+                    .is_some_and(|g| g.closed != spine.closed || xdir.is_some())
+                {
+                    return Err("guide must match spine closure and excludes xdir".into());
+                }
+                let mut v = xdir.unwrap_or_default().to_vec();
+                v.extend([
+                    spine.closed as u8 as f64,
+                    *twist_deg,
+                    *smooth as u8 as f64,
+                    stations.len() as f64,
+                ]);
+                v.extend(stations);
+                for path in std::iter::once(spine).chain(guide) {
+                    v.push(path.segments.len() as f64);
+                    encode_segments(&mut v, &path.start, &path.segments, true)?;
+                }
+                (Operation::GuidedSweep, v)
             }
             Op::Extrude(v) => (Operation::Extrude, v.to_vec()),
             Op::Place { origin, u, v } => {

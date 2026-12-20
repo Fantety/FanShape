@@ -21,6 +21,7 @@ fn order<S>(
     loops: &mut Boundaries<S>,
     ids: Option<&Value>,
     index: usize,
+    station: bool,
 ) -> Result<Correspondence> {
     let holes = &mut loops.holes;
     if let Some(ids) = ids {
@@ -39,7 +40,14 @@ fn order<S>(
                 .position(|(names, _)| names.iter().any(|n| n == name))
             else {
                 return Err(Error::selection(
-                    &format!("loft.sections[{index}].holes[{pos}]/{name}"),
+                    &format!(
+                        "{}[{index}].holes[{pos}]/{name}",
+                        if station {
+                            "sweep.profile"
+                        } else {
+                            "loft.sections"
+                        }
+                    ),
                     0,
                     holes.iter().map(|(names, _)| names[0].clone()),
                     "inspect sketch regions; use one boundary curve per inner loop",
@@ -67,9 +75,16 @@ fn order<S>(
 }
 
 impl<K: Kernel> Builder<'_, K> {
-    fn loft_row(&self, section: &Value, index: usize) -> Result<(Correspondence, Vec<K::Shape>)> {
+    fn section_row(
+        &self,
+        section: &Value,
+        index: usize,
+    ) -> Result<(Correspondence, Vec<K::Shape>)> {
         let c = section.call()?;
-        let (profile, frame, ids) = if c.name == "section" {
+        let station = c.name == "station";
+        let (profile, frame, ids) = if station {
+            (c.arg("profile")?, None, c.args.get("holes"))
+        } else if c.name == "section" {
             (
                 c.arg("profile")?,
                 crate::datum::read(c)?,
@@ -79,10 +94,15 @@ impl<K: Kernel> Builder<'_, K> {
             (section, None, None)
         };
         let (mut loops, local) = self.boundaries(profile, true)?;
+        if station && local.is_some() {
+            return Err(invalid(
+                "sweep stations require local XY profiles without a sketch frame",
+            ));
+        }
         if frame.is_some() && local.is_some() {
             return Err(invalid("section frame conflicts with sketch frame"));
         }
-        let key = order(&mut loops, ids, index)?;
+        let key = order(&mut loops, ids, index, station)?;
         let row = std::iter::once(loops.outer)
             .chain(loops.holes.into_iter().map(|(_, s)| s))
             .map(|s| match frame.or(local) {
@@ -92,19 +112,16 @@ impl<K: Kernel> Builder<'_, K> {
             .collect::<Result<Vec<_>>>()?;
         Ok((key, row))
     }
-    pub(super) fn loft(&self, c: &Call) -> Result<K::Shape> {
-        let sections = c.arg("sections")?.list()?;
+    pub(super) fn section_matrix(&self, sections: &[Value]) -> Result<Vec<K::Shape>> {
         let n = sections.len();
-        if !(2..=32).contains(&n) {
-            return Err(invalid("loft requires 2..32 sections"));
-        }
         let mut faces = Vec::new();
         let mut expected = None;
         for (i, section) in sections.iter().enumerate() {
             let line = section.call()?.line;
+            let label = section.call()?.name.as_str();
             let (key, row) = self
-                .loft_row(section, i)
-                .map_err(|e| e.at(line, "section"))?;
+                .section_row(section, i)
+                .map_err(|e| e.at(line, label))?;
             if let Some((width, ref first)) = expected {
                 if row.len() != width {
                     return Err(hole_error(format!(
@@ -112,12 +129,12 @@ impl<K: Kernel> Builder<'_, K> {
                         width - 1,
                         row.len() - 1
                     ))
-                    .at(line, "section"));
+                    .at(line, label));
                 }
                 if *first != key {
                     return Err(
                         hole_error(format!("section {i}: ambiguous hole correspondence"))
-                            .at(line, "section"),
+                            .at(line, label),
                     );
                 }
             } else {
@@ -126,6 +143,15 @@ impl<K: Kernel> Builder<'_, K> {
             }
             faces.extend(row);
         }
+        Ok(faces)
+    }
+    pub(super) fn loft(&self, c: &Call) -> Result<K::Shape> {
+        let sections = c.arg("sections")?.list()?;
+        let n = sections.len();
+        if !(2..=32).contains(&n) {
+            return Err(invalid("loft requires 2..32 sections"));
+        }
+        let faces = self.section_matrix(sections)?;
         let ruled = c.symbol("ruled", "false")? == "true";
         let loops = faces.len() / n;
         let op = if loops == 1 {

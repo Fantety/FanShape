@@ -1415,3 +1415,76 @@ fn motion_is_read_only_across_sessions_worker_replay_and_cli() {
     let output: Json = serde_json::from_slice(&cli.stdout).unwrap();
     assert_eq!(output["frames"], sample["frames"]);
 }
+
+#[test]
+fn variable_sweep_survives_exchange_rejected_edits_and_rollback() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let mut m = Mcp::new(root);
+    let help = m.call("inspect", json!({"topic":"profiles"}));
+    for name in [
+        "station(profile,t,holes?)",
+        "closed?",
+        "guide?",
+        "twist?",
+        "smooth?",
+    ] {
+        assert!(help["spec"].as_str().unwrap().contains(name), "{help}");
+    }
+    let elbow = include_str!("../../../examples/tapered-elbow.iforge");
+    let first = m.call("eval", json!({"code":elbow}));
+    assert_eq!(first["revision"], 1, "{first}");
+    m.call("tx", json!({"action":"checkpoint","tag":"elbow"}));
+    let bad = m.call("eval", json!({"set":{"bend":4},"out":["bad.step"]}));
+    assert_eq!(bad["state_changed"], false, "{bad}");
+    assert_eq!(bad["revision"], 1);
+    assert!(!root.join("bad.step").exists());
+    let good = m.call(
+        "eval",
+        json!({"set":{"outlet":6,"bend":36},"out":["tube.step","tube.brep","tube.iforge"]}),
+    );
+    assert_eq!(good["revision"], 2, "{good}");
+    let current = m.call("inspect", json!({"part":"reducer"}));
+    assert_eq!(
+        current["parts"]["reducer"]["volume"],
+        good["parts"]["reducer"]["volume"]
+    );
+    let expected = std::f64::consts::PI.powi(2) * 18. * 1.5 * (9. + 6. - 1.5);
+    for file in ["tube.step", "tube.brep"] {
+        let r = m.call(
+            "inspect",
+            json!({"file":file,"query":{"kind":"faces","type":"plane","wires":2}}),
+        );
+        assert_eq!(r["revision"], 2);
+        assert_eq!(r["count"], 2, "{r}");
+        let summary = &r["members"][0]["summary"];
+        assert!((summary["volume"].as_f64().unwrap() / expected - 1.).abs() < 1e-6);
+        assert!(
+            (summary["area"].as_f64().unwrap()
+                / current["parts"]["reducer"]["area"].as_f64().unwrap()
+                - 1.)
+                .abs()
+                < 1e-6
+        );
+        assert!(
+            r["faces"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|cap| (cap["centroid"][2].as_f64().unwrap() - 36.).abs() < 0.001)
+        );
+    }
+    let cli = Command::new(EXE)
+        .current_dir(root)
+        .args(["lint", "tube.iforge", "--json"])
+        .output()
+        .unwrap();
+    assert!(cli.status.success(), "{:?}", cli.stdout);
+    let cli: Json = serde_json::from_slice(&cli.stdout).unwrap();
+    assert_eq!(cli["parts"], current["parts"]);
+    assert_eq!(
+        m.call("tx", json!({"action":"rollback","tag":"elbow"}))["revision"],
+        3
+    );
+    assert_eq!(m.call("inspect", json!({}))["parts"], first["parts"]);
+}

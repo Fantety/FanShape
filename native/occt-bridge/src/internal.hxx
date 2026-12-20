@@ -7,6 +7,8 @@
 #include <TopTools_ShapeMapHasher.hxx>
 #include <TopoDS.hxx>
 #include <TopoDS_Face.hxx>
+#include <TopoDS_Compound.hxx>
+#include <functional>
 #include <algorithm>
 #include <cmath>
 #include <gp_Pln.hxx>
@@ -74,6 +76,13 @@ class BRepBuilderAPI_MakeShape;
 Shape history(BRepBuilderAPI_MakeShape &, const Shape &, unsigned,
               const Shape *tool = nullptr);
 Shape shellSolid(const Shape &, const Data &, unsigned, const Policy &);
+struct TrackBoundary {
+  TopoDS_Compound walls;
+  TopoDS_Shape first, last;
+};
+using TrackBuilder = std::function<TopoDS_Shape(size_t, TrackBoundary *)>;
+TopoDS_Shape cutTracks(size_t, const TrackBuilder &, const Policy &,
+                       const std::string &);
 TopoDS_Shape loftRegions(const std::vector<TopoDS_Face> &, bool ruled,
                          double loops, const Policy &);
 void requireBoolean(const BRepAlgoAPI_Algo &, Shape *result = nullptr);
@@ -88,6 +97,8 @@ Data nesting(const std::vector<TopoDS_Face> &, const Policy &);
 TopoDS_Face perforate(const std::vector<TopoDS_Face> &, const Policy &);
 TopoDS_Shape loftSolid(const std::vector<TopoDS_Face> &, bool ruled,
                        const Policy &);
+TopoDS_Shape guidedSweep(const std::vector<TopoDS_Face> &, const Data &,
+                         const Policy &);
 TopoDS_Shape sweepSolid(const TopoDS_Face &, const Data &, const Policy &);
 Data overlayQuery(Operation op, const TopoDS_Shape &, const TopoDS_Shape &,
                   const Data &, const Policy &, bool detailed);

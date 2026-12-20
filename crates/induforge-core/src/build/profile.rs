@@ -29,28 +29,111 @@ impl<K: Kernel> Builder<'_, K> {
         }
         self.translate(&shape, frame.origin())
     }
-    pub(super) fn sweep(&self, c: &Call) -> Result<K::Shape> {
-        let path = c.arg("path")?.call()?;
+    fn sweep_path(&self, path: &Call) -> Result<k::SweepPath> {
         let points = path.arg("points")?.list()?;
         if !(2..=129).contains(&points.len()) {
             return Err(invalid("path needs a start and 1..128 segments").at(path.line, "path"));
         }
         self.charge(points.len() * points.len())?;
         let (start, segments) = segments(points, point)?;
+        Ok(k::SweepPath {
+            start,
+            segments,
+            closed: path.symbol("closed", "false")? == "true",
+        })
+    }
+    pub(super) fn sweep(&self, c: &Call) -> Result<K::Shape> {
+        let spine = self.sweep_path(c.arg("path")?.call()?)?;
+        let guide = c
+            .args
+            .get("guide")
+            .map(|v| self.sweep_path(v.call()?))
+            .transpose()?;
         let xdir = c.args.get("xdir").map(point).transpose()?;
         if xdir.is_some_and(|[x, y, z]| x.hypot(y).hypot(z) < k::TOL.fuzzy) {
             return Err(invalid("sweep xdir must be nonzero"));
         }
-        let face = self.profile(c.arg("profile")?, true)?;
-        self.op(
-            Op::Sweep {
-                start,
-                segments,
-                xdir,
-            },
-            &[&face.0],
-            0,
-        )
+        if let Some(g) = &guide
+            && (xdir.is_some() || g.closed != spine.closed)
+        {
+            return Err(invalid(
+                "guide defines local X instead of xdir; both paths must have the same closed flag",
+            ));
+        }
+        let twist_deg = c.default_num("twist", 0.)?;
+        if twist_deg.abs() > 1440. {
+            return Err(invalid("sweep twist must be within ±1440 degrees"));
+        }
+        let smooth = c.symbol("smooth", "false")? == "true";
+        let profile = c.arg("profile")?;
+        let (stations, faces) = if let Value::List(items) = profile {
+            if !(2..=32).contains(&items.len()) || spine.closed {
+                return Err(invalid(
+                    "variable sweep needs 2..32 stations on an open path",
+                ));
+            }
+            let positions = items
+                .iter()
+                .map(|v| v.call()?.num("t"))
+                .collect::<Result<Vec<_>>>()?;
+            if positions[0] != 0.
+                || positions.last() != Some(&1.)
+                || positions.windows(2).any(|pair| pair[0] >= pair[1])
+            {
+                return Err(invalid(
+                    "station t must increase strictly from 0 to 1 (arc length fraction)",
+                ));
+            }
+            (positions, self.section_matrix(items)?)
+        } else {
+            if smooth {
+                return Err(invalid("smooth requires a list of sweep stations"));
+            }
+            if !spine.closed && guide.is_none() && twist_deg == 0. {
+                let face = self.profile(profile, true)?;
+                return self.op(
+                    Op::Sweep {
+                        start: spine.start,
+                        segments: spine.segments,
+                        xdir,
+                    },
+                    &[&face.0],
+                    0,
+                );
+            }
+            let (loops, frame) = self.boundaries(profile, true)?;
+            if frame.is_some() {
+                return Err(invalid(
+                    "sweep requires a local XY profile without a sketch frame",
+                ));
+            }
+            (
+                vec![0.],
+                std::iter::once(loops.outer)
+                    .chain(loops.holes.into_iter().map(|(_, s)| s))
+                    .collect(),
+            )
+        };
+        self.charge(
+            faces.len()
+                * (spine.segments.len()
+                    + guide.as_ref().map_or(0, |g| g.segments.len())
+                    + (twist_deg.abs() / 45.).ceil() as usize),
+        )?;
+        let op = Op::GuidedSweep {
+            spine,
+            guide,
+            xdir,
+            twist_deg,
+            stations,
+            smooth,
+        };
+        let inputs = faces.iter().collect::<Vec<_>>();
+        self.op(op, &inputs, 0)
+            .map_err(|mut e| {
+                e.suggestion = "check path tangency, guide projection, seam rotation and matching station edges/holes; reduce section size or twist".into();
+                e
+            })
     }
     pub(super) fn extrude_region(
         &self,

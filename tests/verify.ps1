@@ -6,6 +6,7 @@ $manifest = Get-Content -Raw -Encoding UTF8 -LiteralPath "$Package/manifest.json
 $required = @('LICENSE','licenses/LICENSE_LGPL_21.txt','SKILL.md','README.md','README.zh-CN.md','verify.ps1','examples/plate.iforge','examples/shell-tray.iforge','examples/twin-reducer.iforge','examples/fixture.iforge','examples/projected-cover.iforge',
               'examples/elliptic-aperture.iforge','examples/elliptic-lug.iforge','examples/elliptic-fixture.iforge',
               'examples/indexing-lever.iforge','examples/linear-stage.iforge',
+              'examples/guided-rotor.iforge','examples/tapered-elbow.iforge',
               'docs/ForgeScript.md','docs/Agent.md',
               'docs/Build.md','grammar/ForgeScript.ebnf','licenses/cargo.json','licenses/OCCT_LGPL_EXCEPTION.txt','mcp-config.example.json')
 switch ($manifest.kind) {
@@ -105,6 +106,17 @@ try {
         $base = $example.BaseName
         $result = Invoke-ForgeCheck @('eval',$example.FullName,'--out',"$base.step",'--out',"$base.brep",'--out',"$base.stl",'--out',"$base.png",'--out',"$base.iforge")
         if (!$result.valid -or $result.exports.Count -ne 5) { throw "Export failed for $base" }
+        if ($base -eq 'guided-rotor') {
+            if ($result.assembly.instances -ne 8 -or $result.assembly.definitions.Count -ne 3 -or
+                [math]::Abs($result.parts.vane_a.volume/$result.parts.vane_f.volume-1) -gt 1e-6 -or
+                [math]::Abs($result.parts.seal.volume/(2*[math]::PI*[math]::PI*8*1.2*1.2)-1) -gt 1e-6) {
+                throw 'Guided rotor or closed seal mismatch'
+            }
+        }
+        if ($base -eq 'tapered-elbow') {
+            $net = [math]::PI*[math]::PI*16*1.5*(9+5-1.5)
+            if ([math]::Abs($result.parts.reducer.volume/$net-1) -gt 1e-6) { throw 'Tapered elbow volume mismatch' }
+        }
         foreach ($path in $result.exports) { if ((Get-Item -LiteralPath $path).Length -lt 16) { throw "Empty file $path" } }
         $rebuilt = Invoke-ForgeCheck @('inspect',"$base.iforge")
         foreach ($part in $result.parts.PSObject.Properties) {

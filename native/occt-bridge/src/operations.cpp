@@ -240,7 +240,8 @@ void dispatch(Reply *res, Operation op, const Shape *const *input, size_t n,
     check(n == 1, Status::Feature, "shell expects one operand");
     result = shellSolid(shape(0), args, tag, policy);
   } else if (op == Operation::nesting || op == Operation::perforate ||
-             op == Operation::loft || op == Operation::loft_regions) {
+             op == Operation::loft || op == Operation::loft_regions ||
+             op == Operation::guided_sweep) {
     std::vector<TopoDS_Face> faces;
     for (size_t i = 0; i < n; ++i)
       faces.push_back(sectionFace(shape(i).body));
@@ -248,6 +249,8 @@ void dispatch(Reply *res, Operation op, const Shape *const *input, size_t n,
       data = nesting(faces, policy);
     else if (op == Operation::perforate)
       s = perforate(faces, policy);
+    else if (op == Operation::guided_sweep)
+      s = guidedSweep(faces, args, policy);
     else if (op == Operation::loft_regions)
       s = loftRegions(faces, v(0) != 0, v(1), policy);
     else

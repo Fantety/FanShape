@@ -151,6 +151,19 @@ induforge inspect supplier.step --member 1 --sha256 $digest --query '{"kind":"fa
 
 此例应有两个端面，各含一个外环和两个孔环。端面环数不能单独证明孔道对应；建模时还检查孔道之间及与外侧壁的间隙。变径孔不属于 `features` 的标准直孔，不要以直孔数量代替开口检查。见 `topic=profiles`。
 
+## 扫掠选型和复核
+
+只知道若干世界基准截面用 `loft`；中心线必须经过指定路线时用 `sweep`。先读 `topic=profiles`。变截面按归一化**弧长**放置 `station`，不要把站点位置写成世界高度。`guide` 控制局部 X，不能再给 `xdir`；`twist` 在导轨方向上叠加。完整语义见[造型手册](ForgeScript.md#导轨扭转与变截面)。
+
+```jsonl
+{"name":"eval","arguments":{"file":"examples/tapered-elbow.iforge","set":{"bend":36,"outlet":6},"out":["tube.step"]}}
+{"name":"inspect","arguments":{"file":"tube.step","query":{"kind":"faces","type":"plane","wires":2}}}
+```
+
+[变径弯管](../examples/tapered-elbow.iforge)应有两个环形端面，质心为 `(0,0,0)`、`(36,0,36)`，外法向分别是 −X、+Z。净体积可按 `π² × 36/2 × 1.5 × (9+6−1.5)` mm³ 核对。形状出错时先检查弯曲半径是否覆盖内弯侧的整个截面，再查环起点、边序和孔道对应。对扭转件，用 `adjacency` 的中间边界端点或 `section` 截面复核，不能仅看端面和体积。闭合扫掠显式回到起点，并检查首尾切向和剩余转角。
+
+[六叶转子](../examples/guided-rotor.iforge)中 `pitch` 驱动同一个叶片定义的总扭角。按 `vane_a` 等实例名检查或导出；改参后通过 `assembly` 确认位姿及分色，不要把零件定义重复加入场景。
+
 ## 关联改参与增量求解
 
 在同一个 MCP 会话中运行[盖板示例](../examples/projected-cover.iforge)。第一步同时建模和预览，第二步改变上游孔距与中心孔直径，最后检查下游草图：

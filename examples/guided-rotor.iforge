@@ -1,0 +1,30 @@
+# Six identical formed vanes, a hex hub and a separate face seal.
+param pitch = 32
+param tip = 10
+param bend = 20
+param seal_r = 8
+let edge = 14 / sqrt(3)
+let hex = polygon([(14,-edge),(14,edge),(0,2*edge),(-14,edge),(-14,-edge),(0,-2*edge)])
+part hub = extrude(hex,20,z0=-10) | hole(d=10)
+part ring = sweep(circle(1.2),path([(seal_r,0,11.2),
+    arc((0,seal_r,11.2),(-seal_r,0,11.2)),arc((0,-seal_r,11.2),(seal_r,0,11.2))],closed=true))
+let spine = path([(14,0,0),(22,0,0),arc((22+0.6*bend,0.2*bend,0),(22+bend,bend,0))])
+let rail = path([(14,0,8),(22,0,8),arc((22+0.6*bend,0.2*bend,8),(22+bend,bend,8))])
+part vane = sweep([station(rect(18,3),0),station(rect(16,2.5),0.4),station(rect(tip,1.5),1)],
+    spine,guide=rail,twist=pitch,smooth=true)
+instance core = place(hub)
+instance seal = place(ring)
+instance vane_a = place(vane)
+instance vane_b = place(vane,axis=z,angle=60)
+instance vane_c = place(vane,axis=z,angle=120)
+instance vane_d = place(vane,axis=z,angle=180)
+instance vane_e = place(vane,axis=z,angle=240)
+instance vane_f = place(vane,axis=z,angle=300)
+mate fix_core = ground(core)
+mate fix_seal = ground(seal)
+mate fix_a = ground(vane_a)
+mate fix_b = ground(vane_b)
+mate fix_c = ground(vane_c)
+mate fix_d = ground(vane_d)
+mate fix_e = ground(vane_e)
+mate fix_f = ground(vane_f)

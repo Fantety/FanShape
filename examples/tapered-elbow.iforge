@@ -1,0 +1,11 @@
+# Taper over the actual arc length of a 90-degree bend, not its chord.
+param bend = 32
+param inlet = 9
+param outlet = 5
+param wall = 1.5
+let large = sketch([pt(o,0,0)],[scircle(rim,o,inlet),scircle(bore,o,inlet-wall)],
+    [fix(o,0,0),radius(rim,inlet),radius(bore,inlet-wall)])
+let small = sketch([pt(o,0,0)],[scircle(port,o,outlet-wall),scircle(edge,o,outlet)],
+    [fix(o,0,0),radius(edge,outlet),radius(port,outlet-wall)])
+let route = path([(0,0,0),arc((0.6*bend,0,0.2*bend),(bend,0,bend))])
+part reducer = sweep([station(large,0),station(small,1)],route,smooth=true)

@@ -29,7 +29,7 @@ comment     = "#", { ? any UTF-8 character except LF ? } ;
 sketch_op   = "sketch" | "pt" | "segment" | "sarc" | "scircle" | "region"
               | "sellipse" | "selliptic_arc"
               | "project" | "project_boundary" | "project_edge" ;
-section_op  = "ellipse" | "datum" | "section" | "path" | "sweep" | "loft" ;
+section_op  = "ellipse" | "datum" | "section" | "station" | "path" | "sweep" | "loft" ;
 shell_op    = "shell" | "faces" ;
 assembly_op = "place" | "ground" | "mate_point" | "mate_plane" | "mate_axis"
             | "mate_parallel" | "mate_angle" | "mate_offset" | joint_op ;
@@ -96,8 +96,16 @@ constraint_op = "fix" | "coincident" | "horizontal" | "vertical"
 
 (* datum(origin,[u],[v]), section(profile,[frame],[origin],[u],[v],[holes]);
    frame is a datum, mutually exclusive with inline origin/u/v.
-   path(points) has a start and 1..128 tangent line or three-point arc
-   segments. It must be open. sweep(profile,path,[xdir],[at],[z0]).
+   path(points,[closed]) has a start and 1..128 tangent line or three-point
+   arc segments. Default open. A closed path must explicitly return with G1.
+   sweep(profile,path,[xdir],[at],[z0],[guide],[twist],[smooth]).
+   guide is a path with the same closure flag and replaces xdir. twist is
+   a signed total in degrees, distributed over arc length. Closed paths
+   need matching final and initial frames and a single local XY profile.
+   On open paths profile may instead be a list of 2..32 station(profile,t,
+   [holes]) calls. Fractions t increase strictly from 0 to 1. Match ordered
+   local XY edges and hole tracks as below. smooth=true eases the profile
+   interpolation at every station; it does not modify twist or guide.
    loft(sections,[ruled],[at],[z0]) accepts 2..32 section, sketch or
    region expressions with the same hole count. ruled defaults to false.
    Match a single hole implicitly or multiple holes by identical sets of
