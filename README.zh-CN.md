@@ -5,9 +5,8 @@
 InduForge 是面向 AI Agent 的无界面参数化 CAD 工具。通过 Skill、命令行或 MCP 在本地创建、检查和导出机械零件与装配体。
 
 <p align="center">
-  <a href="docs/images/fixture.png"><img src="docs/images/fixture.png" alt="定位夹具装配" width="30%"></a>
-  <a href="docs/images/shell-loft.png"><img src="docs/images/shell-loft.png" alt="薄壁壳体与双通道放样" width="30%"></a>
-  <a href="docs/images/machined-insert.png"><img src="docs/images/machined-insert.png" alt="带孔、槽和型腔的镶件" width="30%"></a>
+  <a href="docs/images/enclosure-assembled.png"><img src="docs/images/enclosure-assembled.png" alt="装好上盖的电子设备外壳" width="49%"></a>
+  <a href="docs/images/enclosure-interior.png"><img src="docs/images/enclosure-interior.png" alt="开盖后的电路板、散热片和连接器" width="49%"></a>
 </p>
 
 ## 功能

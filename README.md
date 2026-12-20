@@ -5,9 +5,8 @@
 InduForge is a headless parametric CAD tool for AI agents. Create, inspect, and export mechanical parts and assemblies locally using an Agent Skill, the CLI, or the MCP server.
 
 <p align="center">
-  <a href="docs/images/fixture.png"><img src="docs/images/fixture.png" alt="Locating fixture assembly" width="30%"></a>
-  <a href="docs/images/shell-loft.png"><img src="docs/images/shell-loft.png" alt="Thin-walled housing and dual-channel loft" width="30%"></a>
-  <a href="docs/images/machined-insert.png"><img src="docs/images/machined-insert.png" alt="Machined insert with holes, slots, and pockets" width="30%"></a>
+  <a href="docs/images/enclosure-assembled.png"><img src="docs/images/enclosure-assembled.png" alt="Electronics enclosure with the cover installed" width="49%"></a>
+  <a href="docs/images/enclosure-interior.png"><img src="docs/images/enclosure-interior.png" alt="Open enclosure showing the circuit board, heat sinks, and connectors" width="49%"></a>
 </p>
 
 ## Features
