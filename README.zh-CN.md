@@ -22,12 +22,12 @@ FanShape 是面向 AI Agent 的无界面参数化 CAD 工具。通过 Skill、�
 
 | 平台 | 完整 Skill | CLI / MCP 便携包 |
 |---|---|---|
-| Windows x64 | [ZIP](https://github.com/Fantety/FanShape/releases/download/v0.1.1/FanShape-0.1.1-windows-x64-skill.zip) | [ZIP](https://github.com/Fantety/FanShape/releases/download/v0.1.1/FanShape-0.1.1-windows-x64.zip) |
-| Linux x64（glibc） | [TAR.GZ](https://github.com/Fantety/FanShape/releases/download/v0.1.1/FanShape-0.1.1-linux-x64-skill.tar.gz) | [TAR.GZ](https://github.com/Fantety/FanShape/releases/download/v0.1.1/FanShape-0.1.1-linux-x64.tar.gz) |
-| macOS Apple Silicon | [TAR.GZ](https://github.com/Fantety/FanShape/releases/download/v0.1.1/FanShape-0.1.1-macos-arm64-skill.tar.gz) | [TAR.GZ](https://github.com/Fantety/FanShape/releases/download/v0.1.1/FanShape-0.1.1-macos-arm64.tar.gz) |
-| macOS Intel | [TAR.GZ](https://github.com/Fantety/FanShape/releases/download/v0.1.1/FanShape-0.1.1-macos-x64-skill.tar.gz) | [TAR.GZ](https://github.com/Fantety/FanShape/releases/download/v0.1.1/FanShape-0.1.1-macos-x64.tar.gz) |
+| Windows x64 | [ZIP](https://github.com/Fantety/FanShape/releases/download/v0.1.2/FanShape-0.1.2-windows-x64-skill.zip) | [ZIP](https://github.com/Fantety/FanShape/releases/download/v0.1.2/FanShape-0.1.2-windows-x64.zip) |
+| Linux x64（glibc） | [TAR.GZ](https://github.com/Fantety/FanShape/releases/download/v0.1.2/FanShape-0.1.2-linux-x64-skill.tar.gz) | [TAR.GZ](https://github.com/Fantety/FanShape/releases/download/v0.1.2/FanShape-0.1.2-linux-x64.tar.gz) |
+| macOS Apple Silicon | [TAR.GZ](https://github.com/Fantety/FanShape/releases/download/v0.1.2/FanShape-0.1.2-macos-arm64-skill.tar.gz) | [TAR.GZ](https://github.com/Fantety/FanShape/releases/download/v0.1.2/FanShape-0.1.2-macos-arm64.tar.gz) |
+| macOS Intel | [TAR.GZ](https://github.com/Fantety/FanShape/releases/download/v0.1.2/FanShape-0.1.2-macos-x64-skill.tar.gz) | [TAR.GZ](https://github.com/Fantety/FanShape/releases/download/v0.1.2/FanShape-0.1.2-macos-x64.tar.gz) |
 
-[发布说明 · v0.1.1](https://github.com/Fantety/FanShape/releases/tag/v0.1.1) · [SHA-256 校验清单](https://github.com/Fantety/FanShape/releases/download/v0.1.1/SHA256SUMS)
+[发布说明 · v0.1.2](https://github.com/Fantety/FanShape/releases/tag/v0.1.2) · [SHA-256 校验清单](https://github.com/Fantety/FanShape/releases/download/v0.1.2/SHA256SUMS)
 
 ## 使用
 
@@ -42,10 +42,11 @@ FanShape 是面向 AI Agent 的无界面参数化 CAD 工具。通过 Skill、�
 
 ```sh
 ./fanshape doctor --json
+./fanshape spec
 ./fanshape eval examples/plate.iforge --set width=160 --save plate.iforge --out plate.step --out plate.png
 ```
 
-第一条命令检查运行环境。第二条将安装板宽度从 120 mm 改为 160 mm，保存源文件、STEP 模型和 PNG 预览。
+`doctor` 检查运行环境，`spec` 列出功能主题。`eval` 将安装板宽度从 120 mm 改为 160 mm，保存源文件、STEP 模型和 PNG 预览。
 
 ### MCP
 

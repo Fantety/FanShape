@@ -1,0 +1,114 @@
+//! Shared by CLI spec and MCP inspect. The index is built from the same entries
+//! as the detailed help; operation signatures come from the parent registry.
+struct Topic {
+    name: &'static str,
+    summary: &'static str,
+    details: &'static str,
+}
+
+const TOPICS: &[Topic] = &[
+    Topic {
+        name: "core",
+        summary: "Parametric B-Rep solids: centered primitives and Boolean add, cut, intersect.",
+        details: "Right-handed, Z up, mm and degrees. One closed solid per part. Use at=(x,y,z) OR z0=bottom. cyl(r,h) or cyl(d=...,h=...).\n\
+            Example: param t=6; part p=box(80,60,t) | fillet(vertical,3) | hole(d=8)\n\
+            CLI: fanshape spec --topic NAME. MCP: inspect with {\"topic\":\"NAME\"} alone. No model needed. ? marks optional or alternative fields; | pipes a solid into a feature.\n\
+            Read-only queries: inspect with {\"query\":{\"kind\":\"features\"}} or CLI inspect SOURCE --query '{\"kind\":\"features\"}' --json. See inspection for scope and filters. Use structuredContent or CLI --json for full precision.",
+    },
+    Topic {
+        name: "parameters",
+        summary: "Expressions, dependencies, incremental edits, checkpoints and undo.",
+        details: "param width=80; let span=width-20; part p=box(width,40,6). # comments. Forward references OK; no cycles. + - * / ^ pi sqrt sin cos tan abs min max; trig takes degrees.\n\
+            eval code OR .iforge file replaces the whole design. Optional set replaces each named param expression with a numeric literal; keep derived formulas in let. CLI: eval p.iforge --set width=90 --save v2.iforge --json. Each call starts fresh.\n\
+            MCP: set alone edits the current revision. Returned parts are rebuilt parts or changed instances only; inspect {} for all. tx checkpoint/rollback require tag; undo/reset omit tag. Reset clears design, history and output tracking, not files. Save .iforge before disconnecting (topic=export).",
+    },
+    Topic {
+        name: "profiles",
+        summary: "Extrude, revolve, loft with holes, guided/twisted and variable-section sweeps.",
+        details: "Closed XY loops. circle requires r OR d. ellipse(major,minor,angle=0) uses semi-axes in mm (major >= minor > 0) and degrees from +X. profile([(0,0),line((5,0)),arc((6,2),(5,4)),(0,4)]). extrude(profile,h,axis=z) starts at 0. pocket and revolve require local z=0. revolve uses (radius,height), angle=360, axis=z.\n\
+            sweep(profile,path([start,line(end),arc(mid,end)])) uses local XY and a tangent spine. Initial X: project xdir normal to travel OR use guide=path(...) at equal arc-length fractions. twist adds signed rotation along travel (degrees, +/-1440). closed=true requires an explicit tangent return, matching frame and one fixed profile.\n\
+            On open paths replace profile with [station(rect(6,3),0),station(rect(4,2),1)] (2..32 increasing fractions including 0 and 1, same ordered edges and arc spans); smooth=true eases shape changes, not twist.\n\
+            loft([section(circle(4)),section(circle(2),datum((0,0,8)))],ruled=true) uses 2..32 sections. Loft sections and sweep stations need equal hole counts. One hole matches automatically; multiple holes match identical local curve ID sets or supply holes=[a,b] everywhere, one curve per hole in passage order. See topic=sketches for regions and inspection for section checks.",
+    },
+    Topic {
+        name: "sketches",
+        summary: "Constrain sketches, arcs and ellipses; project references, solve rigid groups and select regions. Inspect kind=sketch for drafts.",
+        details: "Local XY. let s=sketch([pt(o,0,0)],[scircle(c,o,4)],[fix(o,0,0),radius(c,5)]); part p=extrude(s,10). IDs are local. Optional origin,u,v or frame=datum(...) defines placement.\n\
+            references=[project(id,sourceSketch,pointOrCurve),project_boundary(prefix,sourceSketch,loopCurve),project_edge(id,solid,edges(...))] creates read-only construction geometry. Boundary names prefix_originalID. Select one analytic line, circle, ellipse or trimmed arc. Endpoints: id_a/id_b, center: id_center, ellipse tip: id_axis. Oblique circles become ellipses; edge-on conics fail. No instance poses or external geometry.\n\
+            sellipse and selliptic_arc take center and axis point IDs: their difference sets major radius and direction. initial seeds the minor radius. Drive major_radius, minor_radius and direction. equal_axes copies both radii, not orientation. Elliptic trims use eccentric anomaly, not polar angles. arc_length drives positive mm along sarc a to b (CCW unless clockwise=true), including major arcs.\n\
+            Seeds are not constraints. rigid([a,b,curve]) preserves the initial shape including listed radii. Include two distinct positions; fix one point and drive direction to place. dx/dy are signed b-a. direction is degrees. tangent side=left|right for directed line, internal=true for circles. parallel/perpendicular/collinear/equal_length take segments; angle is directed from a to b. concentric accepts circular or elliptic curves. equal_radius is circular only. on_curve and midpoint take point,curve. symmetric uses a segment axis.\n\
+            Inspect query {kind:sketch,name:s} on an active design or supply code OR file inside query for a draft. Check ready, dof, movable, equations and profile_error even on success. Closed loops only; even depths are material. Select region(s,outerCurveId) for multiple regions before extrusion or loft (topic=profiles).",
+    },
+    Topic {
+        name: "features",
+        summary: "Machine holes, counterbores, countersinks, slots and pockets; shell, fillet or chamfer. For recognition see inspection.",
+        details: "Pipe onto a solid. For hole/slot/pocket, at=(u,v) uses world workplane axes, not the translated part center. face: top(+X,+Y), bottom(+X,-Y), front(+X,+Z), back(+X,-Z), left(+Z,+Y), right(-Z,+Y). Feed inward.\n\
+            Keep entry strictly inside material, clear of edges and openings. depth=through (default) or positive mm with intact floor. Use cut for openings. hole: cbore diameter with cbdepth, or csink diameter with included angle (default 90) and a straight bore below the cone. Slot length includes caps and must exceed width. pocket(rect(w,l),depth) uses local z=0.\n\
+            shell(t,open=top,side=inward): positive wall, inward keeps exterior, outward keeps cavity, sharp joins. open accepts a unique extreme face, faces(normal=(0,0,-1)) or [top,bottom]. Set tag=name for edge history (topic=selectors); repeat at positions via topic=patterns.",
+    },
+    Topic {
+        name: "patterns",
+        summary: "Linear, rectangular and radial arrays; translate, rotate, mirror and align.",
+        details: "Use at=point, list or pattern (1..1024 distinct positions). Every tool must have an effect. linear starts at origin. grid spans dx,dy centered (total spans, not pitch). radial starts at angle=0 by default. Example: hole(d=5,at=grid(4,3,70,40)) (topic=features). rotate(axis,degrees); mirror plane normal; align(axis,min|center|max,value). Use topic=assembly for independent copies.",
+    },
+    Topic {
+        name: "selectors",
+        summary: "Filter edges and faces by geometry, dimensions, direction and edge history.",
+        details: "vertical horizontal top_outer top_inner bottom_outer bottom_inner top bottom all. edges(axis=z,length>20); type=line|circle|ellipse, major_radius/minor_radius filter elliptic edges, adjacent=plane|cylinder, from=tag matches any retained origin, unique=true requires one match. Numeric edge filters support < <= > >= =.\n\
+            Shell openings: named extreme planes or faces(normal=z,area=120) with unique=true by default; use unique=false for all matches. normal is directed, axis unsigned; use x/y/z or a triple. Inspect query kinds edges and faces for candidates (topic=inspection). Never reuse IDs across revisions.",
+    },
+    Topic {
+        name: "assembly",
+        summary: "Reuse instances, solve mates, check world poses, degrees of freedom and redundancy.",
+        details: "part pin=cyl(2,10); instance a=place(pin); instance b=place(pin,at=(10,0,0)); mate anchor=ground(a); mate join=mate_point(a,b,(0,0,5),(0,0,-5))\n\
+            Any instance makes all parts definitions only. Query/export by instance name. place rotates about local origin (axis z by default, degrees), then translates, or use frame=datum(...). Ungrounded poses are seeds. pa,pb local points (default origins); da,db local directions x/y/z or triples. Plane normals oppose; axis and parallel directions agree; flip=true reverses this. Plane offset and mate_offset measure B minus A along A direction in mm; mate_offset does not align. Angle 0..180 degrees.\n\
+            Inspect {kind:assembly} for poses, color_rgb, drift_dof, dof, redundant mates and residuals; part focuses an instance. Ground floating components as needed. Verify critical pairs separately via interference (topic=validation); see topic=motion for joints.",
+    },
+    Topic {
+        name: "motion",
+        summary: "Revolute, prismatic, cylindrical, spherical and planar joints; limits, synchronized drives and discrete interference.",
+        details: "mate hinge=revolute(base,arm,fa=datum((5,0,0)),angle=30,angle_limit=[0,120]). fa,fb are local frames (default identity). B relative to A: travel along Z, x/y in plane (mm), right-handed angle about Z (deg), spherical Rz(yaw) Ry(pitch) Rx(roll), pitch strictly inside +/-90. Omit coordinates for free DOF. Optional [min,max] limits per coordinate. See topic=assembly; read mates[name].joint.coordinates.\n\
+            Read-only query: {\"kind\":\"motion\",\"steps\":5,\"duration\":2,\"drives\":[{\"joint\":\"hinge\",\"coordinate\":\"angle\",\"from\":0,\"to\":120}],\"instances\":[\"arm\"],\"pairs\":[[\"arm\",\"stop\"]]}\n\
+            2..128 samples including endpoints; duration in positive seconds. 1..16 distinct drives override script coordinates. Use rate per second instead of to. instances filters returned poses only (steps x instances <=1024); steps x pairs <=128. No pairs means unchecked. Check first_issue, failed_ranges and remaining DOF; indices start at 0. Samples never commit or certify continuous clearance.",
+    },
+    Topic {
+        name: "inspection",
+        summary: "Read active or external STEP/STP/BREP: features, adjacency, faces, edges, section. Active pairs: distance and interference.",
+        details: "MCP: inspect {} for the active summary. To load .iforge use eval file; inspect file is external CAD only (64 MiB, 1..256 solids). CLI: inspect SOURCE --json accepts either. External files are read-only, never active. List members without query, then pass a 1-based member for multiple solids and optionally pin asset.sha256 as sha256. Do not combine external file with part, topic or lint.\n\
+            Query forms below are shorthand; send a JSON object, omit unused fields, never null. On one active part/instance or external member: structure, relations and thickness (topic=structure), features and adjacency. IDs scoped to revision/part or digest/member. Pages: offset 0, limit 1..128 (default 32); follow next_offset until null.\n\
+            {kind:features,type?,subtype?,detail?,unique?,offset?,limit?} recognizes geometry, unlike machining topic=features. Subtype matches kind within type: hole(through|blind|counterbore|countersink), slot(obround|rectangular), pocket(polygonal|profile), step(linear|shoulder), pattern(linear|rectangular|circular); or type=plane|cylinder|boss. Counts cover the solid. Compound hole: diameter=small, depth=total, recess_diameter/depth, angle_deg=included, termination=through|blind. Axis from start to end in mm. Pattern members match hole IDs. Slot length includes caps. Linear step height is shorter leg; shoulder height is radial. Plane datum=(origin,u,v); centroid need not lie inside. detail=true gives evidence for uncertain cylinders and world contour for closed cuts.\n\
+            {kind:adjacency,face?,offset?,limit?} returns neighbors and shared edges. Negative loop edge IDs mean reversed. Elliptic edges give major_radius, minor_radius, major_direction, start_param_deg and sweep_param_deg. Also on active geometry or an external member: {kind:faces,type?,normal?|axis?,radius?,x?,y?,z?,area?,wires?,unique?} (x/y/z filter centroid), {kind:edges}, {kind:section,axis?,offset?} (default Z, 0 mm).\n\
+            Active only: {kind:distance,a,b} or {kind:interference,a,b} (topic=validation), {kind:assembly} (topic=assembly), {kind:motion,...} (topic=motion). Active or draft: {kind:sketch,name,code?|file?} (topic=sketches).",
+    },
+    Topic {
+        name: "structure",
+        summary: "Find coaxial segments, hole systems, symmetry and repetitions; query relations and local wall thickness.",
+        details: "Read one active part/instance or external STEP/BREP member (topic=inspection). {kind:structure,mode?:compact|full} returns datums, coaxial segments, hole_systems (families, patterns and independent_centers), symmetries, repetitions, candidates and limitations. World mm/degrees. Full also checks up to 32 solid transforms and samples 64 wall points. Feature symmetry does not imply solid_check=verified. Check partial and limitations. Candidates are not fit specifications.\n\
+            {kind:relations,type?:coaxial|symmetry|hole_system|repetition|thickness,id?,mode?,detail?,unique?,offset?,limit?}; detail includes evidence, limit 1..128, default 32. Use id with mode=full to check one symmetry beyond the batch budget. Compound bore arrays reference folded axes via family.coaxial_refs; inspect relations for individual segments. IDs scoped to revision/part or digest/member.\n\
+            {kind:thickness,face:1,point:[x,y,z]} measures the first continuous material interval along the inward normal. Or omit point and request samples 1..256, optionally restricted to a face. min_sampled is not a global bound. Do not infer manufacturing history. Transfer verified dimensions into an independent design and verify clearance (topic=validation).",
+    },
+    Topic {
+        name: "validation",
+        summary: "Check topology, self-intersection, measurement error, warnings and interference.",
+        details: "One closed, finite, positive-volume solid per part. Builds check topology, self-intersection, measurements and feature constraints before commit. Inspect validation for numerical estimates and warnings, not manufacturing tolerances. Run inspect with lint=true separately from query (CLI: lint SOURCE --json) to repeat checks and compare cached measurements.\n\
+            Use two active names a,b without part: distance gives minimum distance; interference distinguishes separated, contact, penetrating and uncertain at one pose using distance (mm), common_volume and volume_error (mm³). Contact is tolerance-limited; zero distance alone does not rule out overlap. For joint samples see topic=motion. Failed builds do not commit; export failures are independent (topic=export).",
+    },
+    Topic {
+        name: "export",
+        summary: "Save editable .iforge, exact STEP/BREP, STL mesh and PNG previews.",
+        details: "Use eval out, MCP export paths or CLI export SOURCE --out PATH. Up to 16 outputs; create directories first. Use new names: existing targets may be replaced, but not the loaded input. .iforge always saves the full source. part filters only geometry and previews by visible part/instance (topic=assembly).\n\
+            .step/.stp and .brep exact, .stl mesh, .png quad (default)/front/back/left/right/top/iso, size 128..2048 (default 1024). PNG and STEP color by sorted visible name before filtering; BREP/STL omit styles.\n\
+            Check exports and failures separately. E_EXPORT can follow a commit; check revision and state_changed. Retry failed paths only: use export in the same MCP session, or reopen the saved revision/repeat inputs and overrides on CLI. Regenerate stale outputs after edits or rollback.",
+    },
+];
+
+pub(super) fn guide(name: &str) -> Option<String> {
+    let topic = TOPICS.iter().find(|t| t.name == name)?;
+    let mut text = format!("{}: {}\n{}", topic.name, topic.summary, topic.details);
+    if name == "core" {
+        for t in TOPICS.iter().filter(|t| t.name != name) {
+            text.push_str(&format!("\n{}: {}", t.name, t.summary));
+        }
+    }
+    Some(text)
+}

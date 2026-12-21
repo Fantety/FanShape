@@ -76,6 +76,203 @@ impl Drop for Mcp {
         let _ = self.child.wait();
     }
 }
+const SKILL: &str = include_str!("../../../skills/fanshape/SKILL.md");
+
+#[test]
+fn discover_guides_before_loading_a_design() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut m = Mcp::new(dir.path());
+    let cli = |args: &[&str]| {
+        let out = Command::new(EXE)
+            .current_dir(dir.path())
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        String::from_utf8(out.stdout).unwrap().replace("\r\n", "\n")
+    };
+    let help = cli(&["--help"]);
+    for command in ["doctor", "spec", "eval", "inspect", "lint", "export", "mcp"] {
+        let detail = cli(&[command, "--help"]);
+        let summary = detail.lines().next().unwrap();
+        assert!(!summary.is_empty() && help.contains(summary), "{detail}");
+    }
+    let index = cli(&["spec"]);
+    let topics: Vec<_> = SKILL
+        .lines()
+        .filter_map(|l| {
+            l.strip_prefix("| `")?
+                .split_once("` |")
+                .map(|(name, _)| name)
+        })
+        .collect();
+    let keys: Vec<_> = index
+        .lines()
+        .filter_map(|l| l.split_once(": ").map(|(k, _)| k))
+        .filter(|k| k.bytes().all(|b| b.is_ascii_lowercase()))
+        .collect();
+    assert_eq!(topics, keys);
+    assert!(topics.contains(&"core"));
+    for topic in topics {
+        let r = m.rpc(
+            "tools/call",
+            json!({"name":"inspect","arguments":{"topic":topic}}),
+        );
+        assert_eq!(r["structuredContent"]["revision"], 0);
+        let guide = cli(&["spec", "--topic", topic]);
+        assert_eq!(r["structuredContent"]["spec"], guide.trim_end());
+        assert_eq!(r["content"][0]["text"], guide.trim_end());
+        if topic == "core" {
+            assert_eq!(index, guide);
+        }
+    }
+    for (name, args, hint) in [
+        ("inspect", json!({"topic":"unknown"}), "topic=core"),
+        ("inspect", json!({}), "eval"),
+        ("inspect", json!({"file":"draft.iforge"}), "query.file"),
+        (
+            "inspect",
+            json!({"query":{"kind":"section","offest":2}}),
+            "topic=inspection",
+        ),
+        ("tx", json!({"action":"checkpoint"}), "tag"),
+    ] {
+        let r = m.call(name, args);
+        assert_eq!(r["state_changed"], false);
+        assert_eq!(r["revision"], 0);
+        assert!(
+            r["error"]["suggestion"].as_str().unwrap().contains(hint),
+            "{r}"
+        );
+    }
+}
+
+#[test]
+fn skill_examples_build_edit_check_and_export() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut m = Mcp::new(dir.path());
+    let block = |lang: &str| {
+        SKILL
+            .split_once(&format!("```{lang}"))
+            .unwrap()
+            .1
+            .split_once("```")
+            .unwrap()
+            .0
+            .trim()
+    };
+    let plate = m.call("eval", json!({"code":block("text")}));
+    assert_eq!(
+        plate["parts"]["plate"]["size"],
+        json!([80., 50., 8.]),
+        "{plate}"
+    );
+    m.call("tx", json!({"action":"reset"}));
+    for line in block("jsonl").lines() {
+        let r = m.rpc("tools/call", serde_json::from_str(line).unwrap());
+        assert_eq!(r["isError"], false, "{}", r["structuredContent"]);
+    }
+    for path in ["v2.iforge", "v2.step", "v2.png"] {
+        assert!(dir.path().join(path).is_file());
+    }
+    assert_eq!(
+        m.call("eval", json!({"file":"v2.iforge"}))["params"]["t"],
+        8.
+    );
+}
+
+#[test]
+fn advertised_queries_work_and_report_their_scope() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut m = Mcp::new(dir.path());
+    let tools = m.rpc("tools/list", json!({}));
+    let description = tools["tools"][1]["description"].as_str().unwrap();
+    let docs = ["inspection", "structure", "sketches", "assembly", "motion"]
+        .map(|topic| fanshape_lang::spec(topic).unwrap())
+        .join("\n");
+    let src = include_str!("../../../examples/indexing-lever.iforge");
+    let build = m.call("eval", json!({"code":src}));
+    assert_eq!(build["valid"], true);
+    for (args, expected) in [
+        (json!({"part":"stop","query":{"kind":"faces"}}), "faces"),
+        (json!({"part":"stop","query":{"kind":"edges"}}), "edges"),
+        (
+            json!({"part":"stop","query":{"kind":"section","offset":2}}),
+            "mm",
+        ),
+        (
+            json!({"part":"stop","query":{"kind":"adjacency"}}),
+            "adjacency",
+        ),
+        (
+            json!({"part":"stop","query":{"kind":"features"}}),
+            "features",
+        ),
+        (
+            json!({"part":"base","query":{"kind":"structure"}}),
+            "kind=relations",
+        ),
+        (
+            json!({"part":"base","query":{"kind":"relations"}}),
+            "relations",
+        ),
+        (
+            json!({"part":"stop","query":{"kind":"thickness","samples":2}}),
+            "not global",
+        ),
+        (
+            json!({"query":{"kind":"distance","a":"arm","b":"stop"}}),
+            "mm",
+        ),
+        (
+            json!({"query":{"kind":"interference","a":"arm","b":"stop"}}),
+            "mm³",
+        ),
+        (json!({"query":{"kind":"assembly"}}), "kind=motion"),
+        (
+            json!({"query":{"kind":"motion","drives":[{"joint":"hinge","coordinate":"angle","from":0,"to":20}],"steps":2,"duration":1}}),
+            "unchecked",
+        ),
+        (
+            json!({"query":{"kind":"sketch","name":"s","code":"let s=sketch([pt(o,0,0)],[scircle(c,o,4)])"}}),
+            "movable",
+        ),
+    ] {
+        let kind = args["query"]["kind"].as_str().unwrap();
+        assert!(
+            description
+                .split(|ch: char| !ch.is_ascii_alphabetic())
+                .any(|word| word == kind),
+            "{kind}"
+        );
+        assert!(
+            docs.contains(&format!("kind:{kind}")) || docs.contains(&format!(r#""kind":"{kind}""#)),
+            "{kind}"
+        );
+        let r = m.rpc("tools/call", json!({"name":"inspect","arguments":args}));
+        let data = &r["structuredContent"];
+        assert_eq!(r["isError"], false, "{kind}: {data}");
+        assert_eq!(data["revision"], build["revision"]);
+        let text = r["content"][0]["text"].as_str().unwrap();
+        assert!(
+            !text.is_empty() && text.contains(expected),
+            "{kind}: {text}"
+        );
+    }
+    let rejected = m.call(
+        "inspect",
+        json!({"query":{"kind":"motion","drives":[],"steps":2,"duration":1}}),
+    );
+    assert_eq!(rejected["error"]["code"], "E_BUDGET");
+    assert!(
+        rejected["error"]["suggestion"]
+            .as_str()
+            .unwrap()
+            .contains("topic=motion")
+    );
+    assert_eq!(m.call("inspect", json!({}))["parts"], build["parts"]);
+}
+
 #[test]
 fn end_to_end_session() {
     let dir = tempfile::tempdir().unwrap();
@@ -93,20 +290,14 @@ fn end_to_end_session() {
             .collect::<Vec<_>>(),
         ["eval", "inspect", "tx", "export"]
     );
-    for topic in [
-        "features",
-        "parameters",
-        "core",
-        "profiles",
-        "patterns",
-        "selectors",
-        "validation",
-        "export",
-    ] {
-        assert!(m.call("inspect", json!({"topic":topic}))["spec"].is_string());
-    }
     let r=m.rpc("tools/call",json!({"name":"eval","arguments":{"code":SOURCE,"size":256,"part":"a","out":["图纸.iforge","a.step","a.brep","a.stl","a.png"]}}));
     assert_eq!(r["isError"], false, "{}", r["structuredContent"]);
+    assert!(
+        r["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("full build")
+    );
     let first = &r["structuredContent"];
     assert_eq!(first["revision"], 1);
     assert_eq!(first["exports"].as_array().unwrap().len(), 5);
@@ -130,10 +321,20 @@ fn end_to_end_session() {
         assert_eq!(info.solids, 1);
         assert!((info.volume - (32. * 20. - 6.25 * std::f64::consts::PI) * 7.).abs() < 1e-6);
     }
-    assert_eq!(
-        m.call("inspect", json!({"lint":true}))["parts"],
-        first["parts"]
-    );
+    for lint in [false, true] {
+        let r = m.rpc(
+            "tools/call",
+            json!({"name":"inspect","arguments":{"lint":lint}}),
+        );
+        let text = r["content"][0]["text"].as_str().unwrap();
+        assert!(
+            text.contains("mm³") && text.contains("mm²") && !text.contains("measurement"),
+            "{text}"
+        );
+        assert_eq!(text.contains("deep check passed"), lint);
+        assert_eq!(r["structuredContent"]["parts"], first["parts"]);
+        assert!(r["structuredContent"]["validation"]["a"]["measurement"].is_object());
+    }
     assert_eq!(
         m.call(
             "inspect",
@@ -145,7 +346,13 @@ fn end_to_end_session() {
         m.call("tx", json!({"action":"checkpoint","tag":"good"}))["checkpoint"],
         "good"
     );
-    let d = m.call("eval", json!({"set":{"t":10}}));
+    let edit = m.rpc(
+        "tools/call",
+        json!({"name":"eval","arguments":{"set":{"t":10}}}),
+    );
+    let text = edit["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("delta") && text.contains("stale") && text.contains("inspect"));
+    let d = &edit["structuredContent"];
     assert_eq!(d["revision"], 2);
     assert_eq!(d["changed"]["t"], json!([6., 10.]));
     assert_eq!(d["stale"].as_array().unwrap().len(), 5);
@@ -181,10 +388,15 @@ fn end_to_end_session() {
     assert_eq!(m.call("inspect", json!({}))["parts"], first["parts"]);
     assert_eq!(m.call("tx", json!({"action":"undo"}))["revision"], 4);
     assert_eq!(m.call("inspect", json!({}))["params"]["t"], 10.);
-    let r = m.call(
-        "eval",
-        json!({"file":"图纸.iforge","set":{"t":12},"out":["图纸.iforge","again.step"]}),
+    let partial = m.rpc("tools/call", json!({"name":"eval","arguments":{"file":"图纸.iforge","set":{"t":12},"out":["图纸.iforge","again.step"]}}));
+    let text = partial["content"][0]["text"].as_str().unwrap();
+    assert!(
+        text.contains("committed")
+            && text.contains("again.step")
+            && text.contains("retry only failed"),
+        "{text}"
     );
+    let r = &partial["structuredContent"];
     assert_eq!(r["state_changed"], true);
     assert_eq!(r["exports"], json!(["again.step"]));
     assert_eq!(r["error"]["code"], "E_EXPORT");

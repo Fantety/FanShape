@@ -42,7 +42,7 @@ impl<B: Backend> Session<B> {
             {
                 return Err(invalid(
                     "external inspection accepts member, sha256 and faces/edges/section/features/adjacency/structure/relations/thickness queries only",
-                ));
+                ).with_suggestion("inspect file alone to list external members; see topic=inspection"));
             }
             return self
                 .backend
@@ -59,9 +59,15 @@ impl<B: Backend> Session<B> {
         }
         if let Some(t) = topic {
             if query.is_some() || lint || part.is_some() {
-                return Err(invalid("use topic alone"));
+                return Err(invalid("use topic alone").with_suggestion(
+                    "request documentation separately from model queries, lint and part filters",
+                ));
             }
-            return Ok(json!({"spec":spec(&t).ok_or_else(||invalid("unknown spec topic"))?}));
+            let guide = spec(&t).ok_or_else(|| {
+                invalid("unknown spec topic")
+                    .with_suggestion("use inspect with topic=core for the topic index")
+            })?;
+            return Ok(json!({"spec":guide}));
         }
         if let Some(Query::Sketch { name, code, file }) = query {
             if lint || part.is_some() {

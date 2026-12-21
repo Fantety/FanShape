@@ -58,16 +58,21 @@ impl Error {
             }
             "E_MEASUREMENT" => "review thin or nearly coincident geometry and scale",
             "E_TOPOLOGY" => "check solid connectivity, duplicate instances and touching boundaries",
-            "E_BUDGET" => "reduce pattern size, feature count or topology complexity",
+            "E_BUDGET" => "reduce the reported workload or split it into smaller operations",
             "E_FEATURE_FAILED" => {
                 "check workplane, depth, edge clearance and floor, or use cut for openings"
             }
             "E_ASSET" => "check STEP/BREP input, file size and solid validity",
             "E_ASSET_CHANGED" => "recover the original file or explicitly review the new digest",
             "E_KERNEL" => "inspect the last valid design and check the geometry worker",
-            "E_EXPORT" => "check output path, extension and permissions",
+            "E_EXPORT" => {
+                "check paths, extensions and permissions; review exports and failures before retrying"
+            }
             "E_DEPENDENCY" => "check names and remove cycles",
-            _ => "check dimensions and inspect the operation spec",
+            "E_PARSE" => "check ForgeScript syntax and declaration separators; see topic=core",
+            _ => {
+                "check the reported arguments and values; see topic=core for syntax and query guides"
+            }
         };
         Self {
             code: code.into(),
@@ -78,6 +83,10 @@ impl Error {
             selection: None,
             assembly: None,
         }
+    }
+    pub fn with_suggestion(mut self, suggestion: &str) -> Self {
+        self.suggestion = suggestion.into();
+        self
     }
     pub fn selection(
         path: &str,

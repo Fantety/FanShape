@@ -17,6 +17,9 @@ impl Assembly {
             return Err(Error::new(
                 "E_BUDGET",
                 "motion requires 2..128 samples and 1..16 drives",
+            )
+            .with_suggestion(
+                "adjust steps and drives; inspect assembly for joint coordinates (topic=motion)",
             ));
         }
         if !q.duration.is_finite() || q.duration <= 0. {
@@ -79,6 +82,9 @@ impl Assembly {
             return Err(Error::new(
                 "E_BUDGET",
                 "motion allows 1024 returned poses and 128 pair checks total",
+            )
+            .with_suggestion(
+                "reduce steps or split instances and pairs across queries; see topic=motion",
             ));
         }
         if selected.is_empty() || selected.iter().collect::<BTreeSet<_>>().len() != selected.len() {

@@ -153,6 +153,125 @@ fn features(data: &Value, items: &[Value]) -> String {
     lines.join("\n")
 }
 
+fn warnings(text: &mut String, data: &Value) {
+    if let Some(reports) = data["validation"].as_object() {
+        for (part, report) in reports {
+            if let Some(warnings) = report["warnings"].as_array() {
+                for warning in warnings.iter().filter_map(Value::as_str) {
+                    text.push_str(&format!("\nwarning [{part}] {warning}"));
+                }
+            }
+        }
+    }
+}
+
+pub(super) fn build(data: &Value) -> String {
+    let mut text = format!("OK rev={} valid={}", data["revision"], data["valid"]);
+    if let Some(changes) = data["changed"].as_object() {
+        text.push_str(" delta (changed parts/instances only; inspect {} for all)");
+        if changes.is_empty() && data["parts"].as_object().is_some_and(|p| p.is_empty()) {
+            text.push_str("; no parameter or geometry changes reported");
+        }
+        for (param, pair) in changes {
+            text.push_str(&format!("\n~ {param}: {} -> {}", pair[0], pair[1]));
+        }
+    } else {
+        text.push_str(" full build");
+    }
+    if let Some(a) = data.get("assembly") {
+        text.push_str(&format!(
+            "\n{} rebuilt={} changed={}\nInspect kind=assembly for poses/joints; interference for pairs.",
+            assembly(a), data["rebuilt"].as_array().map_or(0, Vec::len),
+            a["changed_instances"].as_array().map_or(0, Vec::len)
+        ));
+    }
+    if let Some(parts) = data["parts"].as_object() {
+        if parts.len() > 8 {
+            text.push_str(&format!(
+                "\nfirst 8 of {} (see structuredContent):",
+                parts.len()
+            ));
+        }
+        for (name, part) in parts.iter().take(8) {
+            let volume = part["volume"].as_f64().unwrap_or_default();
+            text.push_str(&format!(
+                "\n{name} {} mm {volume:.6} mm³",
+                vector(&part["size"])
+            ));
+            if data.get("assembly").is_some() && part["centroid"].is_array() {
+                text.push_str(&format!(" center={} mm", vector(&part["centroid"])));
+            }
+            if let Some(prev) = part["previous_volume"].as_f64() {
+                let percent = (volume / prev - 1.) * 100.;
+                if percent.abs() >= 0.005 {
+                    text.push_str(&format!(" ({percent:+.2}%)"));
+                }
+            }
+        }
+    }
+    warnings(&mut text, data);
+    text
+}
+
+pub(super) fn summary(data: &Value) -> String {
+    let parts = data["parts"].as_object().expect("part summary");
+    let mut text = format!("rev={} parts={}", data["revision"], parts.len());
+    if data["lint"] == true {
+        text.push_str(" deep check passed");
+    }
+    if parts.len() > 8 {
+        text.push_str("; first 8 (use part to focus)");
+    }
+    for (name, item) in parts.iter().take(8) {
+        text.push_str(&format!(
+            "\n{name} size={} center={} mm volume={} mm³ area={} mm²",
+            vector(&item["size"]),
+            vector(&item["centroid"]),
+            num(&item["volume"]),
+            num(&item["area"])
+        ));
+    }
+    if let Some(params) = data["params"].as_object().filter(|p| !p.is_empty()) {
+        text.push_str("\nparams:");
+        for (key, value) in params.iter().take(8) {
+            text.push_str(&format!(" {key}={value}"));
+        }
+        if params.len() > 8 {
+            text.push_str(" … see structuredContent");
+        }
+    }
+    warnings(&mut text, data);
+    text
+}
+
+/// Human-readable CLI and MCP measurements. Keep tiny nonzero clearances and
+/// overlap volumes distinct from zero, even below the usual display precision.
+pub fn measurement(data: &Value) -> Option<String> {
+    if let Some(distance) = data["distance"].as_f64() {
+        if let Some(state) = data["state"].as_str() {
+            return Some(format!(
+                "{} / {}: {state} (fixed pose), distance={distance} mm, common volume={} mm³, volume error={} mm³",
+                data["a"].as_str()?,
+                data["b"].as_str()?,
+                data["common_volume"].as_f64()?,
+                data["volume_error"].as_f64()?
+            ));
+        }
+        let mut text = format!("distance={distance} mm");
+        if distance == 0. {
+            text.push_str("; use kind=interference to distinguish contact from overlap");
+        }
+        return Some(text);
+    }
+    let edges = data["edges"].as_u64()?;
+    let length = data["length"].as_f64()?;
+    let mut text = format!("section: {edges} edges, total length={length} mm");
+    if let Some(member) = data["members"][0]["member"].as_u64() {
+        text.push_str(&format!(" (external member {member})"));
+    }
+    Some(text)
+}
+
 fn sketch(data: &Value) -> Option<String> {
     let mut text = format!(
         "sketch {} {} dof={} ready={}",
@@ -172,6 +291,11 @@ fn sketch(data: &Value) -> Option<String> {
             err["line"],
             err["suggestion"].as_str()?
         ));
+    }
+    if data["ready"] == false {
+        text.push_str(
+            "\nSee movable, equations and profile_error in structuredContent (topic=sketches).",
+        );
     }
     let curves = data["curves"]
         .as_object()?
@@ -240,6 +364,9 @@ pub(super) fn assembly(data: &Value) -> String {
     text
 }
 pub(super) fn inspect(data: &Value) -> Option<String> {
+    if let Some(text) = measurement(data) {
+        return Some(text);
+    }
     if let Some(frames) = data["frames"].as_array() {
         let counts = data["counts"]
             .as_object()?
@@ -253,6 +380,9 @@ pub(super) fn inspect(data: &Value) -> Option<String> {
             num(&data["duration"]),
             data["pairs"].as_array()?.len()
         );
+        if data["pairs"].as_array()?.is_empty() {
+            text.push_str("; interference unchecked (supply pairs)");
+        }
         if let Some(index) = data["first_issue"]["index"].as_u64() {
             let frame = &frames[index as usize];
             text.push_str(&format!(
@@ -313,23 +443,17 @@ pub(super) fn inspect(data: &Value) -> Option<String> {
                 }
             }
         }
+        if data["mates"]
+            .as_object()?
+            .values()
+            .any(|m| m["joint"].is_object())
+        {
+            text.push_str(
+                "\nUse kind=motion with drives and pairs for discrete checks (topic=motion).",
+            );
+        }
         if instances.len() > 8 {
             text.push_str("\n… use part to focus");
-        }
-        return Some(text);
-    }
-    if let Some(parts) = data["parts"].as_object().filter(|items| items.len() > 8) {
-        let mut text = format!(
-            "rev={} {} solids; first 8 (see structuredContent)",
-            data["revision"],
-            parts.len()
-        );
-        for (name, item) in parts.iter().take(8) {
-            text.push_str(&format!(
-                "\n{name} size={} center={} mm",
-                vector(&item["size"]),
-                vector(&item["centroid"])
-            ));
         }
         return Some(text);
     }
@@ -379,7 +503,7 @@ pub(super) fn inspect(data: &Value) -> Option<String> {
             }
         }
         text.push_str(
-            "\nUse structuredContent for exact parameters, verification scope and limitations.",
+            "\nCheck limitations in structuredContent; candidates are not verified fits. Use kind=relations with detail=true for evidence.",
         );
         text
     } else if let Some(rows) = data["relations"].as_array() {
@@ -449,7 +573,41 @@ pub(super) fn inspect(data: &Value) -> Option<String> {
         .or_else(|| data["edges"].as_array())
     {
         if items.len() <= 4 {
-            return None;
+            let faces = data["faces"].is_array();
+            let label = if faces { "faces" } else { "edges" };
+            let mut text = format!("{target}: {} {label}", items.len());
+            for item in items {
+                text.push_str(&format!("\n{} {}", item["id"], item["kind"].as_str()?));
+                if faces {
+                    text.push_str(&format!(
+                        " area={} mm² centroid={} mm wires={}",
+                        num(&item["area"]),
+                        vector(&item["centroid"]),
+                        item["wires"]
+                    ));
+                } else {
+                    text.push_str(&format!(
+                        " length={} mm center={} mm",
+                        num(&item["length"]),
+                        vector(&item["center"])
+                    ));
+                }
+                if item["radius"].as_f64().is_some_and(|r| r > 0.) {
+                    text.push_str(&format!(" r={} mm", num(&item["radius"])));
+                }
+                if item["major_radius"].is_number() {
+                    text.push_str(&format!(
+                        " semi-axes={}×{} mm",
+                        num(&item["major_radius"]),
+                        num(&item["minor_radius"])
+                    ));
+                }
+                text.push_str(&format!(" axis={}", axis(&item["axis"])));
+            }
+            text.push_str(
+                "\nUse topic=selectors for semantic selection; IDs are local to this geometry.",
+            );
+            return Some(text);
         }
         let ids = items
             .iter()
@@ -468,9 +626,6 @@ pub(super) fn inspect(data: &Value) -> Option<String> {
         ));
     } else {
         let members = data["members"].as_array()?;
-        if data["length"].is_number() {
-            return None;
-        }
         let mut text = format!(
             "{} {} solids; sha256={}",
             data["asset"]["format"].as_str()?,
@@ -484,6 +639,9 @@ pub(super) fn inspect(data: &Value) -> Option<String> {
                 vector(&m["summary"]["size"])
             ));
         }
+        text.push_str(
+            "\nUse a 1-based member and kind=structure for layout or kind=features for dimensions.",
+        );
         return Some(text);
     };
     let mut text = format!("{target} size={} mm\n{body}", vector(&data["size"]));

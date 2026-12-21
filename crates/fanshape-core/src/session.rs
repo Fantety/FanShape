@@ -36,7 +36,9 @@ pub struct Session<B> {
 }
 
 fn no_design() -> Error {
-    invalid("no active design")
+    invalid("no active design").with_suggestion(
+        "eval full code or a .iforge file first; inspect topic=core or an external STEP/BREP file without a design",
+    )
 }
 const MAX_SOURCE: usize = 1024 * 1024;
 fn check_source(text: &str) -> Result<()> {
@@ -45,11 +47,11 @@ fn check_source(text: &str) -> Result<()> {
     }
     Ok(())
 }
-fn parse<T: serde::de::DeserializeOwned>(args: Json) -> Result<T> {
+fn parse<T: serde::de::DeserializeOwned>(args: Json, hint: &str) -> Result<T> {
     if !args.is_object() {
-        return Err(invalid("expected an argument object"));
+        return Err(invalid("expected an argument object").with_suggestion(hint));
     }
-    serde_json::from_value(args).map_err(|e| invalid(e.to_string()))
+    serde_json::from_value(args).map_err(|e| invalid(e.to_string()).with_suggestion(hint))
 }
 fn ext(p: &Path) -> String {
     p.extension()
@@ -59,7 +61,9 @@ fn ext(p: &Path) -> String {
 }
 fn load_source(p: &Path) -> Result<(String, PathBuf)> {
     if ext(p) != "iforge" {
-        return Err(invalid("expected .iforge file"));
+        return Err(invalid("expected .iforge file").with_suggestion(
+            "use .iforge for editable designs; inspect STEP/STP/BREP read-only (topic=inspection)",
+        ));
     }
     let p = p.canonicalize().map_err(|e| invalid(e.to_string()))?;
     if fs::metadata(&p).map_err(|e| invalid(e.to_string()))?.len() > MAX_SOURCE as u64 {
@@ -84,10 +88,36 @@ impl<B: Backend> Session<B> {
     pub fn call(&mut self, name: &str, arguments: Json) -> Json {
         let old = self.revision;
         let result = match name {
-            "eval" => parse(arguments).and_then(|a| self.eval(a)),
-            "inspect" => parse(arguments).and_then(|a| self.inspect(a)),
-            "tx" => parse(arguments).and_then(|a| self.transaction(a)),
-            "export" => parse(arguments).and_then(|a| self.export(a)),
+            "eval" => parse(
+                arguments,
+                "use code or file, numeric set and optional out; see topic=parameters",
+            )
+            .and_then(|a| self.eval(a)),
+            "inspect" => {
+                let hint = match arguments["query"]["kind"].as_str() {
+                    Some("motion") => "check drives, duration, steps and pairs; see topic=motion",
+                    Some("sketch") => {
+                        "supply name and optional code or file inside query; see topic=sketches"
+                    }
+                    Some("structure" | "relations" | "thickness") => {
+                        "check allowed fields and limits in topic=structure"
+                    }
+                    _ => {
+                        "check query kind and fields in topic=inspection; omit unused fields, not null"
+                    }
+                };
+                parse(arguments, hint).and_then(|a| self.inspect(a))
+            }
+            "tx" => parse(
+                arguments,
+                "checkpoint and rollback require tag; undo and reset omit it",
+            )
+            .and_then(|a| self.transaction(a)),
+            "export" => parse(
+                arguments,
+                "supply paths and optional part, view or size; see topic=export",
+            )
+            .and_then(|a| self.export(a)),
             _ => Err(invalid("unknown tool")),
         };
         let mut response = match result {

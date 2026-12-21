@@ -3,6 +3,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use fanshape_core::session::{Backend, Session};
 use serde_json::{Value, json};
 mod feedback;
+pub use feedback::measurement;
 use std::{
     fs,
     io::{self, BufRead, Write},
@@ -14,31 +15,50 @@ fn tools() -> Value {
     let size = json!({"type":"integer","minimum":128,"maximum":2048});
     let tool = |name: &str, description: &str, properties: Value, required: &[&str]| json!({"name":name,"description":description,"inputSchema":{"type":"object","properties":properties,"required":required,"additionalProperties":false}});
     json!({"tools":[
-    tool("eval","Build full code/file or edit via set. Optional out exports on success. mm, degrees, Z up. param t=6; part p=box(80,60,t) | hole(d=8). For syntax and topics inspect topic=core.",json!({"code":string,"file":string,"set":{"type":"object","minProperties":1,"additionalProperties":{"type":"number"}},"out":paths,"view":view,"size":size,"part":string}),&[]),
-    tool("inspect","Read-only summary, lint or query {kind:structure|relations|thickness|features|adjacency|faces|edges|section|distance|interference|assembly|motion|sketch}. Use part or external STEP/BREP file (member 1-based). Start with structure (compact); topic=structure or inspection for details. See structuredContent for full precision.",json!({"file":string,"sha256":{"type":"string","pattern":"^[a-fA-F0-9]{64}$"},"member":{"type":"integer","minimum":1,"maximum":256},"part":string,"lint":{"type":"boolean"},"query":{"type":"object"},"topic":string}),&[]),
-    tool("tx","Named checkpoint or rollback, undo last revision, or reset session.",json!({"action":{"enum":["checkpoint","rollback","undo","reset"]},"tag":string}),&["action"]),
-    tool("export","Save .iforge, exact STEP/BREP, STL or inline PNG. All parts unless part specified.",json!({"paths":paths,"part":string,"view":view,"size":size}),&["paths"])
+    tool("eval","Build parametric parts/assemblies from solids or sketches (full ForgeScript code OR .iforge file). set alone edits params; out exports. mm/deg, Z up. Discover all: inspect topic=core.",json!({"code":string,"file":string,"set":{"type":"object","minProperties":1,"additionalProperties":{"type":"number"}},"out":paths,"view":view,"size":size,"part":string}),&[]),
+    tool("inspect","Read-only summary, lint or query.kind: structure|relations|thickness|features|adjacency|faces|edges|section|distance|interference|assembly|motion|sketch. Active part or external STEP/STP/BREP file (member 1-based). For help use topic alone: core=index, inspection=queries. Exact data: structuredContent.",json!({"file":string,"sha256":{"type":"string","pattern":"^[a-fA-F0-9]{64}$"},"member":{"type":"integer","minimum":1,"maximum":256},"part":string,"lint":{"type":"boolean"},"query":{"type":"object"},"topic":string}),&[]),
+    tool("tx","Session checkpoint/rollback require tag; undo/reset omit tag.",json!({"action":{"enum":["checkpoint","rollback","undo","reset"]},"tag":string}),&["action"]),
+    tool("export","Save full .iforge; exact STEP/BREP, STL mesh or inline PNG for all or one part/instance.",json!({"paths":paths,"part":string,"view":view,"size":size}),&["paths"])
     ]})
 }
 // Keep full precision in structuredContent. Only the agent-facing text is rounded.
 fn feedback(name: &str, data: &Value) -> String {
-    if let Some(e) = data.get("error") {
+    if let Some(spec) = data["spec"].as_str() {
+        return spec.to_owned();
+    }
+    let rev = &data["revision"];
+    let mut text = if let Some(e) = data.get("error") {
         let state = if data["state_changed"] == true {
             "committed"
         } else {
             "unchanged"
         };
         let mut text = format!(
-            "{} rev={} {state} line={} {}\n{}\n{}",
-            e["code"].as_str().unwrap_or("ERROR"),
-            data["revision"],
-            e["line"],
-            e["feature"].as_str().unwrap_or_default(),
+            "{} rev={rev} {state}",
+            e["code"].as_str().unwrap_or("ERROR")
+        );
+        if let Some(line) = e["line"].as_u64().filter(|n| *n > 0) {
+            text.push_str(&format!(" line={line}"));
+        }
+        if let Some(feature) = e["feature"].as_str().filter(|f| !f.is_empty()) {
+            text.push_str(&format!(" {feature}"));
+        }
+        text.push_str(&format!(
+            "\n{}\n{}",
             e["reason"].as_str().unwrap_or_default(),
             e["suggestion"].as_str().unwrap_or_default()
-        );
-        if let Some(failures) = data.get("failures") {
-            text.push_str(&format!("\n{failures}"));
+        ));
+        if let Some(failures) = data["failures"].as_array() {
+            for f in failures {
+                text.push_str(&format!(
+                    "\nfailed {}: {}",
+                    f["path"],
+                    f["error"]["reason"].as_str().unwrap_or_default()
+                ));
+            }
+            text.push_str(
+                "\nAfter fixing the cause, retry only failed paths with export in this session.",
+            );
         }
         if let Some(mates) = e["assembly"].get("mates") {
             text.push_str(&format!("\nmates: {mates}"));
@@ -46,76 +66,32 @@ fn feedback(name: &str, data: &Value) -> String {
         if let Some(selection) = e.get("selection") {
             text.push_str(&format!("\ncandidates: {}", selection["candidates"]));
         }
-        return text;
-    }
-    if let Some(spec) = data["spec"].as_str() {
-        return spec.to_owned();
-    }
-    if name == "inspect"
-        && let Some(text) = feedback::inspect(data)
-    {
-        return text;
-    }
-    if name != "eval" {
-        return data.to_string();
-    }
-    let mut text = format!("OK rev={} valid=true", data["revision"]);
-    if let Some(a) = data.get("assembly") {
-        text.push_str(&format!(
-            "\n{} rebuilt={} changed={}",
-            feedback::assembly(a),
-            data["rebuilt"].as_array().map_or(0, Vec::len),
-            a["changed_instances"].as_array().map_or(0, Vec::len)
-        ));
-    }
-    if let Some(changes) = data["changed"].as_object() {
-        for (param, pair) in changes {
-            text.push_str(&format!("\n~ {param}: {} -> {}", pair[0], pair[1]));
-        }
-    }
-    if let Some(parts) = data["parts"].as_object() {
-        let limit = if data.get("assembly").is_some() {
-            8
-        } else {
-            parts.len()
-        };
-        if parts.len() > limit {
-            text.push_str("\nfirst 8 instances:");
-        }
-        for (name, part) in parts.iter().take(limit) {
-            let size = (0..3)
-                .map(|i| {
-                    let value = part["size"][i].as_f64().unwrap_or_default();
-                    format!("{value:.6}")
-                        .trim_end_matches('0')
-                        .trim_end_matches('.')
-                        .to_owned()
-                })
-                .collect::<Vec<_>>()
-                .join(",");
-            let volume = part["volume"].as_f64().unwrap_or_default();
-            text.push_str(&format!("\n{name} [{size}] mm {volume:.6} mm³"));
-            if data.get("assembly").is_some() && part["centroid"].is_array() {
-                text.push_str(&format!(" center={}", feedback::vector(&part["centroid"])));
+        text
+    } else {
+        match name {
+            "inspect" if data["parts"].is_object() => feedback::summary(data),
+            "inspect" => return feedback::inspect(data).unwrap_or_else(|| data.to_string()),
+            "eval" => feedback::build(data),
+            "tx" if data["checkpoint"].is_string() => {
+                format!("rev={rev} checkpoint {} (session only)", data["checkpoint"])
             }
-            if let Some(prev) = part["previous_volume"].as_f64() {
-                text.push_str(&format!(" ({:+.2}%)", (volume / prev - 1.) * 100.));
-            }
+            "tx" if data["action"] == "reset" => format!(
+                "rev={rev} reset: design, history, checkpoints and output tracking cleared; files unchanged"
+            ),
+            "tx" => format!(
+                "rev={rev} {} active={}",
+                data["action"].as_str().unwrap_or_default(),
+                data["active"]
+            ),
+            "export" => format!("OK rev={rev}"),
+            _ => return data.to_string(),
         }
+    };
+    if let Some(paths) = data.get("exports") {
+        text.push_str(&format!("\nexports {paths}"));
     }
-    if let Some(reports) = data["validation"].as_object() {
-        for (part, report) in reports {
-            if let Some(warnings) = report["warnings"].as_array() {
-                for warning in warnings.iter().filter_map(Value::as_str) {
-                    text.push_str(&format!("\nwarning [{part}] {warning}"));
-                }
-            }
-        }
-    }
-    for key in ["exports", "stale"] {
-        if let Some(v) = data.get(key) {
-            text.push_str(&format!("\n{key} {v}"));
-        }
+    if let Some(paths) = data.get("stale") {
+        text.push_str(&format!("\nstale (not current): {paths}"));
     }
     text
 }

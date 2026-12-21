@@ -13,7 +13,7 @@ use std::{
 #[command(
     name = "fanshape",
     version,
-    about = "Agent-native parametric CAD using OCCT exact B-Rep"
+    about = "Parametric B-Rep CAD for agents. Run `fanshape spec` for capabilities and syntax."
 )]
 struct Cli {
     #[command(subcommand)]
@@ -21,69 +21,99 @@ struct Cli {
 }
 #[derive(Subcommand, Debug)]
 enum Command {
+    /// Probe the isolated CAD kernel and verify STEP/BREP round trips.
     Doctor {
+        /// Print a machine-readable runtime report.
         #[arg(long)]
         json: bool,
     },
+    /// Discover capabilities or read a ForgeScript and inspection reference without a model.
     Spec {
+        /// Topic from the core index, e.g. sketches, profiles, assembly, motion or inspection.
         #[arg(long, default_value = "core")]
         topic: String,
     },
+    /// Build and validate a complete design; optionally change parameters and save outputs.
     Eval {
+        /// UTF-8 .iforge source. Use - or omit for stdin unless using --code.
         source: Option<PathBuf>,
+        /// Complete ForgeScript text instead of SOURCE, e.g. 'part p=box(80,50,8)'.
         #[arg(long)]
         code: Option<String>,
+        /// Replace a param expression with NAME=NUMBER; repeat for multiple parameters.
         #[arg(long="set",value_parser=parse_set)]
         set: Vec<(String, f64)>,
+        /// Write .iforge, .step/.stp, .brep, .stl or .png; repeat up to 16 including --save.
         #[arg(long = "out")]
         out: Vec<PathBuf>,
+        /// Save full edited .iforge to a new path. CLI calls do not share a session.
         #[arg(long)]
         save: Option<PathBuf>,
+        /// PNG view: quad, front, back, left, right, top or iso.
         #[arg(long, default_value = "quad")]
         view: String,
+        /// PNG size in pixels (128..2048).
         #[arg(long, default_value_t = 1024)]
         size: usize,
+        /// Export one part or instance; never restricts validation or .iforge source.
         #[arg(long)]
         part: Option<String>,
+        /// Print full-precision JSON including validation, exports and any failures.
         #[arg(long)]
         json: bool,
     },
-    /// Inspect a design or read a STEP/BREP file without committing it.
+    /// Measure a design or inspect external STEP/BREP geometry read-only.
     Inspect {
+        /// .iforge design or .step/.stp/.brep file. Omit --query to list parts or members.
         source: PathBuf,
-        /// Select a solid (1-based) in an external CAD file.
+        /// Select one external solid (1-based); required for queries on multi-solid files.
         #[arg(long)]
         member: Option<u32>,
-        /// Require a specific SHA-256 digest for the input CAD file.
+        /// Pin external file bytes to the previously returned asset.sha256.
         #[arg(long)]
         sha256: Option<String>,
+        /// Focus a named .iforge part or assembly instance, not an external member.
         #[arg(long)]
         part: Option<String>,
+        /// JSON object, e.g. '{"kind":"structure"}'. See spec --topic inspection for kinds.
         #[arg(long)]
         query: Option<String>,
+        /// Print full-precision JSON including measurements and query evidence.
         #[arg(long)]
         json: bool,
     },
+    /// Recheck topology, self-intersection and measurements against the built design.
     Lint {
+        /// UTF-8 .iforge design to build and verify.
         source: PathBuf,
+        /// Recheck a single named part or assembly instance.
         #[arg(long)]
         part: Option<String>,
+        /// Print full-precision JSON including validation warnings and error estimates.
         #[arg(long)]
         json: bool,
     },
+    /// Rebuild a saved design and write exact geometry, mesh, preview or a source copy.
     Export {
+        /// UTF-8 .iforge design, not an external CAD file.
         source: PathBuf,
+        /// Write .iforge, .step/.stp, .brep, .stl or .png. Repeat up to 16; parent must exist.
         #[arg(long = "out", required = true)]
         out: Vec<PathBuf>,
+        /// Export one part or instance; .iforge always saves the whole design.
         #[arg(long)]
         part: Option<String>,
+        /// PNG view: quad, front, back, left, right, top or iso.
         #[arg(long, default_value = "quad")]
         view: String,
+        /// PNG size in pixels (128..2048).
         #[arg(long, default_value_t = 1024)]
         size: usize,
+        /// Print JSON; check exports and failures separately if any output fails.
         #[arg(long)]
         json: bool,
     },
+    /// Serve MCP over stdio: one live design per connection, with checkpoints and undo.
     Mcp,
     #[command(hide = true, name = "__worker")]
     Worker,
@@ -135,7 +165,9 @@ fn run(cmd: Command) -> Result<Option<(Value, bool)>, String> {
         Command::Spec { topic } => {
             println!(
                 "{}",
-                spec(&topic).ok_or_else(|| format!("unknown spec topic: {topic}"))?
+                spec(&topic).ok_or_else(|| format!(
+                    "unknown spec topic: {topic}; run `fanshape spec` for the core index"
+                ))?
             );
             return Ok(None);
         }
@@ -189,7 +221,9 @@ fn run(cmd: Command) -> Result<Option<(Value, bool)>, String> {
             let mut query = query
                 .map(|s| serde_json::from_str::<Value>(&s))
                 .transpose()
-                .map_err(|e| e.to_string())?;
+                .map_err(|e| {
+                    format!("invalid --query JSON: {e}; see `fanshape spec --topic inspection`")
+                })?;
             if !source
                 .extension()
                 .is_some_and(|ext| ext.eq_ignore_ascii_case("iforge"))
@@ -265,16 +299,23 @@ fn main() -> ExitCode {
         Err(e) if wants_json && e.use_stderr() => return input_error(e.to_string()),
         Err(e) => e.exit(),
     };
-    let (result, json) = match run(cli.command) {
+    let (mut result, json) = match run(cli.command) {
         Ok(None) => return ExitCode::SUCCESS,
         Ok(Some(pair)) => pair,
         Err(e) => return input_error(e),
     };
+    if result["error"]["code"] == "E_EXPORT" {
+        result["error"]["suggestion"] = json!(
+            "check exports and failures; retry failed paths only, using the saved .iforge revision or the same inputs and --set overrides in a new CLI call"
+        );
+    }
     let code = result["error"]["code"].as_str();
     if json {
         println!("{result}")
     } else if code.is_some() {
         eprintln!("{result:#}")
+    } else if let Some(text) = fanshape_mcp::measurement(&result) {
+        println!("{text}");
     } else if let Some(parts) = result["parts"].as_object() {
         println!("OK rev={} parts={}", result["revision"], parts.len());
         if let Some(a) = result.get("assembly") {

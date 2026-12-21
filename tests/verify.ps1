@@ -13,8 +13,6 @@ switch ($manifest.kind) {
     'portable' { $prefix = '' }
     'skill' {
         $prefix = 'bin/'
-        $skill = Get-Content -Raw -Encoding UTF8 -LiteralPath "$Package/SKILL.md"
-        if ($skill -notmatch '(?m)^name: fanshape\s*$') { throw 'Invalid skill name' }
     }
     default { throw 'Unknown package kind' }
 }
@@ -50,6 +48,17 @@ foreach ($file in $actual) {
 }
 foreach ($path in $required) {
     if (!$listed.ContainsKey($path)) { throw "Not in manifest: $path" }
+}
+# Both layouts ship the same guide. Validate references after relocation, not
+# relative to the template or the caller's working directory.
+$skill = Get-Content -Raw -Encoding UTF8 -LiteralPath "$Package/SKILL.md"
+if ($skill -notmatch '(?m)^name: fanshape\s*$' -or $skill -notmatch '(?m)^description: \S') { throw 'Invalid skill metadata' }
+foreach ($link in [regex]::Matches($skill, '\]\(([^)#]+)(?:#[^)]*)?\)')) {
+    $path = $link.Groups[1].Value
+    if ($path -match '^https?://') { continue }
+    if ($path.EndsWith('/')) {
+        if (!($manifest.files.path -like "$path*")) { throw "Missing skill directory: $path" }
+    } elseif ($manifest.files.path -cnotcontains $path) { throw "Missing skill resource: $path" }
 }
 # Check the executable and every shipped shared library, including libraries
 # that are only loaded by operations not exercised by doctor. No SDK required.
@@ -94,8 +103,16 @@ try {
     $env:PATH = if ($windows) { "$env:SystemRoot\System32;$env:SystemRoot" } else { '/usr/bin:/bin' }
     $version = & $exe --version
     if ($LASTEXITCODE -or $version -ne "fanshape $($manifest.version)") { throw "Unexpected CLI version: $version" }
-    $spec = & $exe spec --topic core
+    $spec = & $exe spec
     if ($LASTEXITCODE -or !$spec) { throw 'Missing ForgeScript spec' }
+    $topics = [regex]::Matches($skill, '(?m)^\| `([a-z]+)` \|')
+    if (!$topics.Count) { throw 'Missing skill topic index' }
+    foreach ($entry in $topics) {
+        $topic = $entry.Groups[1].Value
+        if (!($spec -clike "${topic}: *")) { throw "Missing topic in core: $topic" }
+        $guide = & $exe spec --topic $topic
+        if ($LASTEXITCODE -or !$guide) { throw "Missing topic guide: $topic" }
+    }
     $probe = Invoke-ForgeCheck @('doctor')
     if ($probe.platform -cne $manifest.platform -or !$probe.ok -or !$probe.isolated -or $probe.roundtrip.Count -ne 2) { throw 'Missing STEP/BREP readback' }
     $examples = @(Get-ChildItem -LiteralPath "$Package/examples" -File -Filter '*.iforge')

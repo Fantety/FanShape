@@ -310,50 +310,10 @@ pub(super) fn lookup(name: &str) -> Option<&'static Operation> {
     OPS.iter().find(|op| op.name == name)
 }
 
+mod topics;
+
 pub fn spec(topic: &str) -> Option<String> {
-    let intro = match topic {
-        "core" => {
-            "mm, degrees, Z up. ? = optional field. Centered primitives; at=(x,y,z) or z0=bottom. cyl(r,h) or cyl(d=...,h=...). param t=6; part p=box(80,60,t) | fillet(vertical,3) | hole(d=8). Topics: profiles, sketches, features, patterns, selectors, assembly, motion, inspection, structure, parameters, validation, export."
-        }
-        "assembly" => {
-            "part pin=cyl(2,10); instance a=place(pin); instance b=place(pin,at=(10,0,0)); mate anchor=ground(a); mate join=mate_point(a,b,(0,0,5),(0,0,-5)). Any instance makes all parts definitions only. Query/export by instance. place rotates about local origin (axis z by default, degrees), then translates, or use frame=datum(...). Ungrounded poses are seeds. pa,pb are local points (default origins); da,db local directions x/y/z or triples. Plane normals oppose by default; axis and parallel directions agree; flip=true reverses this. Plane offset and mate_offset measure B minus A along A direction in mm; mate_offset does not align. Angle 0..180 degrees. Inspect {kind:assembly} for world poses, color_rgb (sRGB), drift, local DOF and redundant mates; add part to focus. For joint mates and read-only sampling see topic=motion."
-        }
-        "motion" => {
-            "mate hinge=revolute(base,arm,fa=datum((5,0,0)),angle=30,angle_limit=[0,120]). fa,fb are local datum frames (default identity). B relative to A: travel along Z, x/y in plane (mm), right-handed angle about Z (deg), spherical Rz(yaw) Ry(pitch) Rx(roll), pitch strictly inside +/-90. Omit coordinates for free DOF. Optional [min,max] limits per coordinate. Inspect kind=assembly for measured coordinates. Read-only query {kind:motion,steps:5,duration:2,drives:[{joint:hinge,coordinate:angle,from:0,to:120}],instances:[arm],pairs:[[arm,stop]]}. 2..128 samples including endpoints; positive duration seconds. Use rate per second instead of to. 1..16 distinct drives override script coordinates. Optional instances filters returned poses only (<=1024 poses); optional pairs (<=128 pair samples), default none. Frame indices start at 0. Check first_issue, failed frames and remaining DOF. Discrete samples do not certify continuous clearance."
-        }
-        "structure" => {
-            "Read one active part/instance or external STEP/BREP member. {kind:structure,mode?:compact|full} returns datums, coaxial segments, hole_systems (families, patterns and independent_centers), symmetries, repetitions, candidates and limitations. World mm/degrees. Full also checks up to 32 solid transforms and samples 64 wall points. A feature_group symmetry does not imply solid_check=verified. Check partial and limitations. Candidate use is not a fit specification. {kind:relations,type?:coaxial|symmetry|hole_system|repetition|thickness,id?,mode?,detail?,unique?,offset?,limit?}; detail includes evidence, limit 1..128, default 32. Use id with mode=full to check one symmetry beyond the batch budget. Compound bore arrays reference folded axes via family.coaxial_refs; inspect relations for individual segments. IDs scoped to revision/part or digest/member. {kind:thickness,face:1,point:[x,y,z]} measures the first continuous material interval along the inward normal. Or omit point and request samples 1..256, optionally restricted to a face. min_sampled is not a global bound. Do not infer manufacturing history. Transfer verified dimensions into an independent design and verify clearance."
-        }
-        "inspection" => {
-            "Read only. Use part for one active solid, or file for STEP/STP/BREP (member: 1-based, sha256 optional). For multiple members first omit query. For {kind:structure}, relations and thickness see topic=structure. Strict query: {kind:features,type?,subtype?,detail?,unique?,offset?,limit?}. Optional subtype matches kind within type: hole(through|blind|counterbore|countersink), slot(obround|rectangular), pocket(polygonal|profile), step(linear|shoulder), pattern(linear|rectangular|circular); or type=plane|cylinder|boss. Counts cover the solid. One compound hole: diameter=small, depth=total, recess_diameter/depth, angle_deg=included, termination=through|blind. Axis from start to end in mm. Pattern members match hole IDs. Slot length includes caps. Closed cuts: detail=true gives evidence.contour in world coordinates. Linear step height is shorter leg; shoulder height is radial. Plane datum=(origin,u,v); centroid need not lie inside. For uncertain cylinders use detail=true for evidence. {kind:adjacency,face?,offset?,limit?} returns face rows, direct neighbors and shared edges. Negative loop edge IDs mean reversed. Ellipse edges expose major_radius, minor_radius, major_direction, start_param_deg and sweep_param_deg. Pages start at offset 0; limit 1..128 (default 32); follow next_offset until null. IDs only within this part/revision or file digest/member. Other queries: {kind:assembly} (active instances; topic=assembly), {kind:motion,...} (topic=motion), {kind:faces,type?,normal?|axis?,radius?,x?,y?,z?,area?,wires?,unique?}, {kind:edges}, {kind:section,axis?,offset?}, {kind:distance|interference,a,b} (active parts only), {kind:sketch,name,code?|file?}. Omit unused fields, not null."
-        }
-        "sketches" => {
-            "Local XY. let s=sketch([pt(o,0,0)],[scircle(c,o,4)],[fix(o,0,0),radius(c,5)]); part p=extrude(s,10). IDs are local. references=[project(id,sourceSketch,pointOrCurve),project_boundary(prefix,sourceSketch,loopCurve),project_edge(id,solid,edges(...))] creates read-only construction references; boundary names prefix_sourceID. Use one exact line, circle, ellipse or trimmed arc. Endpoints: id_a/id_b, center: id_center, ellipse tip: id_axis. Oblique circles project as ellipses; edge-on conics fail. sellipse and selliptic_arc use center and axis point IDs; their difference sets major radius and direction. initial seeds the minor radius. Drive with major_radius, minor_radius and direction. equal_axes copies both radii, not orientation (circle: both equal). Elliptic trims use eccentric anomaly, not polar angles. Initial values are seeds except rigid([a,b,curve]) preserves the initial shape, including listed radii. Needs two distinct positions; fix one point and drive direction to place. arc_length(id,value) drives positive mm along sarc a to b (CCW unless clockwise=true), including major arcs. Closed loops only, no auto-close. Even nesting depths are material. Use region(s,outerCurveId) for multiple regions. dx/dy are signed b-a. direction is degrees. tangent side=left|right for directed line, internal=true for circles. Flags true/false. parallel/perpendicular/collinear/equal_length take segments; angle is directed from a to b. concentric accepts circular or elliptic curves. equal_radius is circular only. on_curve and midpoint take point,curve. symmetric uses a segment axis. Optional origin,u,v or frame=datum(...) defines placement. Inspect query {kind:sketch,name:s} for diagnostics."
-        }
-        "profiles" => {
-            "XY closed loops. circle requires r or d. ellipse(major,minor,angle=0) takes semi-axes in mm (major >= minor > 0) and major axis angle in degrees from +X. profile([(0,0),line((5,0)),arc((6,2),(5,4)),(0,4)]). extrude(profile,h,axis=z) from 0. pocket and revolve require local z=0. revolve uses (radius,height), angle=360, axis=z. sweep(profile,path([start,line(end),arc(mid,end)])) uses local XY and a tangent path. closed=true requires an explicit tangent return and matching frame. Initial X: xdir projected normal to path OR guide=path(...) at equal arc length fractions. twist=degrees adds right-hand rotation along travel (±1440). On open paths replace profile with [station(rect(6,3),0),station(rect(4,2),1)] (2..32 rising t, same ordered edges and arc spans); smooth=true eases size changes to zero slope at stations. Hole matching as for loft. loft([section(circle(4)),section(circle(2),datum((0,0,8)))],ruled=true) uses 2..32 sections. Same hole count required. One hole is implicit; multiple holes match identical local curve ID sets or give section(s,holes=[a,b]) on every section, one curve per hole in matching order."
-        }
-        "features" => {
-            "Pipe onto solid. face=top|bottom|front|back|left|right. Keep entry strictly inside material, clear of edges and openings. depth=through or positive mm with intact floor. Pocket profiles use local z=0. Use cut for openings. hole: cbore and cbdepth for counterbore; csink and angle=90 for countersink with a straight bore below the cone. slot(length,width). pocket(rect(w,l),depth). tag=name for edge history. shell(t,open=top,side=inward): positive wall, inward|outward, sharp joins. open accepts a face name, faces(normal=(0,0,-1)) or [top,bottom]."
-        }
-        "patterns" => {
-            "at=point or list or pattern, 1..1024 distinct positions. Every tool must have an effect. linear starts at origin; grid spans dx,dy centered; radial angle=0 start. rotate(axis,degrees); mirror plane normal; align(axis,min|center|max,value)."
-        }
-        "selectors" => {
-            "vertical horizontal top_outer top_inner bottom_outer bottom_inner top bottom all. edges(axis=z,length>20); type=line|circle|ellipse, major_radius/minor_radius filter elliptic edges, adjacent=plane|cylinder, from=tag matches any retained origin, unique=true requires one match. Numeric filters support < <= > >= =. shell openings: named extreme planes or faces(normal=z,area=120) with unique=true by default; use unique=false for all matches. normal is directed, axis unsigned; use x/y/z or a triple. Read-only inspect query {kind:faces,type?,radius?,normal?,axis?,x?,y?,z?,area?,wires?,unique?}. Face IDs are revision-local."
-        }
-        "parameters" => {
-            "param name = number; let name = expression; part name = solid. # comments. + - * / ^ pi sqrt sin cos tan abs min max. set changes param only. Forward references OK, no cycles."
-        }
-        "validation" => {
-            "One closed, finite, positive-volume solid per part. Commit checks topology, self-intersection, measurements and feature constraints. Inspect validation for numerical estimates and warnings. Query {kind:interference,a,b} for fixed-pose distance and common volume. lint repeats checks. Failed edits do not commit."
-        }
-        "export" => {
-            ".iforge full source, .step/.stp and .brep exact, .stl mesh, .png quad/front/back/left/right/top/iso. Select part or all. PNG and STEP color each visible part or instance by sorted name before filtering. Re-export stale outputs after edits."
-        }
-        _ => return None,
-    };
-    let mut text = intro.to_string();
+    let mut text = topics::guide(topic)?;
     for op in OPS.iter().filter(|op| op.topic == topic) {
         let fields = op
             .params
@@ -380,6 +340,7 @@ mod tests {
     #[test]
     fn every_operation_has_a_unique_documented_signature() {
         let mut names = BTreeSet::new();
+        let index = spec("core").unwrap();
         for op in OPS {
             assert!(names.insert(op.name), "{}", op.name);
             let mut fields = BTreeSet::new();
@@ -393,10 +354,29 @@ mod tests {
                     .count(),
                 1
             );
-            assert!(spec(op.topic).unwrap().lines().any(|line| {
-                line.trim_start_matches("| ")
-                    .starts_with(&format!("{}(", op.name))
-            }));
+            assert!(
+                index
+                    .lines()
+                    .any(|l| l.split_once(": ").is_some_and(|(name, _)| name == op.topic))
+            );
+            let guide = spec(op.topic).unwrap();
+            let prefix = format!("{}{}(", if op.pipe() { "| " } else { "" }, op.name);
+            // Only the trailing registry entries are signatures. Usage examples can
+            // start with the very same operation, e.g. sweep(...).
+            let count = OPS.iter().filter(|other| other.topic == op.topic).count();
+            let mut signatures = guide
+                .lines()
+                .rev()
+                .take(count)
+                .filter_map(|l| l.strip_prefix(&prefix));
+            let args = signatures.next().unwrap().strip_suffix(')').unwrap();
+            assert!(signatures.next().is_none());
+            let fields: Vec<_> = args.split(',').collect();
+            assert_eq!(fields.len(), op.params.len(), "{}", op.name);
+            for (field, param) in fields.into_iter().zip(op.params) {
+                assert_eq!(field.trim_end_matches('?'), param.name);
+                assert_eq!(field.ends_with('?'), param.presence != Presence::Required);
+            }
         }
     }
     #[test]

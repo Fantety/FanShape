@@ -84,7 +84,11 @@ pub(super) fn inspect<K: Kernel>(
     {
         "step" | "stp" => (Format::Step, "step"),
         "brep" => (Format::Brep, "brep"),
-        _ => return Err(invalid("external inspection requires STEP or BREP")),
+        _ => return Err(
+            invalid("external inspection requires STEP or BREP").with_suggestion(
+                "use eval file for .iforge or query.file for a sketch draft; see topic=inspection",
+            ),
+        ),
     };
     if expected.is_some_and(|s| s.len() != 64 || !s.bytes().all(|b| b.is_ascii_hexdigit())) {
         return Err(invalid("expected 64 hex digits for sha256"));

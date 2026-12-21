@@ -1,5 +1,27 @@
 # Agent 操作参考
 
+## 从任务找到功能
+
+**无需载入模型。** CLI 运行 `fanshape spec`，MCP 用 `inspect` 单独传 `{"topic":"core"}`。二者共用能力索引。确定任务后，运行 `fanshape spec --topic 名称` 或把 MCP 的 `topic` 换成下表中的英文名称。内置说明末尾的操作签名来自当前版本的注册表；`?` 表示可省略或属于互斥选项，`|` 表示对已有实体继续加工。
+
+| 想做什么 | 先查哪个主题 | 如何复核 |
+|---|---|---|
+| 创建基本实体、组合或切除材料 | `core` | 用摘要比对尺寸和体积，用 `section` 检查截面 |
+| 保留尺寸关系、迭代改参和恢复版本 | `parameters` | 检查 `changed`、`rebuilt` 和修订号，详见[增量求解](#关联改参与增量求解) |
+| 拉伸、旋转、带孔放样、导轨扭转或变截面扫掠 | `profiles` | 检查端面和中间截面，见[扫掠选型](#扫掠选型和复核) |
+| 约束草图、椭圆、引用投影、刚性组和多区域 | `sketches` | 先用 `sketch` 只读检查草稿的 `ready` 和自由度 |
+| 孔、槽、型腔、抽壳、圆角和倒角 | `features` | 用 `faces`、`edges` 和 `features` 查询实际形状 |
+| 空间变换、直线、矩形或圆周阵列 | `patterns` | 复核方向、首末跨度和起始角，勿把 `grid` 跨度当作节距 |
+| 按几何或特征来源选边、选面 | `selectors` | 只在当前修订查看候选与 `tags`，不要保存拓扑编号 |
+| 复用实例、定位、配合和冗余分析 | `assembly` | 用 `assembly` 核对世界位姿和自由度，按实例名检查干涉 |
+| 运动副、限位、多驱动采样 | `motion` | 用 `motion` 指定 `pairs`，检查离散帧及失败区间，不推断连续安全 |
+| 读取外部 CAD、识别机械特征、面邻接和测量 | `inspection` | 先确认零件或文件成员，再逐页读取 `features`、`adjacency` 等结果 |
+| 识别同轴段、孔系、对称与重复结构，设计配套件 | `structure` | 先查 `structure`，再用 `relations` 追查证据、`thickness` 复测局部壁厚 |
+| 检查拓扑、自交、误差和固定姿态间隙 | `validation` | 单独运行 `lint`；活动模型中用 `distance` 测距、`interference` 区分接触与穿透 |
+| 交付可编辑源、精确实体、网格和预览 | `export` | 查看 `exports`、`failures`、`stale`，按用途保存不同格式 |
+
+`topic` 查说明，`query.kind` 查几何。例如 `{"topic":"features"}` 解释怎样加工孔槽，`{"part":"plate","query":{"kind":"features","type":"hole"}}` 则识别已有孔。查询字段示意中的 `?`、`|` 不是 JSON 语法。CLI 只把 `query` 内的对象传给 `--query`，其余选项如 `--part`、`--member` 单独传入。
+
 ## 连续会话
 
 在便携包根目录或 Skill 的 `bin/` 目录运行 `./fanshape mcp`（Windows PowerShell 使用 `.\fanshape.exe mcp`）。配置客户端时，将 `command` 设为该程序的绝对路径，`args` 设为 `["mcp"]`。
@@ -18,7 +40,7 @@
 
 `eval` 的 `code` 和 `file` 互斥，每次表示完整设计。`set` 可以与二者之一合用，也能单独修改当前设计。`part` 只限定几何导出和预览，`.iforge` 始终保存全部源文件。当前加载的源文件路径不接受覆盖。`export` 每个目标单独用同目录临时文件替换。版本变化后，原有导出会在 `stale` 里提示，直至对应路径重新生成或会话重置。
 
-`inspect` 单独使用 `topic` 可在设计加载前查询文档，主题有 `core`、`features`、`inspection`、`structure`、`profiles`、`sketches`、`assembly`、`motion`、`selectors`、`patterns`、`parameters`、`validation`、`export`。`topic=features` 说明加工语法，`topic=inspection` 说明只读查询。省略查询可获得参数、尺寸、包围盒、体积、面积、质心和拓扑数量。`lint=true` 加入自交检查。除下述草图查询外，`query` 还支持以下形式。
+`inspect` 传 `{}` 可获得当前完整摘要，包含参数、尺寸、包围盒、体积、面积、质心和拓扑数量。`lint=true` 重新验证几何并对照缓存，不能与 `query` 同用。除下述草图查询外，`query` 还支持以下形式。
 
 ```jsonl
 {"part":"p","query":{"kind":"edges"}}
@@ -195,6 +217,8 @@ fanshape inspect supplier.step --member 1 --sha256 $digest --query '{"kind":"fac
 
 ## 关联改参与增量求解
 
+带 `code` 或 `file` 的 `eval` 返回完整构建结果（`full build`），即便同时带 `set` 也是如此。仅用 `set` 修改当前设计时，返回增量结果（`delta`）：`changed` 记录参数前后值，`parts` 只列重建零件或变化实例。未列出不代表被删除，未改变数值时增量可以为空。装配中 `rebuilt` 使用定义名，`assembly.changed_instances` 使用实例名；仅改变位姿时前者可以为空。要获取完整结果，用 `inspect` 传 `{}`。`set` 会将选中的整个参数表达式替换成数值，派生公式应放在 `let` 中。
+
 在同一个 MCP 会话中运行[盖板示例](../examples/projected-cover.iforge)。第一步同时建模和预览，第二步改变上游孔距与中心孔直径，最后检查下游草图：
 
 ```json
@@ -246,6 +270,8 @@ fanshape inspect examples/sketch-sector.iforge --query '{"kind":"sketch","name":
 
 ## CLI
 
+`fanshape --help` 列出命令，`fanshape inspect --help` 等子命令帮助说明参数。`doctor --json` 检查内核和交换格式。`eval` 支持 `.iforge`、`--code` 或标准输入，可重复传 `--set` 和 `--out`。`--save` 生成可供下次调用的完整 `.iforge`，也计入输出数量。外部 CAD 只能交给 `inspect`，不能作为 `eval` 或 `export` 的设计源。
+
 ```powershell
 'part p = cyl(10, 12)' | .\fanshape.exe eval - --json
 .\fanshape.exe inspect examples\plate.iforge --query '{"kind":"section","axis":"z","offset":0}' --json
@@ -256,9 +282,15 @@ fanshape inspect examples/sketch-sector.iforge --query '{"kind":"sketch","name":
 
 ## 出错后
 
-MCP 以 `isError` 标识工具失败。`structuredContent.error` 包含 `code`、`reason`、`suggestion` 以及可用时的 `line` 和 `feature`。`revision` 和 `state_changed` 位于 `structuredContent` 根级。`E_SELECTION` 先检查候选边。`E_BOOLEAN_FAILED` 检查相交关系和预期体积变化。`E_FILLET_FAILED` 或 `E_CHAMFER_FAILED` 优先缩小尺寸或收紧选边。`E_KERNEL` 后先 `inspect` 确认最后有效模型。`E_EXPORT` 可能与已提交的新修订同时出现，只重试 `failures` 列出的文件。
+MCP 以 `isError` 标识工具失败。`structuredContent.error` 包含 `code`、`reason`、`suggestion` 以及可用时的 `line` 和 `feature`。`revision` 和 `state_changed` 位于 `structuredContent` 根级。`E_SELECTION` 先读 `error.selection`，按实际对象检查零件、实例、外部成员、边面或关节候选。`E_BOOLEAN_FAILED` 检查相交关系和预期体积变化。`E_FILLET_FAILED` 或 `E_CHAMFER_FAILED` 优先缩小尺寸或收紧选边。`E_KERNEL` 后先 `inspect` 确认最后有效模型。
+
+- `E_TYPE` 先核对调用范围和字段，未知主题回到 `core`。运动采样的 `E_BUDGET` 应检查步数、驱动数、总位姿和总配对检查次数，不要修改机械特征。
+- `E_EXPORT` 不表示整次调用都失败。先看 `exports` 和逐文件 `failures`。`state_changed=true` 表示新模型已提交；独立 `export` 失败时即使 `state_changed=false` 也可能已写出其他目标。修正失败原因后，在同一 MCP 会话用 `export` 只重试失败目标。CLI 需重新打开已保存的新 `.iforge`，若未保存则重用原输入及全部参数覆盖。不要用旧设计重导新修订。
+- `stale` 仅跟踪会话内不属于当前修订的导出，回滚不会还原磁盘文件。`reset` 清除跟踪、历史、检查点及当前模型，不删除磁盘文件。
 
 ## 判断几何结果
+
+MCP 的 `content` 文本是便于决策的摘要，可能舍入、只列前几项或给出下一步查询。测量、建模和自动化判断请读 `structuredContent` 或 CLI `--json`。查截面得到的是交线边数和总长度（mm），不是截面积。固定姿态的 `distance=0` 本身不足以区分接触和穿透。抽样壁厚不是全局下界，候选用途也不是工程配合要求。
 
 `eval` 和摘要形式的 `inspect` 返回按零件命名的 `validation`。每项包含 `feature_count`、`self_intersection_checked`、`measurement` 和 `warnings`。`measurement.volume_error` 的单位为 mm³，`area_error` 的单位为 mm²。`refinement_order=0` 表示采用内核的自适应积分，大于零表示额外复核的收敛阶数。报告里的误差是积分误差估计，不能覆盖建模意图或制造误差。`reused_features` 记录变化零件中复用的特征数量。深度 `lint` 重新验证已提交实体，并比较缓存摘要。
 

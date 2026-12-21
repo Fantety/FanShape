@@ -22,12 +22,12 @@ The **Skill** includes the CLI and MCP server. For CLI or MCP use only, download
 
 | Platform | Full Skill | Portable CLI / MCP |
 |---|---|---|
-| Windows x64 | [ZIP](https://github.com/Fantety/FanShape/releases/download/v0.1.1/FanShape-0.1.1-windows-x64-skill.zip) | [ZIP](https://github.com/Fantety/FanShape/releases/download/v0.1.1/FanShape-0.1.1-windows-x64.zip) |
-| Linux x64 (glibc) | [TAR.GZ](https://github.com/Fantety/FanShape/releases/download/v0.1.1/FanShape-0.1.1-linux-x64-skill.tar.gz) | [TAR.GZ](https://github.com/Fantety/FanShape/releases/download/v0.1.1/FanShape-0.1.1-linux-x64.tar.gz) |
-| macOS Apple Silicon | [TAR.GZ](https://github.com/Fantety/FanShape/releases/download/v0.1.1/FanShape-0.1.1-macos-arm64-skill.tar.gz) | [TAR.GZ](https://github.com/Fantety/FanShape/releases/download/v0.1.1/FanShape-0.1.1-macos-arm64.tar.gz) |
-| macOS Intel | [TAR.GZ](https://github.com/Fantety/FanShape/releases/download/v0.1.1/FanShape-0.1.1-macos-x64-skill.tar.gz) | [TAR.GZ](https://github.com/Fantety/FanShape/releases/download/v0.1.1/FanShape-0.1.1-macos-x64.tar.gz) |
+| Windows x64 | [ZIP](https://github.com/Fantety/FanShape/releases/download/v0.1.2/FanShape-0.1.2-windows-x64-skill.zip) | [ZIP](https://github.com/Fantety/FanShape/releases/download/v0.1.2/FanShape-0.1.2-windows-x64.zip) |
+| Linux x64 (glibc) | [TAR.GZ](https://github.com/Fantety/FanShape/releases/download/v0.1.2/FanShape-0.1.2-linux-x64-skill.tar.gz) | [TAR.GZ](https://github.com/Fantety/FanShape/releases/download/v0.1.2/FanShape-0.1.2-linux-x64.tar.gz) |
+| macOS Apple Silicon | [TAR.GZ](https://github.com/Fantety/FanShape/releases/download/v0.1.2/FanShape-0.1.2-macos-arm64-skill.tar.gz) | [TAR.GZ](https://github.com/Fantety/FanShape/releases/download/v0.1.2/FanShape-0.1.2-macos-arm64.tar.gz) |
+| macOS Intel | [TAR.GZ](https://github.com/Fantety/FanShape/releases/download/v0.1.2/FanShape-0.1.2-macos-x64-skill.tar.gz) | [TAR.GZ](https://github.com/Fantety/FanShape/releases/download/v0.1.2/FanShape-0.1.2-macos-x64.tar.gz) |
 
-[Release notes · v0.1.1](https://github.com/Fantety/FanShape/releases/tag/v0.1.1) · [SHA-256 checksums](https://github.com/Fantety/FanShape/releases/download/v0.1.1/SHA256SUMS)
+[Release notes · v0.1.2](https://github.com/Fantety/FanShape/releases/tag/v0.1.2) · [SHA-256 checksums](https://github.com/Fantety/FanShape/releases/download/v0.1.2/SHA256SUMS)
 
 ## Usage
 
@@ -42,10 +42,11 @@ Run these commands from the root of the extracted portable package. In Windows P
 
 ```sh
 ./fanshape doctor --json
+./fanshape spec
 ./fanshape eval examples/plate.iforge --set width=160 --save plate.iforge --out plate.step --out plate.png
 ```
 
-The first command checks the runtime. The second changes the mounting plate width from 120 mm to 160 mm and saves the updated source, a STEP model, and a PNG preview.
+`doctor` checks the runtime. `spec` lists available topics. `eval` changes the plate width from 120 mm to 160 mm and saves the updated source, a STEP model, and a PNG preview.
 
 ### MCP
 
