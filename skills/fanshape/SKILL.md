@@ -18,6 +18,7 @@ Use the bundled CLI for independent jobs or the four MCP tools for a live design
 | `features` | Machine holes, counterbores, countersinks, slots and pockets; shell, fillet or chamfer | [Insert](examples/machined-insert.iforge), [tray](examples/shell-tray.iforge) |
 | `patterns` | Linear, rectangular and radial arrays; move, rotate, mirror and align | [Flange](examples/flange.iforge) |
 | `selectors` | Select edges and faces by geometry, direction, dimensions or edge history | [Cover](examples/projected-cover.iforge) |
+| `scene` | Agent-oriented world/object frames, semantic anchors and assembly relationships | [Agent reference](docs/Agent.md) |
 | `assembly` | Reuse definitions, place instances, ground and mate, check poses, free motion and redundancy | [Fixture](examples/fixture.iforge) |
 | `motion` | Revolute, prismatic, cylindrical, spherical and planar joints, limits, synchronized drives and sampled interference | [Lever](examples/indexing-lever.iforge), [stage](examples/linear-stage.iforge) |
 | `inspection` | Read active or external geometry; recognize features, inspect adjacency, faces, edges and sections; measure active pairs | [Mating plate](examples/mating-plate.iforge) |

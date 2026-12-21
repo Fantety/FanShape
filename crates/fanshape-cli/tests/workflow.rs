@@ -1996,3 +1996,71 @@ fn structure_drives_independent_mates_after_exchange_and_worker_loss() {
         }
     }
 }
+
+#[test]
+fn agent_scene_candidates_are_executable_across_cli_mcp_and_worker_replay() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut m = Mcp::new(dir.path());
+    let code = "param d=4;part block=box(30,20,10)|hole(d=d,at=[(-7,0),(7,0)]);instance p=place(block,at=(5,6,7),axis=(1,2,3),angle=23);mate fixed=ground(p)";
+    let built = m.call(
+        "eval",
+        json!({"code":code,"out":["scene.iforge","scene.step"]}),
+    );
+    assert!(built.get("error").is_none(), "{built}");
+    let response = m.rpc(
+        "tools/call",
+        json!({"name":"inspect","arguments":{"query":{"kind":"scene"}}}),
+    );
+    assert_eq!(response["isError"], false, "{response}");
+    assert!(
+        response["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("scene 1 objects")
+    );
+    let original = response["structuredContent"].clone();
+    assert_eq!(original["relationships"][0]["id"], "fixed");
+    let candidate = original["objects"]["p"]["semantic_anchors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["kind"] == "cylindrical_axis")
+        .unwrap();
+    assert_eq!(candidate["resolution"]["count"], 2);
+    let selected = m.call(
+        "inspect",
+        json!({"part":"p","query":candidate["refined_selector"]}),
+    );
+    assert_eq!(selected["count"], 1);
+    assert_eq!(selected["revision"], original["revision"]);
+    let invalid = m.call("inspect", json!({"query":{"kind":"scene","unique":true}}));
+    assert!(invalid.get("error").is_some());
+    assert_eq!(invalid["state_changed"], false);
+    let external = m.call(
+        "inspect",
+        json!({"file":"scene.step","query":{"kind":"scene"}}),
+    );
+    assert!(external.get("error").is_some());
+    let cli = Command::new(EXE)
+        .current_dir(dir.path())
+        .args([
+            "inspect",
+            "scene.iforge",
+            "--query",
+            "{\"kind\":\"scene\"}",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(cli.status.success(), "{cli:?}");
+    let data: Json = serde_json::from_slice(&cli.stdout).unwrap();
+    assert_eq!(data["objects"], original["objects"]);
+    assert_eq!(data["relationships"], original["relationships"]);
+    // Replay is source-based; a killed worker must not commit the next edit.
+    stop_test_worker(&m);
+    let lost = m.call("eval", json!({"set":{"d":5}}));
+    assert_eq!(lost["error"]["code"], "E_KERNEL");
+    assert_eq!(lost["state_changed"], false);
+    let replayed = m.call("inspect", json!({"query":{"kind":"scene"}}));
+    assert_eq!(replayed, original);
+}

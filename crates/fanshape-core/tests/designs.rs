@@ -122,3 +122,47 @@ fn queries_and_selection_are_revision_local() {
         assert!((r["parts"]["p"]["volume"].as_f64().unwrap() - expected).abs() < 1e-6);
     }
 }
+
+#[test]
+fn agent_scene_query_exposes_stable_frames_and_semantic_anchors() {
+    use serde_json::json;
+    let mut e = Engine::new(OcctKernel::new().unwrap());
+    e.rebuild("part bracket=box(20,10,4)|hole(d=3,at=(5,0))".into())
+        .unwrap();
+    let scene = e
+        .inspect(None, false, Some(&json!({"kind":"scene"})))
+        .unwrap();
+    assert_eq!(scene["schema"], "fanshape.scene.v1");
+    assert_eq!(scene["coordinate_system"]["units"], "mm");
+    assert_eq!(scene["coordinate_system"]["up"], "z");
+    assert_eq!(scene["objects"]["bracket"]["kind"], "part");
+    assert_eq!(
+        scene["objects"]["bracket"]["anchors"]["axis_z"]["direction"],
+        json!([0., 0., 1.])
+    );
+    assert!(scene["objects"]["bracket"]["anchors"]["bbox_center"]["point"].is_array());
+    assert!(
+        scene["objects"]["bracket"]["semantic_anchors"]
+            .as_array()
+            .is_some_and(|a| { a.iter().any(|item| item["kind"] == "mounting_face") })
+    );
+    assert!(scene["relationships"].is_array());
+}
+
+#[test]
+fn agent_scene_query_uses_instance_world_frames() {
+    use serde_json::json;
+    let mut e = Engine::new(OcctKernel::new().unwrap());
+    e.rebuild(include_str!("../../../examples/indexing-lever.iforge").into())
+        .unwrap();
+    let scene = e
+        .inspect(None, false, Some(&json!({"kind":"scene"})))
+        .unwrap();
+    assert_eq!(scene["objects"]["stop"]["kind"], "instance");
+    assert_eq!(
+        scene["objects"]["stop"]["frame"]["origin"],
+        json!([0., 40., 0.])
+    );
+    assert_eq!(scene["relationships"][0]["source"], "assembly");
+    assert!(scene["assembly"]["mates"].is_object());
+}

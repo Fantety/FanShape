@@ -364,6 +364,32 @@ pub(super) fn assembly(data: &Value) -> String {
     text
 }
 pub(super) fn inspect(data: &Value) -> Option<String> {
+    if data["schema"] == "fanshape.scene.v1" {
+        let objects = data["objects"].as_object()?;
+        let relationships = data["relationships"].as_array()?;
+        let mut text = format!(
+            "scene {} objects, {} relationships; world mm, right-handed Z-up",
+            objects.len(),
+            relationships.len()
+        );
+        for (name, object) in objects.iter().take(8) {
+            let candidates = object["semantic_anchors"].as_array()?;
+            let ambiguous = candidates
+                .iter()
+                .filter(|c| c["resolution"]["status"] == "ambiguous")
+                .count();
+            text.push_str(&format!(
+                "\n{name}: {} at={} mm Z={} {} candidates, {} ambiguous",
+                object["kind"].as_str()?,
+                vector(&object["frame"]["origin"]),
+                axis(&object["frame"]["normal"]),
+                candidates.len(),
+                ambiguous
+            ));
+        }
+        text.push_str("\nUse structuredContent semantic_anchors selectors with inspect part; re-resolve after edits. Candidates do not certify mounting or fit intent.");
+        return Some(text);
+    }
     if let Some(text) = measurement(data) {
         return Some(text);
     }

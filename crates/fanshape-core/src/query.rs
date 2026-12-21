@@ -121,6 +121,8 @@ pub enum Query {
         samples: Option<usize>,
     },
     Assembly {},
+    /// Agent-oriented scene graph with stable frames and semantic anchors.
+    Scene {},
     Motion(Motion),
     Edges {},
     Section {
@@ -476,6 +478,7 @@ mod tests {
         for q in [
             json!("edges"),
             json!({"kind":"assembly"}),
+            json!({"kind":"scene"}),
             json!({"kind":"motion","steps":2,"duration":1,"drives":[{"joint":"j","coordinate":"travel","from":0,"rate":2}]}),
             json!("faces"),
             json!("section"),
@@ -510,6 +513,7 @@ mod tests {
             json!({"kind":"thickness","face":1,"point":[0,0,1],"samples":1}),
             json!({"kind":"thickness","samples":257}),
             json!({"kind":"thickness","face":0}),
+            json!({"kind":"scene","unique":true}),
             json!({"kind":"edges","length":3}),
             json!({"kind":"features","limit":129}),
             json!({"kind":"features","type":"mounts"}),

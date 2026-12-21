@@ -5,6 +5,7 @@ mod diagnostic;
 mod external;
 mod numeric;
 mod query;
+mod scene;
 pub use query::{AnalysisMode, Axis, Drive, FaceQuery, FeatureType, Motion, Query, RelationType};
 use session::BuildReport;
 mod sketch;
@@ -328,6 +329,12 @@ impl<K: Kernel> Engine<K> {
                     self.part(n)?;
                 }
                 Ok(scene.inspect(part))
+            }
+            Query::Scene {} => {
+                if let Some(n) = part {
+                    self.part(n)?;
+                }
+                self.scene_inspect(part)
             }
             Query::Distance { a, b } => {
                 if let Some(name) = part {

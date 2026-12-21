@@ -11,6 +11,7 @@
 | 拉伸、旋转、带孔放样、导轨扭转或变截面扫掠 | `profiles` | 检查端面和中间截面，见[扫掠选型](#扫掠选型和复核) |
 | 约束草图、椭圆、引用投影、刚性组和多区域 | `sketches` | 先用 `sketch` 只读检查草稿的 `ready` 和自由度 |
 | 孔、槽、型腔、抽壳、圆角和倒角 | `features` | 用 `faces`、`edges` 和 `features` 查询实际形状 |
+| 空间关系、局部基准和装配场景 | `scene` | 读取 frame、anchor、配合关系和待验证候选；改参后重新解析几何选择器 |
 | 空间变换、直线、矩形或圆周阵列 | `patterns` | 复核方向、首末跨度和起始角，勿把 `grid` 跨度当作节距 |
 | 按几何或特征来源选边、选面 | `selectors` | 只在当前修订查看候选与 `tags`，不要保存拓扑编号 |
 | 复用实例、定位、配合和冗余分析 | `assembly` | 用 `assembly` 核对世界位姿和自由度，按实例名检查干涉 |
@@ -53,6 +54,30 @@
 `query` 按 `kind` 严格校验字段，适用于活动设计、外部 CAD 和草图。未使用的字段请省略，勿传 `null`。例如 `section` 只接受 `kind`、`axis` 和 `offset`，省略时默认沿 Z 轴、偏移 0 mm；误写为 `offest` 会返回 `E_TYPE`，不会改用默认截面。校验失败不改变当前修订。`tx` 仅在 `checkpoint` 和 `rollback` 时传入 `tag`。
 
 截面返回边数和总长度。最小距离使用两个命名零件。对选边问题请指定单一零件查看 `tags` 和当前边候选。`tx` 支持 `checkpoint`、`rollback`、`undo` 和 `reset`。成功回滚和撤销各自增加修订号，重置清除设计、检查点、撤销历史和导出跟踪。退出进程会丢失会话，请及时导出设计源。
+
+## Agent 空间场景与候选解析
+
+当前审计结论和后续缺口见 [Agent 适配性审计](AgentAudit.md)。
+
+活动设计可调用 `{"query":{"kind":"scene"}}`，或加 `part` 聚焦一个可见零件/实例；外部 STEP/BREP 不支持该查询。返回 `fanshape.scene.v1`：
+
+- `objects` 以源中的零件/实例名称索引；`definition` 指向定义，`parent=world`。当前不表示嵌套子装配。
+- `frame_mapping=object_to_world`：点变换为 `origin+x*u+y*v+z*normal`，方向变换不加原点。所有 `anchors`、几何候选和 `summary.bbox` 均在世界坐标；包围盒不是惯性主轴。
+- `semantic_anchors` 中 `mounting_face` 只表示平面候选，含任意倾斜平面；不因朝向 +Z 就推断安装意图。`cylindrical_axis` 使用解析轴上点，不使用可能偏离轴线的曲面质心。孔、凸台、轴颈和局部圆柱壁暂不据此强行分类；`confidence=candidate`、`intent_verified=false`。平面法向有向，圆柱轴无向；候选 `datum` 的横向 `u/v` 为算法生成，不代表加工或装配方向。
+- `selector` 是可直接作为 `inspect.query` 使用的完整 `faces` 查询（方向为数值向量）。`resolution` 用同一面匹配器计算候选数、`unique/ambiguous` 状态，列出面积、质心、半径及环数等区别证据，不静默选第一个。
+- 只有实际能区分当前候选时才返回 `refined_selector`，其 `unique=true`；改参后仍须重新解析。多个同规格孔的粗选择器通常歧义，不能以半径相同就断言同一接口。
+- `relationships` 展开源命名配合，包含 `id`、`kind`、`endpoints`、源行、残差、秩增量及运动副证据。聚焦时只返回直接相关配合，其另一端可能不在 `objects`；需要时查询完整场景。配合满足不代表接触或无干涉。
+
+最小工作流：
+
+```jsonl
+{"query":{"kind":"scene"},"part":"plate"}
+{"part":"plate","query":{"kind":"faces","type":"plane","normal":[0,0,1],"unique":false}}
+```
+
+第二步实际应复制第一步返回的 `selector` 或 `refined_selector`，不要把示意方向当成固定安装方向。需要约束唯一性时使用已验证的精化选择器；失败则重新查询场景并依据区别证据处理，不要退化为保存面号。
+
+候选是只读几何证据，**不是**永久特征名称，也尚未提供可直接用于 ForgeScript 相对放置的新接口。`face_id` 仅作当前修订证据。场景查询上限为选中对象合计 1024 个面，超过返回 `E_BUDGET`，请用 `part` 聚焦或改用分页几何查询；内核失败正常上报，不伪装为“没有候选”。
 
 ## 静态装配检查
 

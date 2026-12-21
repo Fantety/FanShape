@@ -316,6 +316,24 @@ impl Assembly {
                 .collect(),
         }
     }
+    /// Source-named constraints, not inferred contact or mechanical intent.
+    pub fn relationships(&self, part: Option<&str>) -> Json {
+        json!(self.mates.iter().filter(|(_, m)| {
+            part.is_none_or(|p| p == m.a || m.b.as_deref() == Some(p))
+        }).map(|(name, m)| {
+            let mut endpoints = vec![m.a.as_str()];
+            if let Some(b) = &m.b {
+                endpoints.push(b);
+            }
+            json!({
+                "id": name, "source": "assembly", "kind": m.kind,
+                "endpoints": endpoints, "evidence": m,
+                "scope": "current_revision",
+                "limitations": ["constraint satisfaction does not certify physical contact or clearance"]
+            })
+        }).collect::<Vec<_>>())
+    }
+
     pub fn inspect(&self, part: Option<&str>) -> Json {
         let instances = self
             .instances
