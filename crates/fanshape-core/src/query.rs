@@ -132,13 +132,7 @@ pub enum Query {
     Assembly {},
     /// Agent-oriented scene graph with stable frames and semantic anchors.
     Scene {},
-    Interfaces {
-        definition: String,
-        #[serde(default)]
-        offset: usize,
-        #[serde(default = "page_size")]
-        limit: usize,
-    },
+    Interfaces(InterfaceQuery),
     Datums {
         #[serde(skip_serializing_if = "Option::is_none")]
         name: Option<String>,
@@ -177,6 +171,8 @@ pub enum Query {
     Sketch {
         name: String,
         #[serde(skip_serializing_if = "Option::is_none")]
+        instance: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
         code: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         file: Option<PathBuf>,
@@ -201,6 +197,18 @@ impl Query {
         };
         let query = serde_json::from_value(value).map_err(|e| invalid(e.to_string()))?;
         match query {
+            Self::Sketch {
+                instance: Some(_),
+                code: Some(_),
+                ..
+            }
+            | Self::Sketch {
+                instance: Some(_),
+                file: Some(_),
+                ..
+            } => Err(invalid(
+                "sketch.instance requires the active assembly; omit draft code/file",
+            )),
             Self::Thickness { face: Some(0), .. } => Err(invalid("face must be 1-based")),
             Self::Thickness {
                 point: Some(_),
@@ -218,7 +226,7 @@ impl Query {
             Self::Relations {
                 id: Some(ref id), ..
             } if id.trim().is_empty() => Err(invalid("expected nonempty relation id")),
-            Self::Interfaces { limit, .. }
+            Self::Interfaces(InterfaceQuery { limit, .. })
             | Self::Datums { limit, .. }
             | Self::Dependencies { limit, .. }
             | Self::Relations { limit, .. }
@@ -300,6 +308,77 @@ impl Direction {
         }
     }
 }
+/// Unlike general face queries, only definition-local planes and cylinders
+/// are meaningful here. Keep filtering separate from rule uniqueness.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InterfaceQuery {
+    pub definition: String,
+    #[serde(default)]
+    pub offset: usize,
+    #[serde(default = "page_size")]
+    pub limit: usize,
+    // Preserve the original evidence-rich response when mode is omitted.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mode: Option<AnalysisMode>,
+    #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
+    surface: Option<InterfaceType>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    radius: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    area: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    wires: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    x: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    y: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    z: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    normal: Option<Direction>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    axis: Option<Direction>,
+}
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum InterfaceType {
+    #[serde(alias = "mounting_face")]
+    Plane,
+    #[serde(alias = "cylindrical_axis")]
+    Cylinder,
+}
+impl InterfaceQuery {
+    pub(crate) fn filter(self) -> Result<FaceQuery> {
+        let surface = self.surface.map(|kind| match kind {
+            InterfaceType::Plane => SurfaceKind::Plane,
+            InterfaceType::Cylinder => SurfaceKind::Cylinder,
+        });
+        if self.wires == Some(0)
+            || (self.normal.is_some()
+                && (self.axis.is_some()
+                    || self.radius.is_some()
+                    || surface == Some(SurfaceKind::Cylinder)))
+            || (surface == Some(SurfaceKind::Plane) && self.radius.is_some())
+        {
+            return Err(invalid(
+                "interfaces: use a positive wire count, normal for planes, radius for cylinders, and either normal or axis",
+            ));
+        }
+        Ok(FaceQuery {
+            surface,
+            radius: self.radius,
+            area: self.area,
+            wires: self.wires,
+            x: self.x,
+            y: self.y,
+            z: self.z,
+            normal: self.normal,
+            axis: self.axis,
+            unique: false,
+        })
+    }
+}
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct FaceQuery {
@@ -347,19 +426,10 @@ impl FaceQuery {
         use fanshape_lang::Value;
         let number = |name| c.args.get(name).map(Value::num).transpose();
         let direction = |name| -> Result<Option<Direction>> {
-            let Some(value) = c.args.get(name) else {
-                return Ok(None);
-            };
-            let v = match value {
-                Value::Symbol(s) => fanshape_inspect::axis(s).map_err(invalid)?,
-                _ => {
-                    let [x, y, z] = value.list()? else {
-                        return Err(invalid("expected a 3D direction"));
-                    };
-                    [x.num()?, y.num()?, z.num()?]
-                }
-            };
-            Ok(Some(Direction::Vector(v)))
+            c.args
+                .get(name)
+                .map(|_| crate::datum::direction(c, name, [0.; 3]).map(Direction::Vector))
+                .transpose()
         };
         let surface = c
             .args
@@ -542,6 +612,8 @@ mod tests {
             json!({"kind":"assembly"}),
             json!({"kind":"scene"}),
             json!({"kind":"interfaces","definition":"body"}),
+            json!({"kind":"interfaces","definition":"panel","type":"cylinder","axis":[0,0,1],"radius":3,"mode":"compact","limit":2}),
+            json!({"kind":"sketch","name":"s","instance":"installed"}),
             json!({"kind":"datums"}),
             json!({"kind":"datums","name":"seat","instance":"a"}),
             json!({"kind":"dependencies","name":"s","direction":"downstream","offset":2}),
@@ -596,6 +668,9 @@ mod tests {
             json!({"kind":"adjacency","edges":true}),
             json!({"kind":"section","axis":"w"}),
             json!({"kind":"sketch","name":"s","coed":""}),
+            json!({"kind":"sketch","name":"s","code":"", "instance":"i"}),
+            json!({"kind":"interfaces","definition":"panel","mode":"unknown"}),
+            json!({"kind":"interfaces","definition":"panel","limit":0}),
             json!({"kind":"distance","a":"a"}),
             json!({"kind":"interference","a":2,"b":"b"}),
         ] {

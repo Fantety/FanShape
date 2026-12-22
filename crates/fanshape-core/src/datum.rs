@@ -14,6 +14,14 @@ fn error(msg: &str) -> Error {
     Error::new("E_DATUM", msg).with_suggestion("inspect kind=datums and topic=profiles; check the reported datum axes, inputs and composed origin")
 }
 
+/// Decode a direction without changing its magnitude or interpreting a position as an axis.
+pub(crate) fn direction(c: &Call, key: &str, default: Point3) -> Result<Point3> {
+    match c.args.get(key) {
+        Some(Value::Symbol(s)) => fanshape_inspect::axis(s).map_err(invalid),
+        _ => vector(c, key, default),
+    }
+}
+
 pub(crate) fn vector(c: &Call, key: &str, default: Point3) -> Result<Point3> {
     let Some(v) = c.args.get(key) else {
         return Ok(default);
@@ -157,19 +165,7 @@ impl Reader {
                 let base = self.required(c.arg("base")?.call()?)?;
                 let offset = vector(c, "offset", [0.; 3])?;
                 checked_origin(offset)?;
-                let axis = match c.args.get("axis") {
-                    Some(Value::Symbol(s)) => match s.as_str() {
-                        "x" => [1., 0., 0.],
-                        "y" => [0., 1., 0.],
-                        "z" => [0., 0., 1.],
-                        _ => {
-                            return Err(invalid(
-                                "datum_relative axis must be x/y/z or a nonzero triple",
-                            ));
-                        }
-                    },
-                    _ => vector(c, "axis", [0., 0., 1.])?,
-                };
+                let axis = direction(c, "axis", [0., 0., 1.])?;
                 let local =
                     Frame::axis_angle(offset, axis, c.default_num("angle", 0.)?.to_radians())
                         .ok_or_else(|| error("datum_relative axis must be finite and nonzero"))?;
@@ -193,8 +189,8 @@ impl Reader {
                 }
                 let origin = vector(c, "origin", [0.; 3])?;
                 checked_origin(origin)?;
-                let u = vector(c, "u", [1., 0., 0.])?;
-                let v = vector(c, "v", [0., 1., 0.])?;
+                let u = direction(c, "u", [1., 0., 0.])?;
+                let v = direction(c, "v", [0., 1., 0.])?;
                 Frame::new(origin, u, v)
                     .map(Some)
                     .ok_or_else(|| error("datum u and v must be nonzero and perpendicular"))

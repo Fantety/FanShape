@@ -23,7 +23,8 @@ pub struct Reference {
     pub line: usize,
 }
 impl SourceGraph {
-    pub(super) fn collect(defs: &BTreeMap<String, Def>) -> Self {
+    pub(super) fn collect(bindings: &Graph<'_>) -> Self {
+        let defs = bindings.defs;
         let mut graph = Self::default();
         for (name, def) in defs {
             let root = &def.expr;
@@ -110,7 +111,7 @@ impl SourceGraph {
                                     continue;
                                 }
                                 if let Kind::Name(s) = &v.kind
-                                    && p.literal(s)
+                                    && p.literal_in(n, s, bindings)
                                 {
                                     if n == "datum" && role == "owner" {
                                         edge(s, "owned_by", arg, v.line);

@@ -26,6 +26,12 @@ fn projection_entry(out: &mut Json, r: &Resolved, name: &str, instance: &Instanc
         json!({"status":status,"instance":name,"definition":instance.definition,"read_only":true});
 }
 impl<K: Kernel> Engine<K> {
+    pub(crate) fn solved_instance(&self, name: &str) -> Result<&Instance> {
+        self.assembly
+            .as_ref()
+            .and_then(|a| a.instances.get(name))
+            .ok_or_else(|| Error::new("E_DEPENDENCY", format!("expected instance: {name}")))
+    }
     pub(crate) fn datum_inspect(
         &self,
         name: Option<&str>,
@@ -42,13 +48,7 @@ impl<K: Kernel> Engine<K> {
             ));
         }
         let pose = instance
-            .map(|n| {
-                self.assembly
-                    .as_ref()
-                    .and_then(|a| a.instances.get(n))
-                    .map(|i| (n, i))
-                    .ok_or_else(|| Error::new("E_DEPENDENCY", format!("expected instance: {n}")))
-            })
+            .map(|n| self.solved_instance(n).map(|i| (n, i)))
             .transpose()?;
         let mut entries = BTreeMap::new();
         let total = if name.is_some() { 1 } else { self.datums.len() };

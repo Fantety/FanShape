@@ -142,3 +142,42 @@ for await (const line of createInterface({input:process.stdin})) {
     rmdirSync(dir);
   }
 });
+
+// Replay the *first* submitted source unchanged, then use the new focused
+// queries on identical seeds. Fixed actions measure protocol cost, not agent skill.
+test('pilot regression: first pin submission, direct solved sketch and compact bore discovery', async t => {
+  const baseline = JSON.parse(readFileSync(new URL('../benchmarks/agent/pilot-windows-x64/after.json',import.meta.url),'utf8'));
+  const original = id => baseline.rows.find(r => r.id === id);
+  let pose;
+  const r = await play('common',{
+    'clocked-pin':[original('clocked-pin').turns[0].action],
+    'sketch-space':[query('sketch',{name:'s',instance:'installed'}),event => {
+      const data = event.result.structuredContent;
+      assert.equal(data.projection.status,'solved_pose_times_local');
+      const point = data.points.o;
+      return finish({definition:point.definition,world:point.solved_world});
+    }],
+    'twin-bores':[query('assembly'),event => {
+      const turned = event.result.structuredContent.instances.turned;
+      pose = turned.pose;
+      return query('interfaces',{definition:turned.definition,mode:'compact',type:'cylinder',axis:'z'});
+    },event => {
+      const data = event.result.structuredContent;
+      assert.equal(data.total,2);
+      assert.ok(data.entries.every(e => e.resolution.count === 2));
+      const holes = data.entries.map(({datum:{origin,normal}, evidence}) => {
+        const t = -origin[2] / normal[2];
+        return {x:origin[0]+t*normal[0], y:origin[1]+t*normal[1], radius:evidence.radius_mm};
+      });
+      const {x,y,radius} = holes.reduce((a,b) => a.x > b.x ? a : b);
+      const point = pose.origin.map((v,i) => v + x*pose.u[i] + y*pose.v[i]);
+      return finish({count:data.total,radius,point});
+    }],
+  });
+  const current = id => r.rows.find(row => row.id === id);
+  for (const id of ['clocked-pin','sketch-space','twin-bores']) assert.ok(current(id).passed,JSON.stringify(current(id)));
+  const costs = id => [original(id),current(id)].map(row => ({queries:row.queries,structuredBytes:row.structuredBytes}));
+  const [before,after] = [original('twin-bores'),current('twin-bores')].map(row => row.turns.at(-1).structuredBytes);
+  assert.ok(after < before / 4);
+  t.diagnostic(JSON.stringify({interfaces:{before,after},sketch:costs('sketch-space'),twinBores:costs('twin-bores')}));
+});

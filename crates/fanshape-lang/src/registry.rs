@@ -2,7 +2,7 @@
 use super::{Result, Value, invalid};
 use std::collections::BTreeMap;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Output {
     Solid,
     Feature,
@@ -43,6 +43,8 @@ enum Input {
     FaceSelector,
     Openings,
     Direction,
+    SweepDirection,
+    Triple,
     Selector,
     Placement,
     Depth,
@@ -60,10 +62,19 @@ pub(super) struct Parameter {
     presence: Presence,
 }
 impl Parameter {
+    /// Only newly widened slots used to resolve x/y/z as vector variables.
+    /// The scheduler and evaluator must make exactly the same choice.
+    pub fn literal_in(&self, op: &str, name: &str, graph: &super::Graph<'_>) -> bool {
+        let legacy_vector = matches!(
+            (op, self.name),
+            ("datum" | "sketch" | "section", "u" | "v") | ("sweep", "xdir")
+        );
+        self.literal(name) && !(legacy_vector && graph.vector_names.contains(name))
+    }
     pub fn literal(&self, name: &str) -> bool {
         match self.kind {
             Input::Symbol | Input::Axis | Input::Flag => true,
-            Input::Direction => matches!(name, "x" | "y" | "z"),
+            Input::Direction | Input::SweepDirection => matches!(name, "x" | "y" | "z"),
             Input::Openings => {
                 matches!(name, "top" | "bottom" | "front" | "back" | "left" | "right")
             }
@@ -75,6 +86,100 @@ impl Parameter {
     }
     pub fn literal_list(&self) -> bool {
         self.kind == Input::Symbols
+    }
+    /// Keep examples beside the input contract, not in each geometry backend.
+    pub fn mismatch(&self, op: &Operation, value: Option<&Value>) -> super::Error {
+        let actual = match value {
+            None => "missing".to_owned(),
+            Some(Value::Num(_)) => "number".into(),
+            Some(Value::Symbol(s)) => format!("symbol {}", s.chars().take(48).collect::<String>()),
+            Some(Value::List(items))
+                if matches!(
+                    self.kind,
+                    Input::Direction | Input::SweepDirection | Input::Triple
+                ) && items.iter().any(|v| !matches!(v, Value::Num(_))) =>
+            {
+                format!("list[{}] with non-numeric component", items.len())
+            }
+            Some(Value::List(items)) => format!("list[{}]", items.len()),
+            Some(v @ Value::Call(c)) => {
+                format!("{:?} ({})", v.output().expect("bound operation"), c.name)
+            }
+        };
+        self.type_error(op, actual)
+    }
+    pub fn type_error(&self, op: &Operation, actual: String) -> super::Error {
+        use Input::*;
+        let (expected, example) = match self.kind {
+            Num | Comparable => ("number", "5"),
+            Symbol => (
+                "identifier",
+                match self.name {
+                    "space" => "world",
+                    "face" => "top",
+                    "type" => "plane",
+                    _ => "pin",
+                },
+            ),
+            Symbols => ("list of local IDs", "[a,b]"),
+            Flag => ("boolean flag", "true"),
+            Axis => ("principal axis x/y/z", "z"),
+            List => (
+                "list or tuple",
+                match (op.name, self.name) {
+                    ("sketch", "points") => "[pt(o,0,0)]",
+                    ("sketch", "geometry") => "[scircle(c,o,2)]",
+                    ("sketch", "constraints") => "[fix(o,0,0),radius(c,2)]",
+                    ("sketch", "references") => "[project(ref,s,o)]",
+                    ("path", "points") => "[(0,0,0),(0,0,5)]",
+                    (_, "points") => "[(0,0),(2,0),(0,2)]",
+                    _ => "[1,2]",
+                },
+            ),
+            Triple => ("three numeric coordinates", "(0,0,0)"),
+            Direction | SweepDirection => (
+                if self.kind == SweepDirection {
+                    "x/y/z or a nonzero numeric pair/triple"
+                } else {
+                    "x/y/z or a nonzero numeric triple"
+                },
+                match self.name {
+                    "v" => "(0,1,0)",
+                    "u" | "xdir" => "(1,0,0)",
+                    _ => "(0,0,1)",
+                },
+            ),
+            Solid => ("solid", "box(8,6,2)"),
+            Profile => ("profile, sketch or region", "circle(2)"),
+            SweepProfile => ("profile, sketch, region or list of stations", "circle(2)"),
+            Datum => ("datum", "datum((0,0,0))"),
+            Sketch => ("sketch", "sketch([pt(o,0,0)],[scircle(c,o,2)])"),
+            Path => ("path", "path([(0,0,0),(0,0,5)])"),
+            Sections => (
+                "list of sections, sketches or regions",
+                "[section(circle(2)),section(circle(1),origin=(0,0,5))]",
+            ),
+            FaceSelector => ("face selector", "faces(normal=z)"),
+            Openings => ("face name, selector or list", "top"),
+            Selector => ("edge selector or symbol", "edges(axis=z)"),
+            Placement => ("position, position list or pattern", "(1,2)"),
+            Depth => ("number or through", "through"),
+        };
+        let parameter = self.name;
+        let operation = op.name;
+        let example = format!("{parameter}={example}");
+        let mut err = invalid(format!(
+            "{operation}.{parameter}: expected {expected}, got {actual}"
+        ))
+        .with_suggestion(&format!("example: {example}; see topic={}", op.topic));
+        err.argument = Some(Box::new(super::ArgumentDiagnostic {
+            operation: operation.into(),
+            parameter: parameter.into(),
+            expected: expected.into(),
+            actual,
+            example,
+        }));
+        err
     }
     pub fn accepts(&self, v: &Value) -> bool {
         use Input::*;
@@ -106,9 +211,9 @@ impl Parameter {
             Sections => {
                 matches!(v,Value::List(items) if items.iter().all(|item|matches!(item.output(),Some(Output::Section|Output::Sketch|Output::Region))))
             }
-            Direction => {
-                matches!(v, Value::Symbol(s) if matches!(s.as_str(),"x"|"y"|"z"))
-                    || matches!(v,Value::List(a) if a.len()==3 && a.iter().all(|x| matches!(x, Value::Num(_))))
+            Triple | Direction | SweepDirection => {
+                matches!(v, Value::Symbol(s) if self.literal(s))
+                    || matches!(v,Value::List(a) if (a.len()==3 || (self.kind==SweepDirection && a.len()==2)) && a.iter().all(|x| matches!(x, Value::Num(_))))
             }
             Openings => {
                 let face = |v: &Value| {
@@ -152,7 +257,7 @@ impl Operation {
             let present = args.contains_key(p.name);
             match p.presence {
                 Presence::Required if !present => {
-                    return Err(invalid(format!("{} requires {}", self.name, p.name)));
+                    return Err(p.mismatch(self, None));
                 }
                 Presence::OneOf => *choice.get_or_insert(0) += usize::from(present),
                 _ => (),
@@ -190,14 +295,14 @@ macro_rules! op {
     };
 }
 const OPS: &[Operation] = &[
-    op!(assembly, place => Instance; part: Symbol, at: List Optional, axis: Direction Optional, angle: Num Optional, frame: Datum Optional),
+    op!(assembly, place => Instance; part: Symbol, at: Triple Optional, axis: Direction Optional, angle: Num Optional, frame: Datum Optional),
     op!(assembly, ground => Mate; a: Symbol),
-    op!(assembly, mate_point => Mate; a: Symbol, b: Symbol, pa: List Optional, pb: List Optional),
-    op!(assembly, mate_plane => Mate; a: Symbol, b: Symbol, da: Direction, db: Direction, pa: List Optional, pb: List Optional, offset: Num Optional, flip: Flag Optional),
-    op!(assembly, mate_axis => Mate; a: Symbol, b: Symbol, da: Direction, db: Direction, pa: List Optional, pb: List Optional, flip: Flag Optional),
+    op!(assembly, mate_point => Mate; a: Symbol, b: Symbol, pa: Triple Optional, pb: Triple Optional),
+    op!(assembly, mate_plane => Mate; a: Symbol, b: Symbol, da: Direction, db: Direction, pa: Triple Optional, pb: Triple Optional, offset: Num Optional, flip: Flag Optional),
+    op!(assembly, mate_axis => Mate; a: Symbol, b: Symbol, da: Direction, db: Direction, pa: Triple Optional, pb: Triple Optional, flip: Flag Optional),
     op!(assembly, mate_parallel => Mate; a: Symbol, b: Symbol, da: Direction, db: Direction, flip: Flag Optional),
     op!(assembly, mate_angle => Mate; a: Symbol, b: Symbol, da: Direction, db: Direction, value: Num),
-    op!(assembly, mate_offset => Mate; a: Symbol, b: Symbol, da: Direction, value: Num, pa: List Optional, pb: List Optional),
+    op!(assembly, mate_offset => Mate; a: Symbol, b: Symbol, da: Direction, value: Num, pa: Triple Optional, pb: Triple Optional),
     op!(motion, revolute => Mate; a: Symbol, b: Symbol, fa: Datum Optional, fb: Datum Optional, angle: Num Optional, angle_limit: List Optional),
     op!(motion, prismatic => Mate; a: Symbol, b: Symbol, fa: Datum Optional, fb: Datum Optional, travel: Num Optional, travel_limit: List Optional),
     op!(motion, cylindrical => Mate; a: Symbol, b: Symbol, fa: Datum Optional, fb: Datum Optional, angle: Num Optional, travel: Num Optional, angle_limit: List Optional, travel_limit: List Optional),
@@ -214,7 +319,7 @@ const OPS: &[Operation] = &[
     op!(core, cut => Feature; tool: Solid, at: Placement Optional, tag: Symbol Optional),
     op!(core, intersect => Feature; tool: Solid, tag: Symbol Optional),
     op!(sketches, sketch => Sketch; points: List, geometry: List, constraints: List Optional,
-        origin: List Optional, u: List Optional, v: List Optional, frame: Datum Optional,
+        origin: Triple Optional, u: Direction Optional, v: Direction Optional, frame: Datum Optional,
         references: List Optional),
     op!(sketches, project => Projection; id: Symbol, source: Sketch, member: Symbol),
     op!(sketches, project_boundary => Projection; id: Symbol, source: Sketch, member: Symbol),
@@ -267,16 +372,16 @@ const OPS: &[Operation] = &[
     op!(profiles, profile => Profile; points: List),
     op!(profiles, arc => Segment; mid: List, end: List),
     op!(profiles, line => Segment; end: List),
-    op!(profiles, datum => Datum; origin: List, u: List Optional, v: List Optional, space: Symbol Optional, owner: Symbol Optional),
+    op!(profiles, datum => Datum; origin: Triple, u: Direction Optional, v: Direction Optional, space: Symbol Optional, owner: Symbol Optional),
     op!(profiles, datum_plane => Datum; part: Solid, selector: FaceSelector, u: Direction Optional),
     op!(profiles, datum_axis => Datum; part: Solid, selector: FaceSelector, u: Direction Optional),
-    op!(profiles, datum_relative => Datum; base: Datum, offset: List Optional, axis: Direction Optional, angle: Num Optional),
+    op!(profiles, datum_relative => Datum; base: Datum, offset: Triple Optional, axis: Direction Optional, angle: Num Optional),
     op!(profiles, datum_align => Datum; local: Datum, target: Datum),
     op!(profiles, section => Section; profile: Profile, frame: Datum Optional,
-        origin: List Optional, u: List Optional, v: List Optional, holes: Symbols Optional),
+        origin: Triple Optional, u: Direction Optional, v: Direction Optional, holes: Symbols Optional),
     op!(profiles, path => Path; points: List, closed: Flag Optional),
     op!(profiles, station => Station; profile: Profile, t: Num, holes: Symbols Optional),
-    op!(profiles, sweep => Solid; profile: SweepProfile, path: Path, xdir: List Optional,
+    op!(profiles, sweep => Solid; profile: SweepProfile, path: Path, xdir: SweepDirection Optional,
         at: Placement Optional, z0: Num Optional, guide: Path Optional, twist: Num Optional,
         smooth: Flag Optional),
     op!(profiles, loft => Solid; sections: Sections, ruled: Flag Optional,

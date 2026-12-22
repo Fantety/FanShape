@@ -49,7 +49,15 @@ impl<K: Kernel> Builder<'_, K> {
             .get("guide")
             .map(|v| self.sweep_path(v.call()?))
             .transpose()?;
-        let xdir = c.args.get("xdir").map(point).transpose()?;
+        let xdir = c
+            .args
+            .get("xdir")
+            .map(|v| match v {
+                // Preserve the original XY shorthand for a sweep's initial direction.
+                Value::List(a) if a.len() == 2 => point(v),
+                _ => crate::datum::direction(c, "xdir", [0.; 3]),
+            })
+            .transpose()?;
         if xdir.is_some_and(|[x, y, z]| x.hypot(y).hypot(z) < k::TOL.fuzzy) {
             return Err(invalid("sweep xdir must be nonzero"));
         }

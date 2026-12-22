@@ -2322,3 +2322,86 @@ fn bound_interfaces_are_reselected_across_protocols_and_worker_recovery() {
     );
     assert_eq!(m.call("inspect", q)["entries"], original["entries"]);
 }
+
+#[test]
+fn sketch_world_and_compact_interfaces_agree_in_cli_mcp_and_after_recovery() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut m = Mcp::new(dir.path());
+    let src="let s=sketch([pt(o,3,2)],[scircle(c,o,2)],[fix(o,3,2),radius(c,2)],origin=(5,-2,1),u=y,v=(-1,0,0))
+part disk=extrude(s,3)
+instance installed=place(disk,at=(100,20,10),axis=y,angle=90)
+mate lock=ground(installed)";
+    let built = m.call("eval", json!({"code":src,"out":["disk.iforge"]}));
+    assert_eq!(built["valid"], true, "{built}");
+    let sketch = json!({"kind":"sketch","name":"s","instance":"installed"});
+    let interfaces = json!({"kind":"interfaces","definition":"disk","type":"cylinder","axis":"z","mode":"compact"});
+    for (q, phrase) in [
+        (&sketch, "solved_world="),
+        (&interfaces, "cylindrical_axis r=2"),
+    ] {
+        let receipt = m.rpc(
+            "tools/call",
+            json!({"name":"inspect","arguments":{"query":q}}),
+        );
+        let data = &receipt["structuredContent"];
+        assert_eq!(data["revision"], 1);
+        assert!(
+            receipt["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains(phrase),
+            "{receipt}"
+        );
+        let cli = Command::new(EXE)
+            .current_dir(dir.path())
+            .args([
+                "inspect",
+                "disk.iforge",
+                "--query",
+                &q.to_string(),
+                "--json",
+            ])
+            .output()
+            .unwrap();
+        assert!(cli.status.success(), "{cli:?}");
+        assert_eq!(&serde_json::from_slice::<Json>(&cli.stdout).unwrap(), data);
+    }
+    let before = m.call("inspect", json!({"query":sketch}));
+    assert_eq!(
+        before["points"]["o"]["solved_world"],
+        json!([101., 21., 7.])
+    );
+    let bad = "let f=datum((0,0,0),\nu=(1,0))\npart p=box(1,2,3)";
+    let receipt = m.rpc(
+        "tools/call",
+        json!({"name":"eval","arguments":{"code":bad}}),
+    );
+    let data = &receipt["structuredContent"];
+    let error = &data["error"];
+    assert_eq!(error["line"], 2);
+    assert_eq!(error["argument"]["actual"], "list[2]");
+    assert_eq!(error["argument"]["parameter"], "u");
+    assert_eq!(data["state_changed"], false);
+    let text = receipt["content"][0]["text"].as_str().unwrap();
+    assert!(
+        text.contains("datum.u") && text.contains("u=(1,0,0)"),
+        "{text}"
+    );
+    fs::write(dir.path().join("bad.iforge"), bad).unwrap();
+    let cli = Command::new(EXE)
+        .current_dir(dir.path())
+        .args(["eval", "bad.iforge", "--json"])
+        .output()
+        .unwrap();
+    assert!(!cli.status.success());
+    assert_eq!(
+        &serde_json::from_slice::<Json>(&cli.stdout).unwrap()["error"],
+        error
+    );
+    stop_test_worker(&m);
+    assert_eq!(
+        m.call("inspect", json!({"query":sketch}))["error"]["code"],
+        "E_KERNEL"
+    );
+    assert_eq!(m.call("inspect", json!({"query":sketch})), before);
+}

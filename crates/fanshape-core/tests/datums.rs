@@ -448,3 +448,115 @@ mate j=prismatic(a,b,fa=raw,travel=2)";
         && w["datum"] == "raw"
         && w["also_used_in"]["space"] == "world"));
 }
+
+#[test]
+fn named_directions_match_vectors_without_acquiring_parameter_dependencies() {
+    let mut e = engine();
+    let src = "param y=10;param z=8;let mount=datum((y,2,0),u=y,v=z,space=world);
+    let s=sketch([pt(o,0,0)],[scircle(c,o,2)],[fix(o,0,0),radius(c,2)],origin=(10,2,0),u=y,v=z);
+    part p=extrude(s,6);part l=loft([s,section(circle(2),origin=(16,2,0),u=y,v=z)],ruled=true);
+    part rail=sweep(rect(4,2),path([(1,2,3),(1,12,3)]),xdir=z)";
+    let built = e.rebuild(src.into()).unwrap();
+    let q = json!({"kind":"datums","name":"mount"});
+    let data = e.inspect(None, false, Some(&q)).unwrap();
+    let mount = &data["entries"]["mount"];
+    near(xyz(&mount["frame"]["normal"]), [1., 0., 0.]);
+    assert_eq!(mount["depends_on"].as_array().unwrap().len(), 1);
+    assert_eq!(mount["depends_on"][0]["to"], "y");
+    let explicit = src
+        .replace("u=y,v=z", "u=(0,1,0),v=(0,0,1)")
+        .replace("xdir=z", "xdir=(0,0,1)");
+    let vectors = e.rebuild(explicit).unwrap();
+    for name in ["p", "l", "rail"] {
+        for field in ["size", "centroid"] {
+            near(
+                xyz(&built["parts"][name][field]),
+                xyz(&vectors["parts"][name][field]),
+            );
+        }
+    }
+    e.rebuild("part rail=sweep(rect(4,2),path([(0,0,0),(0,0,12)]),xdir=(1,0))".into())
+        .unwrap();
+    for basis in ["u=x,v=x", "u=(0,0,0),v=y"] {
+        assert_eq!(
+            e.rebuild(format!("let f=datum((0,0,0),{basis});part p=box(1,1,1)"))
+                .unwrap_err()
+                .code,
+            "E_DATUM"
+        );
+    }
+}
+
+#[test]
+fn sketch_projection_uses_current_source_ownership_and_the_solved_pose() {
+    let mut s = Session::new(engine());
+    let src = "param travel=14
+let s=sketch([pt(o,3,2)],[scircle(c,o,2)],[fix(o,3,2),radius(c,2)],origin=(5,-2,1),u=y,v=(-1,0,0))
+let alias=s
+let selected=region(alias,c)
+part disk=extrude(selected,3)
+part other=box(2,2,2)
+instance first=place(disk,at=(11,-4,6),axis=(1,2,3),angle=41)
+instance arm=place(disk,at=(90,40,1))
+instance spare=place(other)
+mate anchor=ground(first)
+mate fix=ground(spare)
+mate guide=prismatic(first,arm,travel=travel)";
+    let built = s.call("eval", json!({"code":src}));
+    assert_eq!(built["valid"], true, "{built}");
+    let q = |name: &str, inst: &str| json!({"query":{"kind":"sketch","name":name,"instance":inst}});
+    let assembly = s.call("inspect", json!({"query":"assembly"}));
+    for name in ["s", "alias", "selected"] {
+        for inst in ["first", "arm"] {
+            let r = s.call("inspect", q(name, inst));
+            let p = &r["points"]["o"];
+            assert_eq!(r["revision"], 1);
+            assert_eq!(r["projection"]["status"], "solved_pose_times_local", "{r}");
+            assert_eq!(r["projection"]["definition"], "disk");
+            near(xyz(&p["definition"]), [3., 1., 1.]);
+            assert_eq!(p["world"], p["definition"]);
+            let pose = frame(&assembly["instances"][inst]["pose"]);
+            near(xyz(&p["solved_world"]), pose.transform([3., 1., 1.]));
+        }
+    }
+    let mismatch = s.call("inspect", q("s", "spare"));
+    assert_eq!(mismatch["projection"]["status"], "owner_mismatch");
+    assert!(mismatch["points"]["o"].get("solved_world").is_none());
+    assert_eq!(
+        s.call("inspect", q("s", "missing"))["error"]["code"],
+        "E_DEPENDENCY"
+    );
+    for field in ["code", "file"] {
+        let mut draft = q("s", "arm");
+        draft["query"][field] = json!("draft.iforge");
+        assert_eq!(s.call("inspect", draft)["error"]["code"], "E_TYPE");
+    }
+    let init = s.call("inspect", q("s", "arm"));
+    s.call("tx", json!({"action":"checkpoint","tag":"start"}));
+    let edit = s.call("eval", json!({"set":{"travel":20}}));
+    assert_eq!(edit["rebuilt"], json!([]));
+    let moved = s.call("inspect", q("s", "arm"));
+    assert_ne!(
+        moved["points"]["o"]["solved_world"],
+        init["points"]["o"]["solved_world"]
+    );
+    s.call("eval", json!({"code":"part broken=box(-1,2,3)"}));
+    assert_eq!(s.call("inspect", q("s", "arm")), moved);
+    s.call("tx", json!({"action":"rollback","tag":"start"}));
+    assert_eq!(s.call("inspect", q("s", "arm"))["points"], init["points"]);
+    let renamed = src
+        .replace("alias=s", "renamed=s")
+        .replace("region(alias,c)", "region(renamed,c)");
+    let cached = s.call("eval", json!({"code":renamed}));
+    assert_eq!(cached["rebuilt"], json!([]));
+    assert_eq!(
+        s.call("inspect", q("renamed", "arm"))["points"],
+        init["points"]
+    );
+    assert_eq!(
+        s.call("inspect", q("alias", "arm"))["error"]["code"],
+        "E_DEPENDENCY"
+    );
+    s.call("tx", json!({"action":"reset"}));
+    assert!(s.call("inspect", q("s", "arm")).get("error").is_some());
+}

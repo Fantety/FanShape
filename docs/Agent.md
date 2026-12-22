@@ -310,7 +310,7 @@ fanshape inspect examples/sketch-sector.iforge --query '{"kind":"sketch","name":
 
 MCP 以 `isError` 标识工具失败。`structuredContent.error` 包含 `code`、`reason`、`suggestion` 以及可用时的 `line` 和 `feature`。`revision` 和 `state_changed` 位于 `structuredContent` 根级。`E_SELECTION` 先读 `error.selection`，按实际对象检查零件、实例、外部成员、边面或关节候选。`E_BOOLEAN_FAILED` 检查相交关系和预期体积变化。`E_FILLET_FAILED` 或 `E_CHAMFER_FAILED` 优先缩小尺寸或收紧选边。`E_KERNEL` 后先 `inspect` 确认最后有效模型。
 
-- `E_TYPE` 先核对调用范围和字段，未知主题回到 `core`。运动采样的 `E_BUDGET` 应检查步数、驱动数、总位姿和总配对检查次数，不要修改机械特征。
+- `E_TYPE` 若有 `error.argument`，先读 `operation`、`parameter`、`expected`、`actual` 和 `example`。示例只解释参数形式，不代选方向或尺寸。否则核对调用范围和字段，未知主题回到 `core`。运动采样的 `E_BUDGET` 应检查步数、驱动数、总位姿和总配对检查次数，不要修改机械特征。
 - `E_EXPORT` 不表示整次调用都失败。先看 `exports` 和逐文件 `failures`。`state_changed=true` 表示新模型已提交；独立 `export` 失败时即使 `state_changed=false` 也可能已写出其他目标。修正失败原因后，在同一 MCP 会话用 `export` 只重试失败目标。CLI 需重新打开已保存的新 `.iforge`，若未保存则重用原输入及全部参数覆盖。不要用旧设计重导新修订。
 - `stale` 仅跟踪会话内不属于当前修订的导出，回滚不会还原磁盘文件。`reset` 清除跟踪、历史、检查点及当前模型，不删除磁盘文件。
 
@@ -332,11 +332,17 @@ MCP 的 `content` 文本是便于决策的摘要，可能舍入、只列前几�
 
 查询 `profiles` 主题获取 `datum`、`datum_relative(base,offset?,axis?,angle?)` 和 `datum_align(local,target)` 的最小签名。命名基准保存在 `.iforge`，可作为 `place`、草图、截面 `frame` 或运动副 `fa/fb` 的输入。局部偏置和转轴属于 base，而不是世界或旋转后的子轴；完整对齐默认三轴同向，不会猜测面对面安装意图。
 
-`datum` 的 `u`、`v` 必须写成三元向量。例如用 `datum((30,32,10),u=(0,1,0),v=(0,0,1),space=world)` 表示局部 +X 朝世界 +Y、局部 +Z 朝世界 +X。不要把 `datum_plane`、`datum_axis` 允许的 `u=x` 轴名缩写套到 `datum` 上。
+`datum`、草图和截面的 `u/v` 可用轴名或三元向量。`datum((30,32,10),u=y,v=z,space=world)` 表示局部 +X 朝世界 +Y、局部 +Z 朝世界 +X。裸 `x/y/z` 在方向参数中是轴名，不是同名参数；旧脚本若在上述方向或 `sweep.xdir` 使用同名 `let` 向量，仍读取该向量。原点和偏移仍需三元坐标。
 
 `scene.source_datums.entries` 的键就是可复用的源 `let` 名，包含 `frame/operation/source_line`；未标注的 `space=consumer_defined` 表示空间由消费位置决定，不能把任意源基准当作世界位姿。`part` 聚焦仍包含所有源基准。世界位姿继续读取 `objects[name].frame`。`datum_align` 不建立动态关系，未固定实例仍可能被装配求解移动；需要动态关系时显式建立运动副。参见 [ForgeScript 基准说明](ForgeScript.md#命名基准局部偏置与接口对齐) 与 [示例](../examples/relative_datums.iforge)。
 
-草图草稿请读取 `points.*.definition`（定义坐标），不要将旧 `world` 别名当作已求解实例坐标。
+草图请读取 `points.*.definition`（定义坐标），不要将旧 `world` 别名当作已求解实例坐标。对活动设计，显式指定消费该草图或选区的实例：
+
+```json
+{"query":{"kind":"sketch","name":"s","instance":"installed"}}
+```
+
+`projection.status=solved_pose_times_local` 时，`points.*.solved_world` 是求解后的实例位姿乘以草图定义坐标。这是**源草图点**，不追踪后续移动、阵列、镜像或切削后的拓扑点。仅被另一个草图投影引用，不代表它属于后者所在的定义。`owner_mismatch` 时不输出 `solved_world`，未知实例或草图报 `E_DEPENDENCY`。不可同时传入 `part`、草稿 `query.code/file`。CLI 指定 `instance` 会先求解位置参数中的 `.iforge`；省略时仍可只检查未完成的草稿。
 
 ## 基准与直接依赖（活动设计）
 
@@ -353,7 +359,15 @@ MCP 的 `content` 文本是便于决策的摘要，可能舍入、只列前几�
 
 ## 从定义空间候选创建可重建接口
 
-以下是 [bound_interfaces.iforge](../examples/bound_interfaces.iforge) 使用的三类 `inspect` 参数：
+先按接口类型筛选，减少无关输出。例如只找 [bound_interfaces.iforge](../examples/bound_interfaces.iforge) 中沿 Z 的圆柱接口：
+
+```json
+{"query":{"kind":"interfaces","definition":"housing","type":"cylinder","axis":"z","mode":"compact"}}
+```
+
+`type=plane|cylinder`（也接受返回的 `mounting_face|cylindrical_axis`），`normal` 有向、`axis` 无向且二者互斥，方向为轴名或数字三元组。`radius/area/wires` 和质心 `x/y/z` 按 `faces` 的相同容差匹配，**质心不等于轴上点**。先过滤再分页，读 `total/count/next_offset`。`mode=compact` 保留定义空间、基准、几何摘要、宽规则匹配数和可执行表达式，不重复列出候选、面号或选择器。省略 `mode` 或用 `full` 查看完整证据。过滤或分页不能让宽规则变成唯一匹配。
+
+完整检查示例：
 
 ```jsonl
 {"query":{"kind":"interfaces","definition":"housing","offset":0,"limit":32}}
@@ -365,4 +379,4 @@ MCP 的 `content` 文本是便于决策的摘要，可能舍入、只列前几�
 2. 核对几何与设计意图，再把 `entries[].forge_script` 用作 `let` 的右侧。宽条件不唯一时，程序只在精化后验证唯一才给出脚本；仍不唯一请调整设计或规则。数值条件是当前尺寸，如孔径随参数变化，改用 `radius=bore_d/2` 等参数表达式。`datum_plane` 取平面质心和外法向，`datum_axis` 取解析轴上点；角向重要时显式提供 `u`。程序不判断安装功能、配合性质或旋向意图。
 3. 重建后核对 `binding.selector/evidence/basis`、`world_frame` 与 `datum_warnings`。用 `dependencies` 区分读取几何的依赖与单纯所有权。`E_SELECTION` 时检查候选差异并修订源，不能按序号重绑；`E_DEPENDENCY` 时检查循环路径。只读查询不改变修订。绑定不是拓扑追踪，面号只在当前修订内作证据。
 
-场景和接口候选的 `resolution.count` 是完整匹配数，`candidates` 最多预览 16 项，超出标记 `candidates_truncated`。事务最多列出 256 条基准告警，超出时另附 `W_DATUM_WARNINGS_TRUNCATED` 和省略数量。
+场景和接口候选的 `resolution.count` 是未精化规则在整个对象上的匹配数。完整模式的 `candidates` 最多预览 16 项，超出标记 `candidates_truncated`。事务最多列出 256 条基准告警，超出时另附 `W_DATUM_WARNINGS_TRUNCATED` 和省略数量。

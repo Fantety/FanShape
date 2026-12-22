@@ -68,11 +68,8 @@ impl Surfaces {
         };
         let basis = match c.args.get("u") {
             None => Frame::from_normal(origin, n),
-            Some(v) => {
-                let u = match v {
-                    Value::Symbol(s) => fanshape_inspect::axis(s).map_err(invalid)?,
-                    _ => vector(c, "u", [0.; 3])?,
-                };
+            Some(_) => {
+                let u = direction(c, "u", [0.; 3])?;
                 let u = unit(u).ok_or_else(|| error("datum u must be a nonzero direction"))?;
                 if dot(u, n).abs() > fanshape_kernel::TOL.direction {
                     return Err(error("datum u must be perpendicular to the normal or axis"));

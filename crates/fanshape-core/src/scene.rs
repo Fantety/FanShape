@@ -1,6 +1,6 @@
 //! Read-only, revision-scoped spatial evidence. Never infer functional intent
 //! from a normal direction or use a trimmed surface centroid as an axis point.
-use crate::{Engine, Kernel, Query, diagnostic::query_error};
+use crate::{AnalysisMode, Engine, InterfaceQuery, Kernel, Query, diagnostic::query_error};
 use fanshape_kernel::{Face, SurfaceKind, TopologyFace, geometry::Frame};
 use fanshape_lang::{Error, Result};
 use serde_json::{Value as Json, json};
@@ -17,9 +17,9 @@ fn matches<'a>(selector: &Json, faces: &'a [Face]) -> Result<Vec<&'a Face>> {
     query.matching(faces, "scene/semantic_anchors")
 }
 
-fn candidate(face: &TopologyFace, faces: &[Face]) -> Result<Option<Json>> {
+fn candidate(face: &TopologyFace, faces: &[Face], compact: bool) -> Result<Option<Json>> {
     let f = &face.face;
-    let (kind, mut selector, limitation) = match f.kind {
+    let (kind, selector, limitation) = match f.kind {
         SurfaceKind::Plane => (
             "mounting_face",
             json!({"kind":"faces","type":"plane","normal":f.axis,"unique":false}),
@@ -33,6 +33,43 @@ fn candidate(face: &TopologyFace, faces: &[Face]) -> Result<Option<Json>> {
         _ => return Ok(None),
     };
     let matched = matches(&selector, faces)?;
+    let origin = if f.kind == SurfaceKind::Plane {
+        Some(f.centroid)
+    } else {
+        face.axis_point
+    };
+    let mut refined = selector.clone();
+    let unique = matched.len() == 1;
+    let mut discriminates = false;
+    if !compact || !unique {
+        for (key, value) in [
+            ("x", json!(f.centroid[0])),
+            ("y", json!(f.centroid[1])),
+            ("z", json!(f.centroid[2])),
+            ("area", json!(f.area)),
+            ("wires", json!(f.wires)),
+        ] {
+            refined[key] = value;
+        }
+        // Always check the complete definition, never just this page or filter.
+        let refined_matches = matches(&refined, faces)?;
+        discriminates = refined_matches.len() == 1 && refined_matches[0].id == f.id;
+    }
+    let mut out = json!({
+        "kind":kind,"selector":selector,
+        "resolution":{"status":if unique {"unique"} else {"ambiguous"},"count":matched.len()},
+        "evidence":{"area_mm2":f.area,"centroid":f.centroid,"radius_mm":f.radius,"wires":f.wires},
+    });
+    if discriminates {
+        refined["unique"] = json!(true);
+        out["refined_selector"] = refined;
+    }
+    if let Some(origin) = origin {
+        out["datum"] = json!(Frame::from_normal(origin, f.axis));
+    }
+    if compact {
+        return Ok(Some(out));
+    }
     let evidence: Vec<_> = matched
         .iter()
         .take(16)
@@ -41,46 +78,29 @@ fn candidate(face: &TopologyFace, faces: &[Face]) -> Result<Option<Json>> {
             "radius_mm":f.radius,"wires":f.wires})
         })
         .collect();
-    let mut refined = selector.clone();
-    for (key, value) in [
-        ("x", json!(f.centroid[0])),
-        ("y", json!(f.centroid[1])),
-        ("z", json!(f.centroid[2])),
-        ("area", json!(f.area)),
-        ("wires", json!(f.wires)),
-    ] {
-        refined[key] = value;
-    }
-    // Only advertise unique=true after checking the actual common matcher.
-    let refined_matches = matches(&refined, faces)?;
-    let unique = matched.len() == 1;
-    selector["unique"] = json!(false);
-    let mut out = json!({
-        "kind":kind,"space":"world","selector":selector,
-        "orientation_semantics":if f.kind == SurfaceKind::Plane {"directed_outward_normal"} else {"unoriented_axis"},
-        "confidence":"candidate","intent_verified":false,
-        "resolution": {
-            "status":if unique {"unique"} else {"ambiguous"},
-            "count":matched.len(),"candidates":evidence,"candidates_truncated":matched.len()>16,
-            "next_action":if unique {"re-query with unique=true before use"}
-                else {"refine centroid x/y/z, area or wires; do not choose by face number"}
-        },
-        "evidence":{"face_id":f.id,"area_mm2":f.area,"centroid":f.centroid,
-            "normal_or_axis":f.axis,"radius_mm":f.radius,"wires":f.wires},
-        "limitations":[limitation,"selectors are current geometric criteria, not persistent feature names; re-resolve after edits"],
-        "topology_scope":"current_revision"
-    });
-    if refined_matches.len() == 1 && refined_matches[0].id == f.id {
-        refined["unique"] = json!(true);
-        out["refined_selector"] = refined;
-    }
-    let origin = if f.kind == SurfaceKind::Plane {
-        Some(f.centroid)
+    out["space"] = json!("world");
+    out["orientation_semantics"] = json!(if f.kind == SurfaceKind::Plane {
+        "directed_outward_normal"
     } else {
-        face.axis_point
-    };
+        "unoriented_axis"
+    });
+    out["confidence"] = json!("candidate");
+    out["intent_verified"] = json!(false);
+    out["resolution"]["candidates"] = json!(evidence);
+    out["resolution"]["candidates_truncated"] = json!(matched.len() > 16);
+    out["resolution"]["next_action"] = json!(if unique {
+        "re-query with unique=true before use"
+    } else {
+        "refine centroid x/y/z, area or wires; do not choose by face number"
+    });
+    out["evidence"]["face_id"] = json!(f.id);
+    out["evidence"]["normal_or_axis"] = json!(f.axis);
+    out["limitations"] = json!([
+        limitation,
+        "selectors are current geometric criteria, not persistent feature names; re-resolve after edits"
+    ]);
+    out["topology_scope"] = json!("current_revision");
     if let Some(origin) = origin {
-        out["datum"] = json!(Frame::from_normal(origin, f.axis));
         out["datum_basis"] =
             json!("normal_or_axis_with_generated_u_v; in-plane orientation is not design intent");
         if f.kind == SurfaceKind::Cylinder {
@@ -113,13 +133,13 @@ fn expression(name: &str, item: &Json) -> Option<String> {
 }
 
 impl<K: Kernel> Engine<K> {
-    pub(super) fn interface_inspect(
-        &self,
-        definition: &str,
-        offset: usize,
-        limit: usize,
-    ) -> Result<Json> {
-        let part = self.definitions.get(definition).ok_or_else(|| {
+    pub(super) fn interface_inspect(&self, request: InterfaceQuery) -> Result<Json> {
+        let (offset, limit) = (request.offset, request.limit);
+        let mode = request.mode.unwrap_or(AnalysisMode::Full);
+        let compact = mode == AnalysisMode::Compact;
+        let definition = request.definition.clone();
+        let filter = request.filter()?;
+        let part = self.definitions.get(&definition).ok_or_else(|| {
             Error::new(
                 "E_DEPENDENCY",
                 format!("expected part definition: {definition}"),
@@ -130,18 +150,36 @@ impl<K: Kernel> Engine<K> {
             .topology(part.local.solid.shape())
             .map_err(query_error)?;
         let faces: Vec<_> = topology.faces.iter().map(|f| f.face.clone()).collect();
+        let selected: std::collections::BTreeSet<_> = filter
+            .matching(&faces, "interfaces")?
+            .into_iter()
+            .filter(|f| matches!(f.kind, SurfaceKind::Plane | SurfaceKind::Cylinder))
+            .map(|f| f.id)
+            .collect();
+        let total = selected.len();
         let candidates = topology
             .faces
             .iter()
-            .filter(|f| matches!(f.face.kind, SurfaceKind::Plane | SurfaceKind::Cylinder));
-        let total = candidates.clone().count();
+            .filter(|f| selected.contains(&f.face.id));
         let mut entries = vec![];
         for face in candidates.skip(offset).take(limit) {
-            let Some(mut entry) = candidate(face, &faces)? else {
+            let Some(mut entry) = candidate(face, &faces, compact)? else {
                 continue;
             };
             entry["space"] = json!("part");
             entry["owner"] = json!(definition);
+            if let Some(expr) = expression(&definition, &entry)
+                && entry["datum"].is_object()
+            {
+                entry["forge_script"] = json!(expr);
+            }
+            if compact {
+                let fields = entry.as_object_mut().expect("candidate object");
+                fields.remove("selector");
+                fields.remove("refined_selector");
+                entries.push(entry);
+                continue;
+            }
             // The world-space faces API deliberately rejects these scoped
             // records. Copying a selector alone cannot drop its provenance.
             for key in ["selector", "refined_selector"] {
@@ -150,10 +188,7 @@ impl<K: Kernel> Engine<K> {
                     rule["owner"] = json!(definition);
                 }
             }
-            entry["resolution"]["next_action"] = if let Some(expr) = expression(definition, &entry)
-                && entry["datum"].is_object()
-            {
-                entry["forge_script"] = json!(expr);
+            entry["resolution"]["next_action"] = if entry["forge_script"].is_string() {
                 json!(
                     "verify intent and use forge_script as a let expression; re-selects on rebuild"
                 )
@@ -162,10 +197,18 @@ impl<K: Kernel> Engine<K> {
             };
             entries.push(entry);
         }
-        Ok(
-            json!({"schema":"fanshape.interfaces.v1","space":"part","definition":definition,"entries":entries,"total":total,"offset":offset,"limit":limit,
-        "limitations":["definition coordinates, not world-space inspect selectors", "unique geometry is not persistent topology identity"]}),
-        )
+        let end = offset + entries.len();
+        Ok(json!({
+            "schema":"fanshape.interfaces.v1", "mode":mode, "space":"part", "definition":definition,
+            "count":entries.len(), "entries":entries, "total":total, "offset":offset, "limit":limit,
+            "next_offset":(end<total).then_some(end),
+            "limitations":[
+                "definition coordinates, not world-space inspect selectors",
+                "unique geometry is not persistent topology identity",
+                "candidate only; generated u/v are not design intent; cylinder axes are unsigned",
+                "resolution counts the broad rule before refinement across the entire definition"
+            ]
+        }))
     }
 
     pub(super) fn scene_inspect(&self, part: Option<&str>) -> Result<Json> {
@@ -197,7 +240,7 @@ impl<K: Kernel> Engine<K> {
             let faces: Vec<_> = topology.faces.iter().map(|f| f.face.clone()).collect();
             let mut semantic_anchors = Vec::new();
             for face in &topology.faces {
-                if let Some(anchor) = candidate(face, &faces)? {
+                if let Some(anchor) = candidate(face, &faces, false)? {
                     semantic_anchors.push(anchor);
                 }
             }
@@ -275,10 +318,13 @@ mod tests {
             axial_range: None,
             loops: vec![],
         };
-        let anchor = candidate(&patch, &[face, other]).unwrap().unwrap();
-        assert_eq!(anchor["resolution"]["status"], "ambiguous");
-        assert_eq!(anchor["resolution"]["count"], 2);
-        assert!(anchor.get("refined_selector").is_none());
-        assert!(expression("plate", &anchor).is_none());
+        let faces = [face, other];
+        for compact in [false, true] {
+            let anchor = candidate(&patch, &faces, compact).unwrap().unwrap();
+            assert_eq!(anchor["resolution"]["status"], "ambiguous");
+            assert_eq!(anchor["resolution"]["count"], 2);
+            assert!(anchor.get("refined_selector").is_none());
+            assert!(expression("plate", &anchor).is_none());
+        }
     }
 }

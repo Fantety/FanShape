@@ -2,7 +2,7 @@
 use super::*;
 
 impl Sketch {
-    fn report(&self) -> Json {
+    fn report(&self, pose: Option<Frame>) -> Json {
         let s = &self.solution;
         let m = &self.model;
         let mut points = json!({});
@@ -14,6 +14,9 @@ impl Sketch {
                 .as_ref()
                 .map_or([xy[0], xy[1], 0.], |f| f.world(xy));
             points[name] = json!({"line":line,"xy":xy,"definition":definition,"world":definition,"free":[s.mobile[i],s.mobile[i+1]]});
+            if let Some(pose) = pose {
+                points[name]["solved_world"] = json!(pose.transform(definition));
+            }
             if m.projected.contains(name) {
                 points[name]["projected"] = json!(true);
             }
@@ -106,19 +109,106 @@ impl Sketch {
 
 pub(crate) fn inspect<K: Kernel>(kernel: &K, source: &str, name: &str) -> Result<Json> {
     let draft = fanshape_lang::sketch_draft(source, name)?;
+    inspect_profile(kernel, &draft, name, None, None, None)
+}
+
+/// Keep names and part roots from the same source graph. Cached geometry may
+/// come from another graph, so comparing its expression addresses is unsound.
+#[derive(Default)]
+pub(crate) struct Committed {
+    pub profiles: BTreeMap<String, Value>,
+    pub parts: BTreeMap<String, Value>,
+}
+impl<K: Kernel> crate::Engine<K> {
+    pub(crate) fn project_sketch(&self, name: &str, instance: &str) -> Result<Json> {
+        let solved = self.solved_instance(instance)?;
+        let source = &self.sketch_sources;
+        let profile = source.profiles.get(name).ok_or_else(|| {
+            Error::new(
+                "E_DEPENDENCY",
+                format!("expected named sketch or region: {name}"),
+            )
+        })?;
+        let mut links = crate::build::dependencies::Links::new();
+        for (id, expr) in &source.parts {
+            links.insert(
+                std::ptr::from_ref(expr.call()?),
+                self.definitions[id].clone(),
+            );
+        }
+        let root = &source.parts[&solved.definition];
+        let owned = uses_profile(root, profile, &links);
+        let cache = owned.then(|| &self.definitions[&solved.definition].sketches);
+        let mut out = inspect_profile(
+            &self.kernel,
+            profile,
+            name,
+            owned.then_some(solved.pose),
+            Some(&links),
+            cache,
+        )?;
+        out["projection"] = json!({
+            "status":if owned {"solved_pose_times_local"} else {"owner_mismatch"},
+            "definition":solved.definition, "instance":instance,"read_only":true,
+        });
+        Ok(out)
+    }
+}
+
+/// Follow real feature/profile consumers (including aliases, lists and regions).
+/// Projecting a reference from another sketch or part does not transfer ownership.
+fn uses_profile<S>(
+    root: &Value,
+    profile: &Value,
+    links: &crate::build::dependencies::Links<S>,
+) -> bool {
+    use std::{collections::BTreeSet, sync::Arc};
+    let mut pending = vec![root];
+    let mut calls = BTreeSet::new();
+    let mut lists = BTreeSet::new();
+    while let Some(v) = pending.pop() {
+        match v {
+            Value::Call(c) if calls.insert(Arc::as_ptr(c)) => {
+                if matches!(profile,Value::Call(p) if Arc::ptr_eq(c,p)) {
+                    return true;
+                }
+                if c.is_datum()
+                    || c.name == "sketch"
+                    || (!std::ptr::eq(v, root) && links.contains_key(&Arc::as_ptr(c)))
+                {
+                    continue;
+                }
+                pending.extend(c.input.iter().chain(c.args.values()));
+            }
+            Value::List(items) if lists.insert(Arc::as_ptr(items)) => pending.extend(items.iter()),
+            _ => (),
+        }
+    }
+    false
+}
+
+fn inspect_profile<K: Kernel>(
+    kernel: &K,
+    draft: &Value,
+    name: &str,
+    pose: Option<Frame>,
+    links: Option<&crate::build::dependencies::Links<K::Shape>>,
+    previous: Option<&Entries>,
+) -> Result<Json> {
     let (c, id) = profile_args(draft.call()?)?;
-    let cache = Cache::default();
+    let cache = Cache::from_previous(previous);
     let mut frames = crate::datum::Reader::default();
     let mut bindings = crate::datum::Bindings::default();
     use crate::build::dependencies::{Step, order};
-    for step in order(&Default::default(), std::iter::once(&draft))? {
+    for step in order(&Default::default(), std::iter::once(draft))? {
         if let Step::Datum(call) = step {
-            bindings.prepare(kernel, &mut frames, call, None)?;
+            bindings.prepare(kernel, &mut frames, call, links)?;
         }
     }
-    let builder = crate::build::Builder::isolated(kernel, &frames, &cache, 32768, 0);
+    let mut builder = crate::build::Builder::isolated(kernel, &frames, &cache, 32768, 0);
+    builder.links = links;
     let sketch = Sketch::new(c, &builder).map_err(|e| e.at(c.line, name))?;
-    let mut out = sketch.report();
+    let mut out = sketch.report(pose);
     let contours = sketch.contours(
         kernel,
         |op, inputs| kernel.make(op, inputs, 0).map_err(|e| error(e.message)),

@@ -78,6 +78,8 @@ node scripts/agent-benchmark.mjs replay target/agent-bench/a.json --exe $oldExe
 
 新版 `clocked-pin` 首次用 `datum(...,u=y,v=z)` 收到 `E_TYPE`，改为三元向量后通过，保留两次提交。未声明空间的 `solved-tip` 先返回 `space_unspecified`，又查了 `assembly`；显式所有者的 `typed-tip` 一次查询即得到 `world_frame`。`twin-bores` 从 3 次查询变为 2 次，但新版单次 `interfaces` 仍输出 12,379 结构化字节，值得单独测量候选过滤和精简输出。
 
+后续版本在 `tests/agent-benchmark.mjs` 用旧版首次失败的源和同样的草图、旋转孔板种子执行定向回归。`datum` 的轴名写法已可通过，`sketch.instance` 将草图检查从 2 次查询减为 1 次，`interfaces` 的 `mode=compact,type=cylinder,axis=z` 将该题单次接口查询的结构化字节从 12,379 减至 1,447（Windows x64）。这是选定查询策略的测量，不是新一轮模型成绩，历史试跑不覆盖。
+
 三份记录均已用原二进制回放一致。无需原二进制即可复算公共组差值：
 
 ```powershell

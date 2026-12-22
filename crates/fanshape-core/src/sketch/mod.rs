@@ -6,7 +6,7 @@ mod ellipse;
 use ellipse::{Ellipse, Trim};
 mod projection;
 mod report;
-pub(crate) use report::inspect;
+pub(crate) use report::{Committed, inspect};
 mod region;
 pub(crate) use region::Boundaries;
 mod rigid;

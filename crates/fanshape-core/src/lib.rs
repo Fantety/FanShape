@@ -7,8 +7,8 @@ mod numeric;
 mod query;
 mod scene;
 pub use query::{
-    AnalysisMode, Axis, DependencyDirection, Drive, FaceQuery, FeatureType, Motion, Query,
-    RelationType,
+    AnalysisMode, Axis, DependencyDirection, Drive, FaceQuery, FeatureType, InterfaceQuery, Motion,
+    Query, RelationType,
 };
 use session::BuildReport;
 mod sketch;
@@ -42,6 +42,7 @@ pub struct Engine<K: Kernel> {
     assembly: Option<assembly::Assembly>,
     datums: datum::Named,
     sources: fanshape_lang::SourceGraph,
+    sketch_sources: sketch::Committed,
     datum_warnings: Vec<Json>,
     // The sole world-space selection table for query, interference and export.
     parts: BTreeMap<String, Part<K::Shape>>,
@@ -54,6 +55,7 @@ impl<K: Kernel> Engine<K> {
             assembly: None,
             datums: BTreeMap::new(),
             sources: Default::default(),
+            sketch_sources: Default::default(),
             datum_warnings: vec![],
             parts: BTreeMap::new(),
         }
@@ -225,6 +227,15 @@ impl<K: Kernel> Engine<K> {
         self.assembly = assembly;
         self.parts = visible;
         self.datums = datums;
+        // Use this compilation's identities even when definition geometry was reused.
+        self.sketch_sources = if d.sketches.is_empty() {
+            Default::default()
+        } else {
+            sketch::Committed {
+                profiles: d.sketches,
+                parts: d.parts,
+            }
+        };
         self.sources = d.graph;
         self.sources.edges.extend(uses);
         self.sources.edges.sort();
@@ -351,18 +362,14 @@ impl<K: Kernel> Engine<K> {
             return Err(invalid("use lint and query in separate requests"));
         }
         match q {
-            Query::Interfaces { .. } | Query::Datums { .. } | Query::Dependencies { .. }
+            Query::Interfaces(_) | Query::Datums { .. } | Query::Dependencies { .. }
                 if part.is_some() =>
             {
                 Err(invalid(
                     "use interfaces.definition, or query.name and optional datums.instance instead of part",
                 ))
             }
-            Query::Interfaces {
-                definition,
-                offset,
-                limit,
-            } => self.interface_inspect(&definition, offset, limit),
+            Query::Interfaces(request) => self.interface_inspect(request),
             Query::Datums {
                 name,
                 instance,
@@ -417,7 +424,15 @@ impl<K: Kernel> Engine<K> {
                 }
                 query::interference(k, &self.part(&a)?.solid, &self.part(&b)?.solid, (&a, &b))
             }
-            Query::Sketch { .. } => Err(invalid("use a session for sketch inspection")),
+            Query::Sketch {
+                name,
+                instance: Some(instance),
+                code: None,
+                file: None,
+            } if part.is_none() => self.project_sketch(&name, &instance),
+            Query::Sketch { .. } => Err(invalid(
+                "use a session for sketch inspection; omit part and draft code/file for instance projection",
+            )),
             q @ (Query::Features { .. }
             | Query::Adjacency { .. }
             | Query::Structure { .. }

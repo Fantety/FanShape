@@ -100,7 +100,7 @@ impl<B: Backend> Session<B> {
                     }
                     Some("motion") => "check drives, duration, steps and pairs; see topic=motion",
                     Some("sketch") => {
-                        "supply name and optional code or file inside query; see topic=sketches"
+                        "supply name with instance for active projection, or code/file for a draft; see topic=sketches"
                     }
                     Some("structure" | "relations" | "thickness") => {
                         "check allowed fields and limits in topic=structure"

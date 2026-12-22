@@ -59,12 +59,13 @@ mate seat = mate_plane(lower,upper,z,(0,0,-1),(0,0,2),(0,0,-2),offset=gap)
 
 | 调用 | 含义 |
 |---|---|
-| `datum(origin,u?,v?,space?,owner?)` | 原点和正交的局部 X/Y 轴；`u`、`v` 用三元向量（如 `u=(0,1,0),v=(0,0,1)`），不接受轴名缩写；缺省轴为标准 X/Y，Z 为 `u × v` |
+| `datum(origin,u?,v?,space?,owner?)` | 原点和正交的局部 X/Y 轴；`u`、`v` 用轴名或三元向量（`u=y,v=z` 等价于 `u=(0,1,0),v=(0,0,1)`）；缺省轴为标准 X/Y，Z 为 `u × v` |
 | `datum_relative(base,offset?,axis?,angle?)` | 相对基准；`offset=(0,0,0)`、`axis=z`、`angle=0` 为缺省值 |
 | `datum_align(local,target)` | 求取将 `local` 接口完整对齐到 `target` 的刚体放置基准 |
 | `datum_plane(part,selector,u?)` | 定义空间中的唯一平面，原点取面积质心，Z 为有向外法向 |
 | `datum_axis(part,selector,u?)` | 定义空间中的唯一解析圆柱面，原点取真实轴上点，Z 沿轴向 |
 
+- **方向与位置**：`datum`、`sketch`、`section` 的 `u/v`、`datum_plane`/`datum_axis` 的 `u`、`sweep.xdir`、相对旋转和放置轴、配合方向、面筛选方向均接受 `x/y/z` 或非零数字三元组。方向槽中的裸轴名是常量，即使存在同名参数；为兼容旧源，原先按列表解析的 `datum/sketch/section` 的 `u/v` 和 `sweep.xdir` 若遇到同名 `let` 向量（含别名）仍使用该向量。新建自定义方向请用其它名字。负方向用 `(0,0,-1)` 等向量。`sweep.xdir` 还兼容二元组（Z=0）。原点、偏移量、端点坐标不能写成轴名。`mirror`、`align` 等仅沿主轴工作的操作仍只接受轴名。
 - **局部语义**：`datum_relative` 的偏置和转轴均用 **base 自身的 XYZ** 表达。围绕 base 原点按右手角度旋转子坐标轴，再沿 base 的轴平移；不是沿旋转后的子轴平移，也不是绕世界原点公转。`axis` 支持 `x/y/z` 或非零三元组。毫米、度、右手系、Z 向上约定不变。
 - **完整对齐**：`datum_align` 的结果满足 `placement × local = target`，三条轴**同向**。它不是自动反向的面配合；面对面接口需要显式旋转目标，例如 `datum_relative(target,axis=x,angle=180)`。仅做刚体变换，不缩放或镜像。
 - **基准空间**：可声明 `space=world`、`space=part,owner=pin`、`space=instance,owner=pin_a`。省略为 `consumer_defined`。局部所有者必须是相应类型的真实声明，可前向引用，不形成几何依赖。`datum_relative` 继承空间，`datum_align` 保存 `mapping_from` 与目标空间。`place(...,frame=f)` 将 f 当作定义到世界的位姿；草图/截面将其当作定义中的坐标系；运动副 `fa/fb` 将其当作各自零件定义中的局部坐标系。空间或所有者错配、未标注、混用及未固定的对齐初值在 `datum_warnings` 提示，保留原数值，不自动转换，不阻止提交。
@@ -426,4 +427,4 @@ MCP：
 
 命名侧重可读性，推荐 ASCII 字母、数字和下划线，首字符不能为数字。单行多个声明用分号分隔。圆柱及二维圆恰好指定 `r` 或 `d` 之一。`cbore`、`csink` 是直径，`cbdepth` 是沉孔深度，`angle` 是锥形锪孔的包含角。`depth` 默认贯穿，盲孔深度需小于该轴的包围盒厚度。槽长含两端半圆，且必须大于槽宽。
 
-基准表达式按事务共享求值，最多 128 层、4096 个不同节点；消费者和别名不占层数。无效基准几何报 `E_DATUM`。草图查询的 `points.*.definition` 是定义坐标，旧 `world` 字段仅为弃用的同值别名，不能当作装配世界位置。
+基准表达式按事务共享求值，最多 128 层、4096 个不同节点；消费者和别名不占层数。无效基准几何报 `E_DATUM`。草图查询的 `points.*.definition` 是定义坐标，旧 `world` 字段仅为弃用的同值别名，不能当作装配世界位置。活动设计可用 `{"kind":"sketch","name":"s","instance":"installed"}` 读取匹配实例的 `points.*.solved_world`。

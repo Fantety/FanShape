@@ -113,6 +113,14 @@ constraint_op = "fix" | "coincident" | "horizontal" | "vertical"
    +/-1e9 mm. Read space/owner per source_datums entry.
    section(profile,[frame],[origin],[u],[v],[holes]);
    frame is a datum, mutually exclusive with inline origin/u/v.
+   Direction inputs (datum/sketch/section u,v, geometry interface u, sweep xdir,
+   placement and relative rotation axes, mate directions and face filters) accept
+   x, y, z or a nonzero numeric triple. Bare axis names are literals even if a
+   parameter has that name. To preserve old models, an existing let vector
+   named x/y/z still binds in datum/sketch/section u,v and sweep xdir.
+   Sweep xdir also accepts an XY pair (z=0).
+   Positions and offsets remain vectors, not axis names. Principal-axis-only
+   operations (e.g. align and mirror) still require x, y or z.
    path(points,[closed]) has a start and 1..128 tangent line or three-point
    arc segments. Default open. A closed path must explicitly return with G1.
    sweep(profile,path,[xdir],[at],[z0],[guide],[twist],[smooth]).

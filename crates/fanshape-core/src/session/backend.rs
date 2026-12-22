@@ -163,6 +163,7 @@ impl<K: Kernel> Backend for Engine<K> {
                 self.definitions.clear();
                 self.datums.clear();
                 self.sources = Default::default();
+                self.sketch_sources = Default::default();
                 self.datum_warnings.clear();
                 self.assembly = None;
                 Ok(Response::Cleared)

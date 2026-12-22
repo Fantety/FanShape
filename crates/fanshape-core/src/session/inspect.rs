@@ -69,7 +69,13 @@ impl<B: Backend> Session<B> {
             })?;
             return Ok(json!({"spec":guide}));
         }
-        if let Some(Query::Sketch { name, code, file }) = query {
+        if let Some(Query::Sketch {
+            name,
+            code,
+            file,
+            instance: None,
+        }) = query
+        {
             if lint || part.is_some() {
                 return Err(invalid(
                     "use sketch query with name and optional code or file",

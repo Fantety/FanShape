@@ -96,10 +96,7 @@ fn point(c: &Call, key: &str) -> Result<Point3> {
     Ok(p)
 }
 fn direction(c: &Call, key: &str) -> Result<Vector3> {
-    let d = match c.args.get(key) {
-        Some(Value::Symbol(s)) => fanshape_inspect::axis(s).map_err(invalid)?,
-        _ => vector(c, key, Z)?,
-    };
+    let d = crate::datum::direction(c, key, Z)?;
     unit(d).ok_or_else(|| invalid(format!("{key} must be a nonzero direction")))
 }
 fn placement(c: &Call, frames: &Reader) -> Result<Frame> {

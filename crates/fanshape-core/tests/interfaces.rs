@@ -246,3 +246,96 @@ part pin=cyl(2,10)|rotate(y,tilt)|move(shift,0,0)";
         );
     }
 }
+
+#[test]
+fn compact_discovery_filters_before_paging_without_hiding_ambiguity() {
+    let mut e = engine();
+    let src = "part panel=box(60,40,10)|hole(d=6,at=[(-13,0),(13,0)]);instance turned=place(panel,at=(30,20,10),axis=y,angle=90)";
+    e.rebuild(src.into()).unwrap();
+    let full = inspect(&e, json!({"kind":"interfaces","definition":"panel"}));
+    assert_eq!(full["mode"], "full");
+    let query = json!({"kind":"interfaces","definition":"panel","type":"cylinder","axis":[0,0,-1],"radius":3,"mode":"compact"});
+    let pair = inspect(&e, query.clone());
+    assert_eq!(pair["total"], 2);
+    assert!(pair.to_string().len() * 4 < full.to_string().len());
+    let mut page = query.clone();
+    page["limit"] = json!(1);
+    let first = inspect(&e, page.clone());
+    assert_eq!(first["count"], 1);
+    assert_eq!(first["next_offset"], 1);
+    page["offset"] = first["next_offset"].clone();
+    let second = inspect(&e, page);
+    assert_eq!(second["total"], 2);
+    assert!(second["next_offset"].is_null());
+    assert_eq!(second["entries"][0], pair["entries"][1]);
+    let mut narrow = query;
+    narrow["x"] = json!(13);
+    let right = inspect(&e, narrow);
+    assert_eq!(right["total"], 1);
+    let axis = &right["entries"][0];
+    assert_eq!(axis["resolution"]["count"], 2);
+    assert_eq!(axis["resolution"]["status"], "ambiguous");
+    assert!(axis["resolution"].get("candidates").is_none());
+    assert!(axis.get("selector").is_none());
+    assert!(axis["evidence"].get("face_id").is_none());
+    assert_eq!(axis["owner"], "panel");
+    assert_eq!(axis["space"], "part");
+    assert_eq!(axis["evidence"]["radius_mm"], 3.0);
+    let expr = axis["forge_script"].as_str().unwrap();
+    e.rebuild(format!("{src};let seat={expr}")).unwrap();
+    let bound = inspect(&e, json!({"kind":"datums","name":"seat"}));
+    let origin = xyz(&bound["entries"]["seat"]["frame"]["origin"]);
+    near(origin, xyz(&axis["datum"]["origin"]));
+    assert!((origin[0] - 13.).abs() < 1e-6);
+    let plane = inspect(
+        &e,
+        json!({"kind":"interfaces","definition":"panel","type":"plane","normal":"z","wires":3,"mode":"compact"}),
+    );
+    assert_eq!(plane["total"], 1);
+    near(xyz(&plane["entries"][0]["datum"]["origin"]), [0., 0., 5.]);
+    assert_eq!(
+        inspect(
+            &e,
+            json!({"kind":"interfaces","definition":"panel","type":"cylinder","axis":"x"})
+        )["total"],
+        0
+    );
+    for patch in [
+        json!({"type":"cone"}),
+        json!({"type":"plane","radius":2}),
+        json!({"type":"cylinder","normal":"x"}),
+        json!({"normal":"z","axis":"y"}),
+        json!({"wires":0}),
+        json!({"radius":-1}),
+        json!({"area":0}),
+        json!({"axis":[0,0,0]}),
+        json!({"mode":"typo"}),
+        json!({"unknown":true}),
+    ] {
+        let mut q = json!({"kind":"interfaces","definition":"panel"});
+        q.as_object_mut()
+            .unwrap()
+            .extend(patch.as_object().unwrap().clone());
+        assert!(e.inspect(None, false, Some(&q)).is_err(), "{q}");
+    }
+}
+
+#[test]
+fn sketch_projection_does_not_infer_ownership_from_equal_points_or_upstream_geometry() {
+    let mut e = engine();
+    let profile = "sketch([pt(o,0,0)],[scircle(c,o,2)],[fix(o,0,0),radius(c,2)])";
+    let src=format!("let s={profile};let identical={profile};part base=extrude(s,3);let plane=datum_plane(base,faces(normal=z),u=x);
+    let raised=sketch([pt(o,0,0)],[scircle(c,o,1)],[fix(o,0,0),radius(c,1)],frame=plane);
+    part body=extrude(raised,2);instance a=place(base);instance b=place(body,at=(30,20,10));mate f=ground(a);mate g=ground(b)");
+    e.rebuild(src).unwrap();
+    let project = |name: &str, instance: &str| {
+        inspect(&e, json!({"kind":"sketch","name":name,"instance":instance}))
+    };
+    for (name, instance) in [("identical", "a"), ("s", "b"), ("raised", "a")] {
+        let r = project(name, instance);
+        assert_eq!(r["projection"]["status"], "owner_mismatch");
+        assert!(r["points"]["o"].get("solved_world").is_none());
+    }
+    let r = project("raised", "b");
+    near(xyz(&r["points"]["o"]["solved_world"]), [30., 20., 13.]);
+}

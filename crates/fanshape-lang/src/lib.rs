@@ -34,12 +34,22 @@ pub struct MateDiagnostic {
     pub mates: Vec<String>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ArgumentDiagnostic {
+    pub operation: String,
+    pub parameter: String,
+    pub expected: String,
+    pub actual: String,
+    pub example: String,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Error {
     pub code: String,
     pub line: usize,
     pub feature: String,
     pub reason: String,
-    pub suggestion: String,
+    pub suggestion: Box<str>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub argument: Option<Box<ArgumentDiagnostic>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub selection: Option<Box<Selection>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -93,6 +103,7 @@ impl Error {
             feature: String::new(),
             reason: reason.into(),
             suggestion: suggestion.into(),
+            argument: None,
             selection: None,
             assembly: None,
         }
@@ -232,6 +243,8 @@ pub struct Design {
     pub instances: BTreeMap<String, Value>,
     /// Source-named datum expressions, retained independently of their consumers.
     pub datums: BTreeMap<String, Value>,
+    /// Named sketches and selected regions share nodes with their actual consumers.
+    pub sketches: BTreeMap<String, Value>,
     /// In declaration order for deterministic redundancy diagnostics.
     pub mates: Vec<(String, Value)>,
 }
@@ -257,6 +270,7 @@ pub fn set(source: &str, changes: &Params) -> Result<String> {
 }
 struct Graph<'a> {
     defs: &'a BTreeMap<String, Def>,
+    vector_names: HashSet<&'static str>,
     active: HashSet<String>,
     done: BTreeMap<String, Value>,
     depth: usize,
@@ -268,7 +282,37 @@ fn finite(n: f64) -> Result<Value> {
         Err(invalid("non-finite result or division by zero"))
     }
 }
-impl Graph<'_> {
+impl<'a> Graph<'a> {
+    fn new(defs: &'a BTreeMap<String, Def>) -> Self {
+        // Before shorthand was accepted, a let named x/y/z could legally
+        // supply a vector in these positions. Keep its identity and geometry.
+        // Resolve at most three alias chains; non-lists cannot be vectors.
+        let vector_names = ["x", "y", "z"]
+            .into_iter()
+            .filter(|axis| {
+                let mut name = *axis;
+                let mut seen = HashSet::new();
+                while let Some(d) = defs.get(name) {
+                    if d.decl != "let" || !seen.insert(name) {
+                        break;
+                    }
+                    match &d.expr.kind {
+                        Kind::List(_) => return true,
+                        Kind::Name(next) => name = next,
+                        _ => break,
+                    }
+                }
+                false
+            })
+            .collect();
+        Self {
+            defs,
+            vector_names,
+            active: HashSet::new(),
+            done: BTreeMap::new(),
+            depth: 0,
+        }
+    }
     fn resolve(&mut self, key: &str) -> Result<Value> {
         if let Some(v) = self.done.get(key) {
             return Ok(v.clone());
@@ -428,13 +472,13 @@ impl Graph<'_> {
                 .at(line, n));
             }
             if let Kind::Name(s) = &expr.kind
-                && !param.literal(s)
+                && !param.literal_in(n, s, self)
                 && self.defs.contains_key(s)
             {
                 references.insert(key.into(), s.clone());
             }
             let v = match &expr.kind {
-                Kind::Name(sym) if param.literal(sym) => Value::Symbol(sym.clone()),
+                Kind::Name(sym) if param.literal_in(n, sym, self) => Value::Symbol(sym.clone()),
                 Kind::List(items) if param.opening_list() => {
                     let openings = items
                         .iter()
@@ -452,15 +496,20 @@ impl Graph<'_> {
                         .iter()
                         .map(|item| match &item.kind {
                             Kind::Name(id) => Ok(Value::Symbol(id.clone())),
-                            _ => Err(invalid(format!("{n}: expected local IDs in {key}"))),
+                            _ => Err(param
+                                .type_error(op, "list containing a non-identifier".into())
+                                .at(item.line, n)),
                         })
                         .collect::<Result<_>>()?;
                     Value::List(Arc::new(ids))
                 }
                 _ if param.literal_list() => {
-                    return Err(invalid(format!(
-                        "{n}: expected a list of local IDs in {key}"
-                    )));
+                    let actual = match expr.kind {
+                        Kind::Name(_) => "identifier",
+                        Kind::Number(_) => "number",
+                        _ => "expression",
+                    };
+                    return Err(param.type_error(op, actual.into()).at(expr.line, n));
                 }
                 _ => match ready.remove(&expr.span.start) {
                     Some(v) => v,
@@ -468,7 +517,7 @@ impl Graph<'_> {
                 },
             };
             if !param.accepts(&v) {
-                return Err(invalid(format!("{n}: invalid type for {key}")));
+                return Err(param.mismatch(op, Some(&v)).at(expr.line, n));
             }
             mapped.insert(key.into(), v);
         }
@@ -531,13 +580,8 @@ pub fn sketch_draft(source: &str, name: &str) -> Result<Value> {
     if !defs.get(name).is_some_and(|d| d.decl == "let") {
         return Err(invalid(format!("expected let {name} = sketch(...)")));
     }
-    let mut graph = Graph {
-        defs: &defs,
-        active: HashSet::new(),
-        done: BTreeMap::new(),
-        depth: 0,
-    };
-    let source_graph = SourceGraph::collect(&defs);
+    let mut graph = Graph::new(&defs);
+    let source_graph = SourceGraph::collect(&graph);
     for key in source_graph.order(Some(name))? {
         graph.resolve(key)?;
     }
@@ -552,18 +596,14 @@ pub fn sketch_draft(source: &str, name: &str) -> Result<Value> {
 }
 pub fn compile(source: String) -> Result<Design> {
     let defs = parser::parse(&source)?;
-    let mut g = Graph {
-        defs: &defs,
-        active: HashSet::new(),
-        done: BTreeMap::new(),
-        depth: 0,
-    };
+    let mut g = Graph::new(&defs);
     let mut params = Params::new();
     let mut parts = BTreeMap::new();
     let mut instances = BTreeMap::new();
     let mut datums = BTreeMap::new();
+    let mut sketches = BTreeMap::new();
     let mut mates = vec![];
-    let graph = SourceGraph::collect(&defs);
+    let graph = SourceGraph::collect(&g);
     for key in graph.order(None)? {
         let d = &defs[key];
         let v = g.resolve(key)?;
@@ -619,6 +659,14 @@ pub fn compile(source: String) -> Result<Design> {
                     mates.push((key.clone(), v));
                 }
             }
+            "let"
+                if matches!(
+                    v.output(),
+                    Some(registry::Output::Sketch | registry::Output::Region)
+                ) =>
+            {
+                sketches.insert(key.clone(), v);
+            }
             "let" if v.output() == Some(registry::Output::Datum) => {
                 datums.insert(key.clone(), v);
             }
@@ -636,6 +684,7 @@ pub fn compile(source: String) -> Result<Design> {
         parts,
         instances,
         datums,
+        sketches,
         mates,
     })
 }
@@ -704,6 +753,79 @@ mod tests {
             d.datums["d"].call().unwrap().symbol("axis", "").unwrap(),
             "x"
         );
+    }
+    #[test]
+    fn vector_variables_named_like_axes_keep_their_value_in_legacy_slots() {
+        let d=compile("let f=datum((0,0,0),u=x,v=z);let x=side;let side=(0,1,0);param z=9;part p=box(1,2,z);instance a=place(p,axis=x)".into()).unwrap();
+        let f = d.datums["f"].call().unwrap();
+        assert_eq!(f.arg("u").unwrap().list().unwrap()[1], Value::Num(1.));
+        assert_eq!(f.symbol("v", "").unwrap(), "z");
+        assert!(d.graph.edges.iter().any(|e| e.from == "f" && e.to == "x"));
+        assert!(!d.graph.edges.iter().any(|e| e.from == "f" && e.to == "z"));
+        assert_eq!(
+            d.instances["a"].call().unwrap().symbol("axis", "").unwrap(),
+            "x"
+        );
+    }
+    #[test]
+    fn parameter_diagnostics_cover_direction_shape_scalar_and_local_roles() {
+        for (src, op, field, actual, example) in [
+            (
+                "let f=datum((0,0,0),u=(1,0))",
+                "datum",
+                "u",
+                "list[2]",
+                "u=(1,0,0)",
+            ),
+            (
+                "let f=datum((0,0,0),v=(1,0,true))",
+                "datum",
+                "v",
+                "list[3] with non-numeric component",
+                "v=(0,1,0)",
+            ),
+            (
+                "let f=datum(x)",
+                "datum",
+                "origin",
+                "symbol x",
+                "origin=(0,0,0)",
+            ),
+            (
+                "let f=datum_relative(circle(2))",
+                "datum_relative",
+                "base",
+                "Profile (circle)",
+                "base=datum((0,0,0))",
+            ),
+            (
+                "let f=rigid([a,1])",
+                "rigid",
+                "members",
+                "list containing a non-identifier",
+                "members=[a,b]",
+            ),
+            ("part b=box(1,2)", "box", "h", "missing", "h=5"),
+            ("part b=box(1,2,true)", "box", "h", "symbol true", "h=5"),
+            (
+                "part b=box(1,2,3)|mirror(axis=(1,0,0))",
+                "mirror",
+                "axis",
+                "list[3]",
+                "axis=z",
+            ),
+        ] {
+            let err = compile(format!("part p=box(1,2,3)\n{src}")).err().unwrap();
+            assert_eq!(err.code, "E_TYPE", "{src}");
+            assert_eq!(err.line, 2);
+            let argument = err.argument.unwrap();
+            assert_eq!(argument.operation, op);
+            assert_eq!(argument.parameter, field);
+            assert_eq!(argument.actual, actual);
+            assert_eq!(argument.example, example);
+            assert!(err.reason.contains(&argument.expected));
+            assert!(err.suggestion.contains(example));
+        }
     }
     #[test]
     fn changes() {

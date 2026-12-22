@@ -237,11 +237,14 @@ fn run(cmd: Command) -> Result<Option<(Value, bool)>, String> {
                 if q.get("file").is_some() || q.get("code").is_some() {
                     return Err("use the positional source file for sketch inspection".into());
                 }
-                q["file"] = json!(source);
-                return Ok(Some((
-                    session.call("inspect", json!({"part":part,"query":q})),
-                    json,
-                )));
+                // A projection needs the solved assembly; only drafts bypass eval.
+                if q.get("instance").is_none() {
+                    q["file"] = json!(source);
+                    return Ok(Some((
+                        session.call("inspect", json!({"part":part,"query":q})),
+                        json,
+                    )));
+                }
             }
             let r = session.call("eval", json!({"file":source}));
             if r.get("error").is_some() {

@@ -306,6 +306,22 @@ fn sketch(data: &Value) -> Option<String> {
         data["dof"],
         data["ready"]
     );
+    if let Some(status) = data["projection"]["status"].as_str() {
+        text.push_str(&format!(
+            "\n{} via {}: {status}; definition mm, legacy world is not projected",
+            data["projection"]["definition"].as_str()?,
+            data["projection"]["instance"].as_str()?
+        ));
+        for (name, p) in data["points"].as_object()?.iter().take(8) {
+            if p["solved_world"].is_array() {
+                text.push_str(&format!(
+                    "\n{name} definition={} solved_world={}",
+                    vector(&p["definition"]),
+                    vector(&p["solved_world"])
+                ));
+            }
+        }
+    }
     if let Some(groups) = data["rigid_groups"].as_array() {
         text.push_str(&format!(" rigid={}", groups.len()));
     }
@@ -398,6 +414,27 @@ pub(super) fn inspect(data: &Value) -> Option<String> {
             entries.len(),
             data["total"]
         );
+        if data["mode"] == "compact" {
+            text.push_str("; see structuredContent for forge_script");
+            for entry in entries.iter().take(8) {
+                let datum = &entry["datum"];
+                let radius = if entry["kind"] == "cylindrical_axis" {
+                    format!(" r={}", num(&entry["evidence"]["radius_mm"]))
+                } else {
+                    String::new()
+                };
+                text.push_str(&format!(
+                    "\n{}{} origin={} mm dir={} broad={} rule={}",
+                    entry["kind"].as_str()?,
+                    radius,
+                    vector(&datum["origin"]),
+                    axis(&datum["normal"]),
+                    entry["resolution"]["count"],
+                    entry["forge_script"].is_string()
+                ));
+            }
+            return Some(text);
+        }
         for entry in entries.iter().take(8) {
             text.push_str(&format!(
                 "\n{}: {}",
