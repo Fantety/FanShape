@@ -6,6 +6,27 @@ use serde_json::{Value as Json, json};
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+// Follow only the branch that supplies this space. A relative of an
+// alignment inherits both ends; a nested alignment used as an endpoint
+// contributes its output space. Keep the nearest name, including aliases.
+fn origin<'a>(mut node: &'a Call, role: &str) -> Result<(&'a Call, Option<&'a String>)> {
+    let mut local = role == "local";
+    let mut name = None;
+    loop {
+        let key = match node.name.as_str() {
+            "datum_relative" => "base",
+            "datum_align" if local => {
+                local = false;
+                "local"
+            }
+            "datum_align" => "target",
+            _ => return Ok((node, name)),
+        };
+        name = name.or_else(|| node.references.get(key));
+        node = node.arg(key)?.call()?;
+    }
+}
+
 #[derive(Default)]
 struct Audit {
     warnings: Vec<Json>,
@@ -69,34 +90,28 @@ impl Audit {
         } else {
             local.clone()
         };
-        let evidence = |actual: &Space, expected: &Space, role: &str| {
+        let evidence = |actual: &Space, expected: &Space, role: &str, nested: Option<&String>| {
+            let name = name.or(nested);
             json!({
                 "datum":name,"declaration_line":name.map_or(input.line,|n|d.graph.nodes[n].line),"source_line":input.line,
                 "consumer":consumer,"consumer_line":call.line,"path":path,"role":role,
                 "actual":actual,"expected":expected,"instance":endpoint,"definition":definition
             })
         };
-        let mut check = |actual: &Space, want: &Space, role: &str, mut node: &Call| -> Result<()> {
+        let mut check = |actual: &Space, want: &Space, role: &str| -> Result<()> {
+            let (node, nested) = origin(input, role)?;
             let reason = match actual {
                 Space::ConsumerDefined => {
                     self.unknown_count += 1;
                     if self.unspecified.is_none() {
-                        self.unspecified = Some(evidence(actual, want, role));
-                    }
-                    while node.name == "datum_relative" {
-                        node = node.arg("base")?.call()?;
-                    }
-                    if node.name == "datum_align" {
-                        node = node
-                            .arg(if role == "local" { "local" } else { "target" })?
-                            .call()?;
+                        self.unspecified = Some(evidence(actual, want, role, nested));
                     }
                     let id = std::ptr::from_ref(node);
                     if let Some(first) = self.seen.get(&id)
                         && first != want
                         && self.mixed.insert(id)
                     {
-                        let mut event = evidence(actual, want, role);
+                        let mut event = evidence(actual, want, role, nested);
                         event["also_used_in"] = json!(first);
                         self.warn("W_DATUM_MIXED_USAGE", event);
                     }
@@ -115,7 +130,7 @@ impl Audit {
                 Space::Part(_) if matches!(want, Space::Part(_)) => "W_DATUM_OWNER_MISMATCH",
                 _ => "W_DATUM_SPACE_MISMATCH",
             };
-            self.warn(reason, evidence(actual, want, role));
+            self.warn(reason, evidence(actual, want, role, nested));
             Ok(())
         };
         check(
@@ -126,10 +141,9 @@ impl Audit {
             } else {
                 slot
             },
-            input,
         )?;
         if placement && let Some(from) = &resolved.mapping_from {
-            check(from, &local, "local", input)?;
+            check(from, &local, "local")?;
         }
         if placement
             && !d.mates.iter().any(|(_, v)| {
@@ -141,7 +155,12 @@ impl Audit {
         {
             self.warn(
                 "W_DATUM_SEED_ONLY",
-                evidence(&resolved.target, &expected, slot),
+                evidence(
+                    &resolved.target,
+                    &expected,
+                    slot,
+                    origin(input, "target")?.1,
+                ),
             );
         }
         Ok(())
@@ -153,13 +172,34 @@ pub(crate) fn audit(d: &Design, reader: &Reader) -> Result<(Vec<Json>, Vec<Refer
     // Direct source use (including base/local/target and shared profiles) is
     // distinct from an eventual concrete part or joint consumption site.
     for e in &d.graph.edges {
-        if e.kind == "depends_on" && d.datums.contains_key(&e.to) {
+        if e.kind == "depends_on" {
             audit.uses.push(Reference {
                 from: e.to.clone(),
                 to: e.from.clone(),
                 line: e.line,
                 path: e.path.clone(),
                 kind: "consumed_by",
+            });
+        }
+    }
+    for (name, v) in &d.datums {
+        let call = v.call()?;
+        let alias = d.graph.nodes[name].operation.is_none();
+        if let Space::Part(owner) | Space::Instance(owner) = &reader.get(call)?.target
+            && (alias || call.name != "datum")
+        {
+            let path = match (alias, call.name.as_str()) {
+                (true, _) => "alias.owner".into(),
+                (_, "datum_relative") => "datum_relative.base.owner".into(),
+                (_, "datum_align") => "datum_align.target.owner".into(),
+                _ => format!("{}.part", call.name),
+            };
+            audit.uses.push(Reference {
+                from: name.clone(),
+                to: owner.clone(),
+                kind: "owned_by",
+                path,
+                line: d.graph.nodes[name].line,
             });
         }
     }

@@ -40,6 +40,7 @@ enum Input {
     Path,
     Sections,
     SweepProfile,
+    FaceSelector,
     Openings,
     Direction,
     Selector,
@@ -98,6 +99,7 @@ impl Parameter {
                     Some(Output::Profile | Output::Sketch | Output::Region)
                 ) || matches!(v, Value::List(items) if items.iter().all(|item| item.output()==Some(Output::Station)))
             }
+            FaceSelector => v.output() == Some(Output::FaceSelector),
             Datum => v.output() == Some(Output::Datum),
             Path => v.output() == Some(Output::Path),
             Sketch => v.output() == Some(Output::Sketch),
@@ -266,6 +268,8 @@ const OPS: &[Operation] = &[
     op!(profiles, arc => Segment; mid: List, end: List),
     op!(profiles, line => Segment; end: List),
     op!(profiles, datum => Datum; origin: List, u: List Optional, v: List Optional, space: Symbol Optional, owner: Symbol Optional),
+    op!(profiles, datum_plane => Datum; part: Solid, selector: FaceSelector, u: Direction Optional),
+    op!(profiles, datum_axis => Datum; part: Solid, selector: FaceSelector, u: Direction Optional),
     op!(profiles, datum_relative => Datum; base: Datum, offset: List Optional, axis: Direction Optional, angle: Num Optional),
     op!(profiles, datum_align => Datum; local: Datum, target: Datum),
     op!(profiles, section => Section; profile: Profile, frame: Datum Optional,

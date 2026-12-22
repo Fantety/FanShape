@@ -55,33 +55,53 @@ mate seat = mate_plane(lower,upper,z,(0,0,-1),(0,0,2),(0,0,-2),offset=gap)
 
 ## 命名基准、局部偏置与接口对齐
 
-`let` 可保存和复用以下三种基准表达式，随参数重建并保存在 `.iforge` 中，不保存临时面号：
+`let` 可保存和复用以下五种基准表达式，随参数重建并保存在 `.iforge` 中，不保存临时面号：
 
 | 调用 | 含义 |
 |---|---|
 | `datum(origin,u?,v?,space?,owner?)` | 原点和正交的局部 X/Y 轴；缺省轴为标准 X/Y，Z 为 `u × v` |
 | `datum_relative(base,offset?,axis?,angle?)` | 相对基准；`offset=(0,0,0)`、`axis=z`、`angle=0` 为缺省值 |
 | `datum_align(local,target)` | 求取将 `local` 接口完整对齐到 `target` 的刚体放置基准 |
+| `datum_plane(part,selector,u?)` | 定义空间中的唯一平面，原点取面积质心，Z 为有向外法向 |
+| `datum_axis(part,selector,u?)` | 定义空间中的唯一解析圆柱面，原点取真实轴上点，Z 沿轴向 |
 
 - **局部语义**：`datum_relative` 的偏置和转轴均用 **base 自身的 XYZ** 表达。围绕 base 原点按右手角度旋转子坐标轴，再沿 base 的轴平移；不是沿旋转后的子轴平移，也不是绕世界原点公转。`axis` 支持 `x/y/z` 或非零三元组。毫米、度、右手系、Z 向上约定不变。
 - **完整对齐**：`datum_align` 的结果满足 `placement × local = target`，三条轴**同向**。它不是自动反向的面配合；面对面接口需要显式旋转目标，例如 `datum_relative(target,axis=x,angle=180)`。仅做刚体变换，不缩放或镜像。
 - **基准空间**：可声明 `space=world`、`space=part,owner=pin`、`space=instance,owner=pin_a`。省略为 `consumer_defined`。局部所有者必须是相应类型的真实声明，可前向引用，不形成几何依赖。`datum_relative` 继承空间，`datum_align` 保存 `mapping_from` 与目标空间。`place(...,frame=f)` 将 f 当作定义到世界的位姿；草图/截面将其当作定义中的坐标系；运动副 `fa/fb` 将其当作各自零件定义中的局部坐标系。空间或所有者错配、未标注、混用及未固定的对齐初值在 `datum_warnings` 提示，保留原数值，不自动转换，不阻止提交。
 - **不是动态约束**：`datum_align` 只计算声明的放置/求解初值，不会自动跟踪另一个实例求解后的移动。动态联系仍使用 `mate` 和运动副；固定声明位姿需显式 `ground`。
 - **验证与检查**：所有命名基准（即使尚未使用）都在事务内验证；输入及组合后的原点必须有限且每分量在 ±10⁹ mm 内。每次解析最多 128 层调用、4096 个不同调用节点，超限报 `E_BUDGET`，共享表达式不会指数展开。前向引用允许、循环报 `E_DEPENDENCY`；失败不提交部分基准或几何。
-- `inspect {"kind":"scene"}` 的 `source_datums.entries` 按源 `let` 名返回解析后的 `frame`、`operation`、`source_line`（构造表达式所在行；别名仍指向原构造）。逐项读取 `space/owner`，不自动换算为世界基准。`part` 聚焦仅过滤场景对象，不过滤这些源基准。几何候选仍不是持久接口，也不会自动绑定到命名基准。
+- `inspect {"kind":"scene"}` 的 `source_datums.entries` 按源 `let` 名返回解析后的 `frame`、`operation`、`source_line`（构造表达式所在行；别名仍指向原构造）。逐项读取 `space/owner`，不自动换算为世界基准。`part` 聚焦仅过滤场景对象，不过滤这些源基准。`scene` 的世界候选不能直接作为定义空间规则；使用下述 `interfaces` 查询。
 
 ```text
 param reach = 12
 part pin = cyl(2,8)
-let carrier = datum((30,20,10),(0,1,0),(-1,0,0))
+let carrier = datum((30,20,10),(0,1,0),(-1,0,0),space=world)
 let target = datum_relative(carrier,offset=(reach,0,0),axis=y,angle=90)
-let pin_tip = datum((0,0,8))
+let pin_tip = datum((0,0,8),space=part,owner=pin)
 let placement = datum_align(pin_tip,target)
 instance mounted = place(pin,frame=placement)
 mate fixed = ground(mounted)
 ```
 
-`target` 的原点为 `(30,20+reach,10)`；不需要 Agent 手算 pin 的世界原点。也可将 `target` 的构造复用为草图 `frame`、`section(...,frame=...)` 或运动副的 `fa/fb`，但要遵守相应的空间语义。完整可运行示例见 [relative_datums.iforge](../examples/relative_datums.iforge)。
+`target` 的原点为 `(30,20+reach,10)`；不需要 Agent 手算 pin 的世界原点。草图、截面与运动副需要局部基准，请勿直接使用这个世界目标。完整可运行示例见 [relative_datums.iforge](../examples/relative_datums.iforge)。
+
+### 持久几何接口：保存选择规则，不保存面号
+
+```text
+param height = 20
+param bore_d = 10
+part housing = box(80,60,height) | hole(d=bore_d)
+let mounting = datum_plane(housing,faces(type=plane,normal=z),u=x)
+let bore = datum_axis(housing,faces(type=cylinder,axis=z,radius=bore_d/2))
+let fixture = datum((30,15,60),space=world)
+instance installed = place(housing,frame=datum_align(mounting,fixture))
+mate fixed = ground(installed)
+```
+
+- `part` 必须直接指向活动设计中的 `part` 声明；可前向引用，不能传实例、外部文件或临时实体。结果自动带 `space=part` 和该定义的 `owner`。`faces(...)` 中的方向、面积、半径与质心 `x/y/z` 都针对**定义**的精确 B-Rep，不是某个实例的求解后位置。`normal` 有方向；`axis` 匹配平行轴，选中后按给定方向决定正负，未给定时使用规范方向。圆柱的轴上点不保证在端面、孔口或圆柱中点，平面质心也可能落在孔内。
+- `u` 为非零且垂直于 Z 的 `x/y/z` 或三元组，确定绕轴的零角方向；省略时生成确定性的正交基，不代表装配意图。需要明确角向的接口应显式指定。派生、对齐和消费方式与普通命名基准相同。只标注所有者不读取几何；用接口驱动自身上游几何形成环时报 `E_DEPENDENCY` 并给出路径。
+- 接口必须唯一匹配，即使 `faces(...,unique=false)` 也不选首项。零匹配或多匹配报 `E_SELECTION`，返回条件、数量及最多 8 条区别证据；内核故障不是零匹配。失败保留最后一次成功修订。重建按依赖顺序重选，解析位姿变化会使下游旧几何缓存失效。每事务同一定义只加载一次接口拓扑，绑定选择器总计最多访问 1,048,576 个面次。
+- `.iforge` 只保存源规则。当前唯一不等于跨修订同一张面。用 `inspect` 的 `interfaces` 查询发现定义空间规则，用 `datums` 检查 `binding` 和指定实例的世界投影。见 [bound_interfaces.iforge](../examples/bound_interfaces.iforge)。
 
 ## 运动副与限位
 
@@ -273,7 +293,7 @@ part transition = loft([section(circle(10)),section(circle(5),upper)],ruled=true
 
 - `path(points,closed=false)` 以起点开始，跟 1 至 128 段直线或三点圆弧；裸点等价于 `line(end)`。支持空间路径，不自动补线。默认开放，`closed=true` 必须显式回到起点。除闭合处外不允许重复顶点；拒绝零长段和尖角。相邻段及闭合接缝都必须切向同向连续（G1）。
 - `sweep(profile,path,xdir=...,at=...,z0=...,guide=...,twist=0,smooth=false)` 将局部 XY 截面原点放在路径起点，局部 +Z 对齐起始切向。初始 +X 取 `xdir` 在法平面的投影，不能传零向量或与切向平行的向量。缺省参考为世界 +X；当单位切向的 X 分量绝对值 ≥ 0.99 时用 +Y。非对称截面建议显式指定。所有扫掠截面都使用局部 XY，不能指定额外草图坐标系。见[带孔弯管](../examples/elbow.iforge)。
-- `section(profile,frame=...,origin=...,u=...,v=...,holes=...)` 将局部 XY 轮廓放在指定基准。缺省为世界 XY。已有坐标系的草图或选区可以直接传入列表，或用 `section(s,holes=[...])` 指定对应关系，不可再叠加第二个坐标系。
+- `section(profile,frame=...,origin=...,u=...,v=...,holes=...)` 将局部 XY 轮廓放在指定基准。缺省为零件定义 XY。已有坐标系的草图或选区可以直接传入列表，或用 `section(s,holes=[...])` 指定对应关系，不可再叠加第二个坐标系。
 - `loft(sections,ruled=false,at=...,z0=...)` 按列表顺序通过 2 至 32 个截面。默认尝试光顺过渡，`ruled=true` 在相邻截面间做直纹过渡。相邻截面不得相交或重合。放样自动调整轮廓方向和起点，不手动匹配顶点；需要沿指定路径控制方向或扭转时用 `sweep`。见[锥台](../examples/reducer.iforge)。
 - 扫掠与放样均生成精确实体并通过既有提交校验。`at` 和 `z0` 只能指定一种。`fanshape spec --topic profiles` 可查看签名。
 

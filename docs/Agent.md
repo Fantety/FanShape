@@ -78,7 +78,7 @@
 
 第二步实际应复制第一步返回的 `selector` 或 `refined_selector`，不要把示意方向当成固定安装方向。需要约束唯一性时使用已验证的精化选择器；失败则重新查询场景并依据区别证据处理，不要退化为保存面号。
 
-候选是只读几何证据，**不是**永久特征名称，不能自动作为 ForgeScript 中的持久几何接口。相对放置可使用显式命名基准 `datum_relative/datum_align`（`profiles` 主题），但不自动绑定这些候选。`face_id` 仅作当前修订证据。场景查询上限为选中对象合计 1024 个面，超过返回 `E_BUDGET`，请用 `part` 聚焦或改用分页几何查询；内核失败正常上报，不伪装为“没有候选”。
+`scene` 的世界候选是只读几何证据，**不是**永久特征名称。要生成源规则，改查 `interfaces` 的定义空间候选。相对放置可使用显式命名基准 `datum_relative/datum_align`（`profiles` 主题），但不自动绑定这些候选。`face_id` 仅作当前修订证据。场景查询上限为选中对象合计 1024 个面，超过返回 `E_BUDGET`，请用 `part` 聚焦或改用分页几何查询；内核失败正常上报，不伪装为“没有候选”。
 
 ## 静态装配检查
 
@@ -287,7 +287,7 @@ fanshape inspect examples/sketch-sector.iforge --query '{"kind":"sketch","name":
 
 - `ready` 表示可直接使用该草图或选区。`closed` 表示轮廓闭合且通过边界分类；多个材料区域时可为 `true` 而 `ready=false`。检查 `regions` 中的 `outer`、`depth`、`holes`，用 `let r=region(s,id)` 指定外边界，再用 `name=r` 检查该选区。`chains` 列出各链的曲线名和闭合情况，`profile_error` 指出轮廓问题。
 - `status` 取值为 `fully_constrained`、`underconstrained`、`conflict`、`singular` 或 `not_converged`。`dof` 由当前雅可比矩阵的数值秩 `rank` 估计。奇异检测通过扰动比较秩，无法证明解的全局唯一性。未收敛时仅报告本次尝试的结果。
-- `points` 包含局部 `xy`、草图坐标系下的 `world` 和两个坐标是否可移动的 `free`。`movable` 汇总仍可变的点、圆半径和椭圆短半轴。`curves` 包含曲线类型和半径，`references` 列出只读距离。
+- `points` 包含局部 `xy`、定义坐标 `definition`（`world` 为弃用的同值别名） 和两个坐标是否可移动的 `free`。`movable` 汇总仍可变的点、圆半径和椭圆短半轴。`curves` 包含曲线类型和半径，`references` 列出只读距离。
 - `curves` 中的 `ellipse` 和 `elliptic_arc` 给出 `center`、`axis_point`、`major_radius`、`minor_radius`、`angle_deg`。椭圆弧另有 `start`、`end`、`clockwise`、`start_param_deg` 和 `sweep_param_deg`，见[偏近点角](ForgeScript.md#椭圆与椭圆弧)。
 - `curves` 中的圆弧另有 `length`（mm）、`sweep_deg`（正扫角）和 `clockwise`。用 `arc_length(id,value)` 沿指定方向驱动。已知半径时弧长须小于整周长；整圆改用 `scircle`。未收敛的结果仅供诊断。
 - 使用 `rigid([arm,bore])` 时，`rigid_groups` 列出成员、源行、首个标量方程索引和方程数。用 `id` 对照 `equations[].constraint`。自由组通常需再固定一点和一个方向。尺寸冲突时检查[组内初始形状](ForgeScript.md#弧长与刚性组)，不要反复添加相同尺寸。MCP 文本只列状态、自由度、诊断及前四条圆弧、椭圆或椭圆弧的尺寸，精确坐标和完整方程读 `structuredContent`。
@@ -348,3 +348,19 @@ MCP 的 `content` 文本是便于决策的摘要，可能舍入、只列前几�
 `dependencies` 要求声明名，`direction=upstream|downstream|both`（默认 both）。`depends_on`、`alias_of`、`owned_by` 从声明指向输入；`consumed_by` 指向消费位置，`projects_through` 指向适用实例。所有者和投影不是几何依赖。两个查询使用 `offset` 和 `limit`（默认 32，1–128），分别分页名称、直接边，基准条目各预览最多 32 条关联。都不用外层 `part`。
 
 `eval`、增量编辑和检查结果的 `datum_warnings` 不改变 `valid` 或数值。`W_DATUM_SPACE_MISMATCH` 和 `W_DATUM_OWNER_MISMATCH` 标出错配位置，`W_DATUM_MIXED_USAGE` 指示未标注的共享输入被用于不同空间，`W_DATUM_SPACE_UNSPECIFIED` 汇总未标注消费，`W_DATUM_SEED_ONLY` 提醒未固定的对齐位姿不是动态约束。依据实际设计意图自行修订；不要机械地将所有基准标成世界空间。
+
+## 从定义空间候选创建可重建接口
+
+以下是 [bound_interfaces.iforge](../examples/bound_interfaces.iforge) 使用的三类 `inspect` 参数：
+
+```jsonl
+{"query":{"kind":"interfaces","definition":"housing","offset":0,"limit":32}}
+{"query":{"kind":"datums","name":"mounting","instance":"installed"}}
+{"query":{"kind":"dependencies","name":"mounting","direction":"both"}}
+```
+
+1. `interfaces` 只接受活动设计的定义名，不用外层 `part`。可先从 `scene.objects[实例名].definition` 确认定义名。按 `offset/limit` 分页（默认 32，1–128），读取 `space=part`、`owner` 和 `resolution`。这里的 `selector` 和 `refined_selector` 自带 `space/owner`，直接传给世界空间 `faces` 查询会被拒绝。也不要把 `scene` 的世界选择器复制成定义空间表达式。
+2. 核对几何与设计意图，再把 `entries[].forge_script` 用作 `let` 的右侧。宽条件不唯一时，程序只在精化后验证唯一才给出脚本；仍不唯一请调整设计或规则。数值条件是当前尺寸，如孔径随参数变化，改用 `radius=bore_d/2` 等参数表达式。`datum_plane` 取平面质心和外法向，`datum_axis` 取解析轴上点；角向重要时显式提供 `u`。程序不判断安装功能、配合性质或旋向意图。
+3. 重建后核对 `binding.selector/evidence/basis`、`world_frame` 与 `datum_warnings`。用 `dependencies` 区分读取几何的依赖与单纯所有权。`E_SELECTION` 时检查候选差异并修订源，不能按序号重绑；`E_DEPENDENCY` 时检查循环路径。只读查询不改变修订。绑定不是拓扑追踪，面号只在当前修订内作证据。
+
+场景和接口候选的 `resolution.count` 是完整匹配数，`candidates` 最多预览 16 项，超出标记 `candidates_truncated`。事务最多列出 256 条基准告警，超出时另附 `W_DATUM_WARNINGS_TRUNCATED` 和省略数量。

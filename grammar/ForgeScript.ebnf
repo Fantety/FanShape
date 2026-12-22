@@ -29,7 +29,7 @@ comment     = "#", { ? any UTF-8 character except LF ? } ;
 sketch_op   = "sketch" | "pt" | "segment" | "sarc" | "scircle" | "region"
               | "sellipse" | "selliptic_arc"
               | "project" | "project_boundary" | "project_edge" ;
-section_op  = "ellipse" | "datum" | "datum_relative" | "datum_align"
+section_op  = "ellipse" | "datum" | "datum_relative" | "datum_align" | "datum_plane" | "datum_axis"
               | "section" | "station" | "path" | "sweep" | "loft" ;
 shell_op    = "shell" | "faces" ;
 assembly_op = "place" | "ground" | "mate_point" | "mate_plane" | "mate_axis"
@@ -96,7 +96,11 @@ constraint_op = "fix" | "coincident" | "horizontal" | "vertical"
    all directly enclosed holes are included. All unknowns must be constrained. *)
 
 (* datum(origin,[u],[v],[space],[owner]), datum_relative(base,[offset],[axis],[angle]),
-   datum_align(local,target) all return a datum. Space: world, consumer_defined (default),
+   datum_align(local,target), datum_plane(part,selector,[u]), datum_axis(part,selector,[u])
+   all return a datum. Plane/axis require a part declaration and a faces selector
+   in definition space. Exactly one matching plane/cylinder is required even with
+   unique=false. Optional u is a nonzero perpendicular direction; otherwise generated.
+   Space: world, consumer_defined (default),
    part or instance. Only part/instance require owner, a declaration identifier.
    Relative inherits space; align retains both ends. Usage mismatches warn only.
    relative = base * (rotation about base-local axis, then offset in base axes).
@@ -104,7 +108,7 @@ constraint_op = "fix" | "coincident" | "horizontal" | "vertical"
    align = target * inverse(local): placement taking local to target with
    all axes agreeing. This is not an assembly constraint or a face-normal flip.
    let names persist in .iforge and may be used by frame, fa and fb.
-   Datum evaluation is bounded to 128 nested / 4096 distinct calls per resolver.
+   Datum evaluation is bounded to 128 nested / 4096 distinct calls per transaction.
    Named datums are validated even if unused. Computed origins remain within
    +/-1e9 mm. Read space/owner per source_datums entry.
    section(profile,[frame],[origin],[u],[v],[holes]);

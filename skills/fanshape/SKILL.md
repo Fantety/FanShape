@@ -18,7 +18,7 @@ Use the bundled CLI for independent jobs or the four MCP tools for a live design
 | `features` | Machine holes, counterbores, countersinks, slots and pockets; shell, fillet or chamfer | [Insert](examples/machined-insert.iforge), [tray](examples/shell-tray.iforge) |
 | `patterns` | Linear, rectangular and radial arrays; move, rotate, mirror and align | [Flange](examples/flange.iforge) |
 | `selectors` | Select edges and faces by geometry, direction, dimensions or edge history | [Cover](examples/projected-cover.iforge) |
-| `scene` | World/object frames, datums, dependencies, anchors and assembly relationships | [Agent reference](docs/Agent.md) |
+| `scene` | World/object frames, datums, dependencies, definition interfaces, anchors and assembly relationships | [Agent reference](docs/Agent.md) |
 | `assembly` | Reuse definitions, place instances, ground and mate, check poses, free motion and redundancy | [Fixture](examples/fixture.iforge) |
 | `motion` | Revolute, prismatic, cylindrical, spherical and planar joints, limits, synchronized drives and sampled interference | [Lever](examples/indexing-lever.iforge), [stage](examples/linear-stage.iforge) |
 | `inspection` | Read active or external geometry; recognize features, inspect adjacency, faces, edges and sections; measure active pairs | [Mating plate](examples/mating-plate.iforge) |
@@ -91,3 +91,7 @@ For detailed constraints and request examples see [ForgeScript](docs/ForgeScript
 ### Check coordinate space before reuse
 
 Use `datum(...,space=part,owner=pin)` for definition interfaces, `space=instance,owner=pin_a` for occurrence-local interfaces, and `space=world` for world targets. Inspect `datum_warnings` even on success. No warning changes the geometry. Use `inspect` with `{"kind":"datums","name":"tip","instance":"pin_a"}` inside `query` for a verified solved projection; follow `{"kind":"dependencies","name":"tip"}` to review owners and consumers. Never infer a world pose from a draft sketch's legacy `world` alias (use `definition`) or an ungrounded placement seed.
+
+### Bind geometry by source rule
+
+Inspect `{"kind":"interfaces","definition":"housing"}` inside `query` (active definition only, not an instance). Confirm intent before using `entries[].forge_script` as a `let` expression. Never copy world-space `scene` selectors or face IDs. Use `datum_plane(housing,faces(normal=z),u=x)` or `datum_axis(housing,faces(axis=z,radius=bore_d/2))`; give perpendicular `u` when clocking matters. Review `binding` and solved projections via `datums`. A unique match is revision evidence, not topology identity. On `E_SELECTION` refine the definition-space rule, never pick the first candidate. See [bound interfaces](examples/bound_interfaces.iforge).

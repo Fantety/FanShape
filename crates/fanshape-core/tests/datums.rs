@@ -421,3 +421,30 @@ mate guide=prismatic(a,b,travel=stroke)";
     s.call("tx", json!({"action":"undo"}));
     assert_eq!(s.call("inspect", query)["entries"], *entries);
 }
+
+#[test]
+fn inline_mapping_reports_named_endpoints_and_tracks_shared_origins() {
+    let mut e = engine();
+    let src = "let raw=datum((0,0,0))
+let local=datum((1,2,3),space=part,owner=other)
+part p=box(2,3,4)
+part other=box(1,1,1)
+instance a=place(p,frame=datum_relative(datum_align(datum_relative(local),datum_relative(raw))))
+instance b=place(p)
+mate fix=ground(a)
+mate j=prismatic(a,b,fa=raw,travel=2)";
+    let report = e.rebuild(src.into()).unwrap();
+    let warnings = report["datum_warnings"].as_array().unwrap();
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w["code"] == "W_DATUM_OWNER_MISMATCH"
+                && w["datum"] == "local"
+                && w["declaration_line"] == 2
+                && w["role"] == "local"
+                && w["consumer_line"] == 5)
+    );
+    assert!(warnings.iter().any(|w| w["code"] == "W_DATUM_MIXED_USAGE"
+        && w["datum"] == "raw"
+        && w["also_used_in"]["space"] == "world"));
+}

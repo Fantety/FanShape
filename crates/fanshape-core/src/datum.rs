@@ -1,5 +1,7 @@
 //! Datum expressions map a local frame to the coordinate space of their consumer.
 //! Space metadata is advisory: it never changes the numeric transform.
+mod binding;
+pub(crate) use binding::Bindings;
 mod inspect;
 mod usage;
 use fanshape_kernel::{Point3, geometry::Frame};
@@ -9,7 +11,7 @@ use std::collections::{BTreeMap, HashMap};
 pub(crate) use usage::audit;
 
 fn error(msg: &str) -> Error {
-    Error::new("E_DATUM", msg).with_suggestion("inspect source_datums in kind=scene and topic=profiles; check the reported datum axes, inputs and composed origin")
+    Error::new("E_DATUM", msg).with_suggestion("inspect kind=datums and topic=profiles; check the reported datum axes, inputs and composed origin")
 }
 
 pub(crate) fn vector(c: &Call, key: &str, default: Point3) -> Result<Point3> {
@@ -38,8 +40,8 @@ pub(crate) struct Resolved {
     pub target: Space,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mapping_from: Option<Space>,
-    #[serde(skip)]
-    height: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub binding: Option<serde_json::Value>,
 }
 #[derive(Serialize)]
 pub(crate) struct NamedDatum {
@@ -97,23 +99,29 @@ impl Reader {
         Ok(self.get(c)?.frame)
     }
     pub fn prepare(&mut self, c: &Call) -> Result<()> {
-        let height = 1 + c
-            .args
-            .values()
-            .filter_map(|v| v.call().ok())
-            .filter_map(|a| self.done.get(&std::ptr::from_ref(a)).map(|p| p.height))
-            .max()
-            .unwrap_or(0);
-        if height > 128 || self.done.len() >= 4096 {
-            return Err(Error::new("E_BUDGET", "datum evaluation budget: 128 nested calls / 4096 distinct calls")
-                .at(c.line, &c.name)
-                .with_suggestion("shorten datum chains or reduce distinct datum expressions; no geometry has been committed"));
+        self.insert(c, None)
+    }
+    fn insert(&mut self, c: &Call, binding: Option<(Frame, serde_json::Value)>) -> Result<()> {
+        if self.done.len() >= 4096 {
+            return Err(
+                Error::new("E_BUDGET", "datum evaluation budget: 4096 distinct calls")
+                    .at(c.line, &c.name)
+                    .with_suggestion(
+                        "reduce distinct datum expressions; no geometry has been committed",
+                    ),
+            );
         }
-        let frame = self
-            .read(c)
-            .map_err(|e| e.at(c.line, &c.name))?
-            .ok_or_else(|| invalid("expected datum"))?;
+        let (frame, binding) = match binding {
+            Some((frame, evidence)) => (checked(frame)?, Some(evidence)),
+            None => (
+                self.read(c)
+                    .map_err(|e| e.at(c.line, &c.name))?
+                    .ok_or_else(|| invalid("expected datum"))?,
+                None,
+            ),
+        };
         let (target, mapping_from) = match c.name.as_str() {
+            "datum_plane" | "datum_axis" => (Space::Part(c.references["part"].clone()), None),
             "datum_relative" => {
                 let base = self.get(c.arg("base")?.call()?)?;
                 (base.target.clone(), base.mapping_from.clone())
@@ -136,9 +144,9 @@ impl Reader {
             std::ptr::from_ref(c),
             Resolved {
                 frame,
-                height,
                 target,
                 mapping_from,
+                binding,
             },
         );
         Ok(())
@@ -225,6 +233,7 @@ mod tests {
         }
         let make = |i: usize| {
             Value::Call(Arc::new(Call {
+                datum_depth: 1,
                 name: "datum".into(),
                 references: BTreeMap::new(),
                 line: i + 1,

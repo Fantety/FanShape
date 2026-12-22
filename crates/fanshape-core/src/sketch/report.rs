@@ -109,10 +109,11 @@ pub(crate) fn inspect<K: Kernel>(kernel: &K, source: &str, name: &str) -> Result
     let (c, id) = profile_args(draft.call()?)?;
     let cache = Cache::default();
     let mut frames = crate::datum::Reader::default();
+    let mut bindings = crate::datum::Bindings::default();
     use crate::build::dependencies::{Step, order};
     for step in order(&Default::default(), std::iter::once(&draft))? {
         if let Step::Datum(call) = step {
-            frames.prepare(call)?;
+            bindings.prepare(kernel, &mut frames, call, None)?;
         }
     }
     let builder = crate::build::Builder::isolated(kernel, &frames, &cache, 32768, 0);

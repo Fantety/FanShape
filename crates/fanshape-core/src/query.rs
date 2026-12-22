@@ -132,6 +132,13 @@ pub enum Query {
     Assembly {},
     /// Agent-oriented scene graph with stable frames and semantic anchors.
     Scene {},
+    Interfaces {
+        definition: String,
+        #[serde(default)]
+        offset: usize,
+        #[serde(default = "page_size")]
+        limit: usize,
+    },
     Datums {
         #[serde(skip_serializing_if = "Option::is_none")]
         name: Option<String>,
@@ -211,7 +218,8 @@ impl Query {
             Self::Relations {
                 id: Some(ref id), ..
             } if id.trim().is_empty() => Err(invalid("expected nonempty relation id")),
-            Self::Datums { limit, .. }
+            Self::Interfaces { limit, .. }
+            | Self::Datums { limit, .. }
             | Self::Dependencies { limit, .. }
             | Self::Relations { limit, .. }
             | Self::Features { limit, .. }
@@ -381,6 +389,30 @@ impl FaceQuery {
             unique: c.symbol("unique", "true")? == "true",
         })
     }
+    /// A bound datum has exactly one source even if the discovery selector
+    /// used unique=false. Collect all matches first for actionable diagnostics.
+    pub(crate) fn binding(
+        c: &fanshape_lang::Call,
+        kind: SurfaceKind,
+    ) -> Result<(Self, Option<Vector3>)> {
+        let mut filter = Self::opening(c)?;
+        if filter.surface.is_some_and(|s| s != kind)
+            || (kind == SurfaceKind::Cylinder && filter.normal.is_some())
+        {
+            return Err(invalid(
+                "datum selector conflicts with the requested surface type",
+            ));
+        }
+        filter.surface = Some(kind);
+        filter.unique = false;
+        let direction = match &filter.axis {
+            Some(Direction::Vector(v)) => {
+                Some(unit(*v).ok_or_else(|| invalid("expected a nonzero direction"))?)
+            }
+            _ => None,
+        };
+        Ok((filter, direction))
+    }
     pub(crate) fn matching<'a>(self, faces: &'a [Face], path: &str) -> Result<Vec<&'a Face>> {
         if self.axis.is_some() && self.normal.is_some() {
             return Err(invalid("use axis or normal"));
@@ -509,6 +541,7 @@ mod tests {
             json!("edges"),
             json!({"kind":"assembly"}),
             json!({"kind":"scene"}),
+            json!({"kind":"interfaces","definition":"body"}),
             json!({"kind":"datums"}),
             json!({"kind":"datums","name":"seat","instance":"a"}),
             json!({"kind":"dependencies","name":"s","direction":"downstream","offset":2}),

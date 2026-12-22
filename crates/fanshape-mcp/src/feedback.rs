@@ -390,6 +390,25 @@ pub(super) fn assembly(data: &Value) -> String {
     text
 }
 pub(super) fn inspect(data: &Value) -> Option<String> {
+    if data["schema"] == "fanshape.interfaces.v1" {
+        let entries = data["entries"].as_array()?;
+        let mut text = format!(
+            "interfaces {}: {} of {} definition-space candidates, not world coordinates; verify intent before using a source rule",
+            data["definition"].as_str()?,
+            entries.len(),
+            data["total"]
+        );
+        for entry in entries.iter().take(8) {
+            text.push_str(&format!(
+                "\n{}: {}",
+                entry["kind"].as_str()?,
+                entry["forge_script"]
+                    .as_str()
+                    .unwrap_or("no unique rule; refine criteria")
+            ));
+        }
+        return Some(text);
+    }
     if data["schema"] == "fanshape.datums.v1" {
         let entries = data["entries"].as_object()?;
         let mut text = format!(
@@ -404,6 +423,9 @@ pub(super) fn inspect(data: &Value) -> Option<String> {
                 v["owner"].as_str().unwrap_or("-"),
                 vector(&v["frame"]["origin"])
             ));
+            if let Some(basis) = v["binding"]["basis"].as_str() {
+                text.push_str(&format!(" {} {basis}", v["operation"].as_str()?));
+            }
             if v["world_frame"].is_object() {
                 text.push_str(&format!(" world={}", vector(&v["world_frame"]["origin"])));
             }

@@ -35,6 +35,7 @@ fn candidate(face: &TopologyFace, faces: &[Face]) -> Result<Option<Json>> {
     let matched = matches(&selector, faces)?;
     let evidence: Vec<_> = matched
         .iter()
+        .take(16)
         .map(|f| {
             json!({"face_id":f.id,"area_mm2":f.area,"centroid":f.centroid,
             "radius_mm":f.radius,"wires":f.wires})
@@ -60,7 +61,7 @@ fn candidate(face: &TopologyFace, faces: &[Face]) -> Result<Option<Json>> {
         "confidence":"candidate","intent_verified":false,
         "resolution": {
             "status":if unique {"unique"} else {"ambiguous"},
-            "count":matched.len(),"candidates":evidence,
+            "count":matched.len(),"candidates":evidence,"candidates_truncated":matched.len()>16,
             "next_action":if unique {"re-query with unique=true before use"}
                 else {"refine centroid x/y/z, area or wires; do not choose by face number"}
         },
@@ -89,7 +90,84 @@ fn candidate(face: &TopologyFace, faces: &[Face]) -> Result<Option<Json>> {
     Ok(Some(out))
 }
 
+/// Only definition-space evidence can produce source expressions. Prefer a
+/// general rule when already unique, to avoid unnecessarily pinning dimensions.
+fn expression(name: &str, item: &Json) -> Option<String> {
+    let selector = if item["resolution"]["count"] == 1 {
+        &item["selector"]
+    } else {
+        item.get("refined_selector")?
+    };
+    let op = if selector["type"] == "plane" {
+        "datum_plane"
+    } else {
+        "datum_axis"
+    };
+    let mut fields = vec![format!("type={}", selector["type"].as_str()?)];
+    for key in ["normal", "axis", "radius", "x", "y", "z", "area", "wires"] {
+        if let Some(value) = selector.get(key) {
+            fields.push(format!("{key}={value}"));
+        }
+    }
+    Some(format!("{op}({name},faces({}))", fields.join(",")))
+}
+
 impl<K: Kernel> Engine<K> {
+    pub(super) fn interface_inspect(
+        &self,
+        definition: &str,
+        offset: usize,
+        limit: usize,
+    ) -> Result<Json> {
+        let part = self.definitions.get(definition).ok_or_else(|| {
+            Error::new(
+                "E_DEPENDENCY",
+                format!("expected part definition: {definition}"),
+            )
+        })?;
+        let topology = self
+            .kernel
+            .topology(part.local.solid.shape())
+            .map_err(query_error)?;
+        let faces: Vec<_> = topology.faces.iter().map(|f| f.face.clone()).collect();
+        let candidates = topology
+            .faces
+            .iter()
+            .filter(|f| matches!(f.face.kind, SurfaceKind::Plane | SurfaceKind::Cylinder));
+        let total = candidates.clone().count();
+        let mut entries = vec![];
+        for face in candidates.skip(offset).take(limit) {
+            let Some(mut entry) = candidate(face, &faces)? else {
+                continue;
+            };
+            entry["space"] = json!("part");
+            entry["owner"] = json!(definition);
+            // The world-space faces API deliberately rejects these scoped
+            // records. Copying a selector alone cannot drop its provenance.
+            for key in ["selector", "refined_selector"] {
+                if let Some(rule) = entry.get_mut(key) {
+                    rule["space"] = json!("part");
+                    rule["owner"] = json!(definition);
+                }
+            }
+            entry["resolution"]["next_action"] = if let Some(expr) = expression(definition, &entry)
+                && entry["datum"].is_object()
+            {
+                entry["forge_script"] = json!(expr);
+                json!(
+                    "verify intent and use forge_script as a let expression; re-selects on rebuild"
+                )
+            } else {
+                json!("no unique executable rule; refine the definition or criteria")
+            };
+            entries.push(entry);
+        }
+        Ok(
+            json!({"schema":"fanshape.interfaces.v1","space":"part","definition":definition,"entries":entries,"total":total,"offset":offset,"limit":limit,
+        "limitations":["definition coordinates, not world-space inspect selectors", "unique geometry is not persistent topology identity"]}),
+        )
+    }
+
     pub(super) fn scene_inspect(&self, part: Option<&str>) -> Result<Json> {
         let face_count: u64 = self
             .parts
@@ -201,5 +279,6 @@ mod tests {
         assert_eq!(anchor["resolution"]["status"], "ambiguous");
         assert_eq!(anchor["resolution"]["count"], 2);
         assert!(anchor.get("refined_selector").is_none());
+        assert!(expression("plate", &anchor).is_none());
     }
 }

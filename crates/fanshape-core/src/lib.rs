@@ -21,6 +21,7 @@ use serde_json::{Value as Json, json};
 use std::{collections::BTreeMap, path::Path, rc::Rc};
 
 struct Definition<S> {
+    bindings: Vec<fanshape_kernel::geometry::Frame>,
     expr: Value,
     cost: usize,
     features: Vec<build::cache::Node<S>>,
@@ -97,6 +98,7 @@ impl<K: Kernel> Engine<K> {
     fn build(&mut self, source: String) -> Result<BuildReport> {
         let d = compile(source)?;
         let mut frames = datum::Reader::default();
+        let mut bindings = datum::Bindings::default();
         let mut next = BTreeMap::new();
         let mut rebuilt = vec![];
         let mut reused = BTreeMap::new();
@@ -113,64 +115,64 @@ impl<K: Kernel> Engine<K> {
             let name = match step {
                 Step::Part(name) => name,
                 Step::Datum(call) => {
-                    frames.prepare(call)?;
+                    bindings.prepare(&self.kernel, &mut frames, call, Some(&links))?;
                     continue;
                 }
             };
             let expr = &d.parts[name];
             let key = std::ptr::from_ref(expr.call()?);
-            let part = if let Some(p) = self
+            let binding_key = bindings.key(expr, &frames)?;
+            let previous = self
                 .definitions
                 .get(name)
-                .filter(|p| build::dependencies::same(&p.expr, expr))
-            {
-                p.clone()
-            } else {
-                let sketches =
-                    sketch::Cache::from_previous(self.definitions.get(name).map(|d| &d.sketches));
-                let mut b = build::Builder {
-                    frames: &frames,
-                    sketches: &sketches,
-                    projection_depth: 0,
-                    links: Some(&links),
-                    kernel: &self.kernel,
-                    tags: BTreeMap::new(),
-                    cache: build::cache::FeatureCache::new(
-                        self.definitions
-                            .get(name)
-                            .map_or(&[], |p| p.features.as_slice()),
-                    ),
-                    budget: std::cell::Cell::new(32768),
-                };
-                let shape = b.solid(expr).map_err(|mut e| {
-                    if let Some(line) = d.source.lines().nth(e.line.saturating_sub(1)) {
-                        e.feature = line.trim().chars().take(180).collect();
+                .filter(|p| p.bindings == binding_key);
+            let part =
+                if let Some(p) = previous.filter(|p| build::dependencies::same(&p.expr, expr)) {
+                    p.clone()
+                } else {
+                    let sketches = sketch::Cache::from_previous(previous.map(|d| &d.sketches));
+                    let mut b = build::Builder {
+                        frames: &frames,
+                        sketches: &sketches,
+                        projection_depth: 0,
+                        links: Some(&links),
+                        kernel: &self.kernel,
+                        tags: BTreeMap::new(),
+                        cache: build::cache::FeatureCache::new(
+                            previous.map_or(&[], |p| p.features.as_slice()),
+                        ),
+                        budget: std::cell::Cell::new(32768),
+                    };
+                    let shape = b.solid(expr).map_err(|mut e| {
+                        if let Some(line) = d.source.lines().nth(e.line.saturating_sub(1)) {
+                            e.feature = line.trim().chars().take(180).collect();
+                        }
+                        e
+                    })?;
+                    let line = expr.call()?.line;
+                    let solid = ValidatedSolid::check(&self.kernel, shape, b.cache.count)
+                        .map_err(|e| e.at(line, name))?;
+                    rebuilt.push(name.clone());
+                    reused.insert(name.clone(), b.cache.reused);
+                    let cost = 32768 - b.budget.get();
+                    let (features, tags) = (b.cache.nodes, b.tags);
+                    let (sketches, stats) = sketches.finish();
+                    if stats.solved_components + stats.reused_components > 0 {
+                        sketch_solve.insert(name.clone(), stats);
                     }
-                    e
-                })?;
-                let line = expr.call()?.line;
-                let solid = ValidatedSolid::check(&self.kernel, shape, b.cache.count)
-                    .map_err(|e| e.at(line, name))?;
-                rebuilt.push(name.clone());
-                reused.insert(name.clone(), b.cache.reused);
-                let cost = 32768 - b.budget.get();
-                let (features, tags) = (b.cache.nodes, b.tags);
-                let (sketches, stats) = sketches.finish();
-                if stats.solved_components + stats.reused_components > 0 {
-                    sketch_solve.insert(name.clone(), stats);
-                }
-                Rc::new(Definition {
-                    sketches,
-                    cost,
-                    expr: expr.clone(),
-                    features,
-                    local: Part {
-                        solid,
-                        tags,
-                        analysis: Default::default(),
-                    },
-                })
-            };
+                    Rc::new(Definition {
+                        bindings: binding_key,
+                        sketches,
+                        cost,
+                        expr: expr.clone(),
+                        features,
+                        local: Part {
+                            solid,
+                            tags,
+                            analysis: Default::default(),
+                        },
+                    })
+                };
             links.insert(key, part.clone());
             next.insert(name.clone(), part);
         }
@@ -349,9 +351,18 @@ impl<K: Kernel> Engine<K> {
             return Err(invalid("use lint and query in separate requests"));
         }
         match q {
-            Query::Datums { .. } | Query::Dependencies { .. } if part.is_some() => Err(invalid(
-                "use query.name and optional datums.instance instead of part",
-            )),
+            Query::Interfaces { .. } | Query::Datums { .. } | Query::Dependencies { .. }
+                if part.is_some() =>
+            {
+                Err(invalid(
+                    "use interfaces.definition, or query.name and optional datums.instance instead of part",
+                ))
+            }
+            Query::Interfaces {
+                definition,
+                offset,
+                limit,
+            } => self.interface_inspect(&definition, offset, limit),
             Query::Datums {
                 name,
                 instance,

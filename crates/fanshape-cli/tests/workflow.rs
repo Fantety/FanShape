@@ -2141,6 +2141,20 @@ fn named_relative_datums_survive_save_reload_cli_and_worker_replay() {
 fn datum_depth_budget_is_independent_of_names_and_consumers_in_worker() {
     let dir = tempfile::tempdir().unwrap();
     let mut m = Mcp::new(dir.path());
+    for levels in [128, 129] {
+        let frame = format!(
+            "{}datum((1,0,0),space=world){}",
+            "datum_relative(".repeat(levels - 1),
+            ")".repeat(levels - 1)
+        );
+        let code = format!("part p=box(1,2,3);instance i=place(p,frame={frame})");
+        let r = m.call("eval", json!({"code":code}));
+        if levels == 128 {
+            assert_eq!(r["valid"], true, "{r}");
+        } else {
+            assert_eq!(r["error"]["code"], "E_BUDGET", "{r}");
+        }
+    }
     for reverse in [false, true] {
         let key = |i| {
             if reverse {
@@ -2166,6 +2180,15 @@ fn datum_depth_budget_is_independent_of_names_and_consumers_in_worker() {
         assert_eq!(failed["error"]["code"], "E_BUDGET", "{failed}");
         assert_eq!(failed["revision"], response["revision"]);
     }
+    let mut long = String::from("part block=box(1,2,3);let d0000=datum((0,0,0));");
+    for i in 1..=3000 {
+        long += &format!("let d{i:04}=datum_relative(d{:04});", i - 1);
+    }
+    long += "instance a=place(block,frame=d3000)";
+    let failed = m.call("eval", json!({"code":long}));
+    assert_eq!(failed["error"]["code"], "E_BUDGET", "{failed}");
+    let active = m.call("inspect", json!({"query":"datums"}));
+    assert_eq!(active["total"], 128, "{active}");
 }
 
 #[test]
@@ -2218,4 +2241,84 @@ fn datum_graph_warnings_and_projection_are_visible_across_protocols() {
         "E_KERNEL"
     );
     assert_eq!(m.call("inspect", q), original);
+}
+
+#[test]
+fn bound_interfaces_are_reselected_across_protocols_and_worker_recovery() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut m = Mcp::new(dir.path());
+    let src = include_str!("../../../examples/bound_interfaces.iforge");
+    let built = m.call("eval", json!({"code":src,"out":["binding.iforge"]}));
+    assert_eq!(built["valid"], true, "{built}");
+    assert_eq!(
+        fs::read_to_string(dir.path().join("binding.iforge")).unwrap(),
+        src
+    );
+    let candidates = json!({"kind":"interfaces","definition":"housing"});
+    let frames = json!({"kind":"datums","instance":"installed"});
+    for (query, phrase) in [
+        (&candidates, "datum_axis(housing,faces("),
+        (&frames, "datum_plane explicit_u"),
+    ] {
+        let r = m.rpc(
+            "tools/call",
+            json!({"name":"inspect","arguments":{"query":query}}),
+        );
+        assert_eq!(r["isError"], false, "{r}");
+        assert!(
+            r["content"][0]["text"].as_str().unwrap().contains(phrase),
+            "{r}"
+        );
+        let cli = Command::new(EXE)
+            .current_dir(dir.path())
+            .args([
+                "inspect",
+                "binding.iforge",
+                "--query",
+                &query.to_string(),
+                "--json",
+            ])
+            .output()
+            .unwrap();
+        assert!(cli.status.success(), "{cli:?}");
+        assert_eq!(
+            serde_json::from_slice::<Json>(&cli.stdout).unwrap(),
+            r["structuredContent"]
+        );
+    }
+    let q = json!({"query":frames});
+    let original = m.call("inspect", q.clone());
+    m.call("tx", json!({"action":"checkpoint","tag":"initial"}));
+    let edit = m.call("eval", json!({"set":{"height":36,"bore_d":8}}));
+    assert_eq!(edit["revision"], 2, "{edit}");
+    let updated = m.call("inspect", q.clone());
+    assert_eq!(
+        updated["entries"]["bore"]["binding"]["evidence"]["radius"],
+        4.
+    );
+    let rejected = m.call(
+        "eval",
+        json!({"code":src.replace("radius=bore_d/2","radius=99")}),
+    );
+    assert_eq!(rejected["error"]["code"], "E_SELECTION", "{rejected}");
+    assert_eq!(rejected["state_changed"], false);
+    assert_eq!(m.call("inspect", q.clone()), updated);
+    stop_test_worker(&m);
+    let lost = m.call("eval", json!({"set":{"height":22}}));
+    assert_eq!(lost["error"]["code"], "E_KERNEL");
+    assert_eq!(m.call("inspect", q.clone()), updated);
+    assert_eq!(
+        m.call("tx", json!({"action":"rollback","tag":"initial"}))["revision"],
+        3
+    );
+    assert_eq!(m.call("inspect", q.clone())["entries"], original["entries"]);
+    assert_eq!(m.call("tx", json!({"action":"undo"}))["revision"], 4);
+    assert_eq!(m.call("inspect", q.clone())["entries"], updated["entries"]);
+    assert_eq!(m.call("tx", json!({"action":"reset"}))["active"], false);
+    assert!(m.call("inspect", q.clone())["error"].is_object());
+    assert_eq!(
+        m.call("eval", json!({"file":"binding.iforge"}))["valid"],
+        true
+    );
+    assert_eq!(m.call("inspect", q)["entries"], original["entries"]);
 }

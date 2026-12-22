@@ -74,6 +74,8 @@ pub(crate) fn same(a: &Value, b: &Value) -> bool {
                     continue;
                 }
                 if x.name != y.name
+                    || (matches!(x.name.as_str(), "datum_plane" | "datum_axis")
+                        && x.references.get("part") != y.references.get("part"))
                     || x.line != y.line
                     || x.input.is_some() != y.input.is_some()
                     || !x.args.keys().eq(y.args.keys())

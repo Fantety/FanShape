@@ -30,6 +30,7 @@ struct Parser<'a> {
     tokens: Vec<Token<'a>>,
     i: usize,
     depth: usize,
+    datum_depth: usize,
 }
 fn lex(s: &str) -> Result<Vec<Token<'_>>> {
     let mut i = 0;
@@ -138,8 +139,18 @@ impl<'a> Parser<'a> {
         t.start + t.s.len()
     }
     fn expr(&mut self, min: u8) -> Result<Expr> {
-        self.depth += 1;
         let Token { s, line, start } = self.token().clone();
+        // Keep the original general expression limit independent of the
+        // datum budget (including when a consumer wraps the whole chain).
+        let datum = ident(s) && self.tokens[self.i + 1].s == "(" && datum_op(s);
+        if datum {
+            self.datum_depth += 1;
+            if self.datum_depth > MAX_DATUM_DEPTH {
+                return Err(datum_depth_error(line, s));
+            }
+        } else {
+            self.depth += 1;
+        }
         if self.depth > 64 || s.is_empty() {
             return Err(Error::parse(
                 line,
@@ -234,7 +245,11 @@ impl<'a> Parser<'a> {
                 kind: Kind::Binary(c, Box::new(left), Box::new(right)),
             };
         }
-        self.depth -= 1;
+        if datum {
+            self.datum_depth -= 1;
+        } else {
+            self.depth -= 1;
+        }
         Ok(left)
     }
 }
@@ -246,6 +261,7 @@ pub fn parse(s: &str) -> Result<BTreeMap<String, Def>> {
         tokens: lex(s)?,
         i: 0,
         depth: 0,
+        datum_depth: 0,
     };
     let mut defs = BTreeMap::new();
     while !p.peek().is_empty() {

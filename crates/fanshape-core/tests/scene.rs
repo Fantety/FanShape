@@ -159,6 +159,7 @@ fn scene_budget_is_explicit_and_can_be_recovered_by_focusing() {
             i * 50
         ));
     }
+    code.push_str("let top_face=datum_plane(block,faces(normal=z))");
     e.rebuild(code).unwrap();
     let error = e
         .inspect(None, false, Some(&json!({"kind":"scene"})))
@@ -167,7 +168,16 @@ fn scene_budget_is_explicit_and_can_be_recovered_by_focusing() {
     let direct = e
         .inspect(None, false, Some(&json!({"kind":"datums"})))
         .unwrap();
-    assert!(direct["entries"].is_object());
+    assert_eq!(direct["entries"]["top_face"]["owner"], "block");
+    let edges = e
+        .inspect(
+            None,
+            false,
+            Some(&json!({"kind":"dependencies","name":"top_face"})),
+        )
+        .unwrap();
+    assert!(edges["total"].as_u64().unwrap() >= 114);
+    assert_eq!(edges["edges"].as_array().unwrap().len(), 32);
     let focused = scene(&e, Some("p0"));
     assert_eq!(focused["objects"].as_object().unwrap().len(), 1);
     verify_selectors(&e, "p0", &focused["objects"]["p0"]);

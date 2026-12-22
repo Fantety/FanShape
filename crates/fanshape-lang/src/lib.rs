@@ -9,6 +9,17 @@ use std::{
     collections::{BTreeMap, HashSet},
     sync::Arc,
 };
+const MAX_DATUM_DEPTH: usize = 128;
+fn datum_depth_error(line: usize, op: &str) -> Error {
+    Error::new(
+        "E_BUDGET",
+        format!("datum evaluation budget: {MAX_DATUM_DEPTH} nested calls"),
+    )
+    .at(line, op)
+    .with_suggestion(
+        "shorten the chain of named or inline datums; consumers and aliases do not count",
+    )
+}
 pub type Params = BTreeMap<String, f64>;
 pub type Result<T> = std::result::Result<T, Error>;
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -131,6 +142,8 @@ pub enum Value {
 }
 #[derive(Debug, PartialEq)]
 pub struct Call {
+    /// Height of this datum subtree, zero for non-datum operations.
+    pub datum_depth: usize,
     /// Direct source names before folding. Literal symbols are not references.
     pub references: BTreeMap<String, String>,
     pub name: String,
@@ -181,9 +194,12 @@ impl Value {
         }
     }
 }
+fn datum_op(name: &str) -> bool {
+    registry::lookup(name).is_some_and(|op| op.output == registry::Output::Datum)
+}
 impl Call {
     pub fn is_datum(&self) -> bool {
-        registry::lookup(&self.name).is_some_and(|op| op.output == registry::Output::Datum)
+        datum_op(&self.name)
     }
     pub fn arg(&self, n: &str) -> Result<&Value> {
         self.args
@@ -327,6 +343,37 @@ impl Graph<'_> {
         line: usize,
         input: Option<Value>,
     ) -> Result<Value> {
+        // Bind nested arguments in postorder so inline and named datums share
+        // the same height check. The core evaluates each numeric frame once.
+        let mut ready = BTreeMap::new();
+        if datum_op(n) {
+            let mut pending: Vec<_> = args.iter().map(|(_, arg)| (arg, false)).collect();
+            while let Some((expr, expanded)) = pending.pop() {
+                if let Kind::Call(op, children) = &expr.kind
+                    && datum_op(op)
+                {
+                    if expanded {
+                        let v = self
+                            .bind(op, children, expr.line, None, &mut ready)
+                            .map_err(|err| err.at(expr.line, op))?;
+                        ready.insert(expr.span.start, v);
+                    } else {
+                        pending.push((expr, true));
+                        pending.extend(children.iter().map(|(_, child)| (child, false)));
+                    }
+                }
+            }
+        }
+        self.bind(n, args, line, input, &mut ready)
+    }
+    fn bind(
+        &mut self,
+        n: &str,
+        args: &[(String, Expr)],
+        line: usize,
+        input: Option<Value>,
+        ready: &mut BTreeMap<usize, Value>,
+    ) -> Result<Value> {
         if matches!(n, "sin" | "cos" | "tan" | "abs" | "min" | "max" | "sqrt") {
             if input.is_some() || args.iter().any(|(k, _)| !k.is_empty()) {
                 return Err(invalid("positional math arguments only"));
@@ -370,6 +417,16 @@ impl Graph<'_> {
             if mapped.contains_key(key) {
                 return Err(invalid(format!("{n}: duplicate argument {key}")));
             }
+            if matches!(n, "datum_plane" | "datum_axis")
+                && key == "part"
+                && !matches!(&expr.kind, Kind::Name(s) if self.defs.get(s).is_some_and(|d| d.decl == "part"))
+            {
+                return Err(Error::new(
+                    "E_DEPENDENCY",
+                    "geometry datum requires a named part definition",
+                )
+                .at(line, n));
+            }
             if let Kind::Name(s) = &expr.kind
                 && !param.literal(s)
                 && self.defs.contains_key(s)
@@ -405,7 +462,10 @@ impl Graph<'_> {
                         "{n}: expected a list of local IDs in {key}"
                     )));
                 }
-                _ => self.eval(expr)?,
+                _ => match ready.remove(&expr.span.start) {
+                    Some(v) => v,
+                    None => self.eval(expr)?,
+                },
             };
             if !param.accepts(&v) {
                 return Err(invalid(format!("{n}: invalid type for {key}")));
@@ -420,17 +480,43 @@ impl Graph<'_> {
                 .transpose()?
                 .unwrap_or("consumer_defined");
             let owner = mapped.get("owner").map(Value::symbol).transpose()?;
-            match (space,owner) {
-                ("world"|"consumer_defined",None)=>(),
-                ("part"|"instance",Some(name))=>{
-                    if !self.defs.get(name).is_some_and(|d|d.decl==space){
-                        return Err(Error::new("E_DEPENDENCY",format!("expected {space} owner: {name}")).at(line,n));
+            match (space, owner) {
+                ("world" | "consumer_defined", None) => (),
+                ("part" | "instance", Some(name)) => {
+                    if !self.defs.get(name).is_some_and(|d| d.decl == space) {
+                        return Err(Error::new(
+                            "E_DEPENDENCY",
+                            format!("expected {space} owner: {name}"),
+                        )
+                        .at(line, n));
                     }
                 }
-                _=>return Err(invalid("datum: use space=world/consumer_defined without owner, or space=part/instance with owner").at(line,n)),
+                _ => {
+                    let msg = "datum: use space=world/consumer_defined without owner, or space=part/instance with owner";
+                    return Err(invalid(msg).at(line, n));
+                }
             }
         }
+        // Reject as we bind, before a pathological chain of Arcs can form.
+        // Even an iterative evaluator would otherwise recurse during Drop.
+        let datum_depth = if op.output == registry::Output::Datum {
+            let height = 1 + mapped
+                .values()
+                .filter_map(|v| match v {
+                    Value::Call(c) => Some(c.datum_depth),
+                    _ => None,
+                })
+                .max()
+                .unwrap_or(0);
+            if height > MAX_DATUM_DEPTH {
+                return Err(datum_depth_error(line, n));
+            }
+            height
+        } else {
+            0
+        };
         Ok(Value::Call(Arc::new(Call {
+            datum_depth,
             name: n.into(),
             line,
             references,
