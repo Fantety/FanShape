@@ -12,6 +12,7 @@ FanShape 是面向 AI Agent 的无界面参数化机械建模工具。Rust 负�
 - 不以网格替代精确 B-Rep；STL/PNG 只能从独立三角化结果生成。
 - 设计源 `.iforge` 是参数化模型的权威来源；STEP/BREP/STL/PNG 是导出结果。
 - 修改建模语义或操作签名时，同时更新 `crates/fanshape-lang/src/registry.rs`、`grammar/ForgeScript.ebnf`、`docs/ForgeScript.md` 和对应测试。
+- 新增或调整 Agent 可见功能时，核对 `skills/fanshape/SKILL.md`、CLI/MCP 共用主题索引、`docs/Agent.md` 和配套示例。用 `tests/verify.ps1` 验证打包后的示例和查询，不只检查文档链接。
 - 构建和测试优先使用 `--offline`，OCCT SDK 由 `scripts/setup-occt.ps1` 准备。
 
 ## 常用命令

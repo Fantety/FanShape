@@ -1,11 +1,11 @@
 ---
 name: fanshape
-description: Create or revise precise parametric mechanical CAD with FanShape ForgeScript (.iforge). Use for constrained sketches, sweeps and lofts, machined parts, assemblies, joint motion sampling, interference checks, geometric validation, STEP/BREP or STL export and PNG previews. Inspect external STEP/STP/BREP read-only to recognize features, measure walls and design mating parts. Not for editing imported solids, dynamics or continuous collision certification.
+description: Create, inspect or revise parametric mechanical CAD in FanShape ForgeScript (.iforge). Use for constrained sketches, sweeps and lofts, machined parts, datum alignment, face and axis references, assembly poses, joint motion, interference checks, STEP/BREP or STL export and PNG previews. Inspect external STEP/STP/BREP read-only to measure parts and design mating geometry.
 ---
 
 # FanShape
 
-Use the bundled CLI for independent jobs or the four MCP tools for a live design. No GUI is needed. **Discover before guessing syntax:** run `fanshape spec` or call `inspect` with `{"topic":"core"}` alone, even before loading a model. For details use `spec --topic NAME` or `inspect` with `{"topic":"NAME"}`. Read only the relevant topics and examples.
+Use the bundled CLI for independent jobs or the four MCP tools for a live design. No GUI is needed. **Discover before guessing syntax:** run `fanshape spec` or call `inspect` with `{"topic":"core"}` alone, even before loading a model. For details use `spec --topic NAME` or `inspect` with `{"topic":"NAME"}`. Read only the relevant topics and examples. For `E_TYPE`, use `error.argument` when present to check the parameter, expected and actual types. Its example illustrates syntax, not design intent.
 
 ## What can I do?
 
@@ -13,12 +13,12 @@ Use the bundled CLI for independent jobs or the four MCP tools for a live design
 |---|---|---|
 | `core` | Centered primitives, unions, cuts, intersections and the capability index | [Bracket](examples/bracket.iforge) |
 | `parameters` | Editable dimensions, derived expressions, dependencies, incremental rebuilds and checkpoints | [Plate](examples/plate.iforge) |
-| `profiles` | Named/relative datums, interface alignment; extrude, revolve, multi-hole loft and sweep | [Rotor](examples/guided-rotor.iforge), [elbow](examples/tapered-elbow.iforge), [loft](examples/twin-reducer.iforge) |
-| `sketches` | Constraints, dimensions, arcs, ellipses, projected references, rigid groups, nested regions and draft diagnostics | [Projection](examples/elliptic-aperture.iforge), [sector](examples/sketch-sector.iforge) |
+| `profiles` | Define and align datums, bind planes and axes; extrude, revolve, loft and sweep | [Bound interfaces](examples/bound_interfaces.iforge), [rotor](examples/guided-rotor.iforge), [elbow](examples/tapered-elbow.iforge), [loft](examples/twin-reducer.iforge) |
+| `sketches` | Constraints, dimensions, arcs, ellipses, projected references, rigid groups, regions, draft diagnostics and solved points | [Projection](examples/elliptic-aperture.iforge), [sector](examples/sketch-sector.iforge) |
 | `features` | Machine holes, counterbores, countersinks, slots and pockets; shell, fillet or chamfer | [Insert](examples/machined-insert.iforge), [tray](examples/shell-tray.iforge) |
 | `patterns` | Linear, rectangular and radial arrays; move, rotate, mirror and align | [Flange](examples/flange.iforge) |
 | `selectors` | Select edges and faces by geometry, direction, dimensions or edge history | [Cover](examples/projected-cover.iforge) |
-| `scene` | World/object frames, datums, dependencies, definition interfaces, anchors and assembly relationships | [Agent reference](docs/Agent.md) |
+| `scene` | Inspect datums, dependencies, definition interfaces, world projections and scene anchors | [Mounted pin](examples/relative_datums.iforge) |
 | `assembly` | Reuse definitions, place instances, ground and mate, check poses, free motion and redundancy | [Fixture](examples/fixture.iforge) |
 | `motion` | Revolute, prismatic, cylindrical, spherical and planar joints, limits, synchronized drives and sampled interference | [Lever](examples/indexing-lever.iforge), [stage](examples/linear-stage.iforge) |
 | `inspection` | Read active or external geometry; recognize features, inspect adjacency, faces, edges and sections; measure active pairs | [Mating plate](examples/mating-plate.iforge) |
@@ -43,6 +43,28 @@ part plate = box(width,50,8)
 - **Read an external model:** call `inspect` with `{"file":"input.step"}` first. For multiple solids select a 1-based `member`; pin repeat reads with `sha256` from `asset.sha256`. Use `query.kind=structure` for layout or `query.kind=features` for individual geometry (**not** `topic=features`, which teaches machining). Follow `next_offset` until null. IDs apply only to the same digest/member or revision/part.
 - **Design a mating part:** use `relations` with `detail:true` for evidence, `adjacency` for neighbors and `thickness` for local samples. Check `partial`, `limitations` and `solid_check`. Use verified datums, axes, centers and spans in an independent design with explicit clearance. Do not infer history, fit or global wall minima. External reads never load editable geometry; verify active pairs via `distance` or `interference`.
 - **Assemble and test:** declaring any `instance` makes all parts definitions. Select by instance name. Inspect `assembly` for world poses, DOF, drift, redundant mates and joint coordinates. Use `motion` with explicit `pairs` to check discrete poses; no pairs means unchecked. Review `first_issue` and `failed_ranges`. Sampling never commits or proves continuous clearance. Rebuild and verify a desired pose before export.
+
+## Choose the coordinate space before reuse
+
+- `place.frame` takes a world pose or a definition-to-world mapping. Use `space=world` for targets, `space=part,owner=pin` for a shared local interface, or `space=instance,owner=mounted` for one occurrence. Sketches and sections need definition-local frames; joint `fa/fb` need each endpoint's local frame. `consumer_defined` is not evidence of world space.
+- Use perpendicular axes or triples for `u,v` (e.g. `u=y,v=z`), coordinates for positions. `datum_relative` uses the base's axes. `datum_align(local,target)` aligns all axes without flipping normals. It sets an initial pose, not a moving link; use mates or joints for motion.
+- Check `datum_warnings` even when `valid=true`. They do not change coordinates. Trace the reported consumer and owner before editing; do not relabel a frame just to clear a warning.
+
+For the [mounted pin](examples/relative_datums.iforge), pass one object below to CLI `inspect SOURCE --query` with `--json`, or as the `query` field of MCP `inspect` after `eval`. Omit outer `part`.
+
+| Need | Query | Read |
+|---|---|---|
+| Solved interface | `{"kind":"datums","name":"pin_tip","instance":"mounted"}` | `entries.pin_tip.world_frame`, not local `frame` |
+| Inputs, owner and consumers | `{"kind":"dependencies","name":"pin_tip","direction":"both"}` | Direct `edges` and argument paths, not a transitive closure |
+| Solved sketch point | `{"kind":"sketch","name":"pin_base","instance":"mounted"}` | `points.center.solved_world`, not `definition` or its legacy alias `world` |
+
+For local projections require `projection.status=solved_pose_times_local` (inside the datum entry or at the sketch root). Do not guess the instance or mix `instance` with draft code/file. Sketch projections describe source points, not downstream topology. Use `assembly` to find `instances[name].definition`; use `scene` only when you need world geometry or relationships. `datums` and `dependencies` do not scan faces.
+
+### Bind a plane or cylinder in the active design
+
+For [this housing](examples/bound_interfaces.iforge), query `{"kind":"interfaces","definition":"housing","mode":"compact","type":"cylinder","axis":"z"}`. Filter planes by directed `normal`, cylinders by unsigned `axis` and `radius`. Follow `next_offset`; omit `mode` for full evidence. Filtering never changes the broad rule's `resolution.count` across the definition.
+
+Confirm intent before using `entries[].forge_script` as a `let` expression. Prefer a parameter over a sampled dimension, e.g. `datum_axis(housing,faces(axis=z,radius=bore_d/2),u=x)`. Supply perpendicular `u` when clocking matters. Never bind world selectors, external faces or face IDs. Recheck `binding` via `datums` after edits. On `E_SELECTION` refine the rule, never pick the first candidate. A unique match is not persistent topology identity.
 
 ## Run the bundled CLI
 
@@ -83,15 +105,7 @@ Start the bundled executable with `mcp` over stdio. Keep the same connection; us
 ```
 
 - `eval` accepts full `code` **or** `.iforge` `file`, optionally `set` and `out`. Only `set` without source returns a delta: omitted parts are not deleted. Call `inspect` with `{}` for the full summary. Omit unused query fields, not `null`. Use `part` to focus on one active part or instance.
-- Check `isError`, `valid` when present, dimensions, volume and `validation` warnings. Use full-precision `structuredContent` or CLI `--json`, not rounded text or previews. Failed builds preserve the last commit. Fix the reported cause before retrying. `tx` checkpoint/rollback require `tag`; undo/reset omit it. Reset clears the session, not disk files.
+- Check `isError`, `valid` when present, dimensions, volume and `validation` warnings. Use full-precision `structuredContent` or CLI `--json`, not rounded text or previews. Failed builds preserve the last commit. `tx` checkpoint/rollback require `tag`; undo/reset omit it. Reset clears the session, not disk files.
 - `.iforge` always saves the whole source. Only geometry and previews honor `part`. Re-export `stale` paths as needed. On `E_EXPORT` check `revision`, `state_changed`, `exports` and `failures`: the model may have committed. Retry only failed targets with `export` in the same session; on CLI reopen the saved revision or reproduce its inputs and overrides.
 
 For detailed constraints and request examples see [ForgeScript](docs/ForgeScript.md), [grammar](grammar/ForgeScript.ebnf), [Agent protocol](docs/Agent.md) and [examples](examples/). Use supported ForgeScript operations, not arbitrary Python or FCStd editing.
-
-### Check coordinate space before reuse
-
-Use `datum(...,space=part,owner=pin)` for definition interfaces, `space=instance,owner=pin_a` for occurrence-local interfaces, and `space=world` for world targets. Use perpendicular axis names or triples for datum, sketch and section directions (`u=y,v=z`); positions need coordinates. On type mismatch check `error.argument` for expected/actual and an example. Inspect `datum_warnings` even on success. No warning changes the geometry. Use `inspect` with `{"kind":"datums","name":"tip","instance":"pin_a"}` inside `query` for a verified solved projection; follow `{"kind":"dependencies","name":"tip"}` to review owners and consumers. Never infer a world pose from a draft sketch's legacy `world` alias (use `definition`) or an ungrounded placement seed. For a committed sketch use `{"kind":"sketch","name":"s","instance":"installed"}` and check `projection.status` before reading `points.*.solved_world`. Never combine instance with draft code or file.
-
-### Bind geometry by source rule
-
-Start with `{"kind":"interfaces","definition":"housing","mode":"compact","type":"cylinder","axis":"z"}` inside `query` (active definition only, not an instance). Filter planes by `normal`, cylinders by `radius`, or omit filters. Omit `mode` for full evidence. Filtering does not change broad rule uniqueness. Confirm intent before using `entries[].forge_script` as a `let` expression. Never copy world-space `scene` selectors or face IDs. Use `datum_plane(housing,faces(normal=z),u=x)` or `datum_axis(housing,faces(axis=z,radius=bore_d/2))`; give perpendicular `u` when clocking matters. Review `binding` and solved projections via `datums`. A unique match is revision evidence, not topology identity. On `E_SELECTION` refine the definition-space rule, never pick the first candidate. See [bound interfaces](examples/bound_interfaces.iforge).

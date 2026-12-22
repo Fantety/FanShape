@@ -9,9 +9,11 @@
 | 创建基本实体、组合或切除材料 | `core` | 用摘要比对尺寸和体积，用 `section` 检查截面 |
 | 保留尺寸关系、迭代改参和恢复版本 | `parameters` | 检查 `changed`、`rebuilt` 和修订号，详见[增量求解](#关联改参与增量求解) |
 | 拉伸、旋转、带孔放样、导轨扭转或变截面扫掠 | `profiles` | 检查端面和中间截面，见[扫掠选型](#扫掠选型和复核) |
-| 约束草图、椭圆、引用投影、刚性组和多区域 | `sketches` | 先用 `sketch` 只读检查草稿的 `ready` 和自由度 |
+| 约束草图、椭圆、引用投影、刚性组和多区域 | `sketches` | 草稿查 `ready` 和自由度；活动设计指定 `instance` 读取[求解后的草图点](#求解后的草图点) |
 | 孔、槽、型腔、抽壳、圆角和倒角 | `features` | 用 `faces`、`edges` 和 `features` 查询实际形状 |
-| 空间关系、局部基准和装配场景 | `scene` | 读取 frame、anchor、配合关系和待验证候选；改参后重新解析几何选择器 |
+| 查询局部基准、求解后位置与消费关系 | `scene` | 先查 [`datums` 或 `dependencies`](#基准与直接依赖活动设计)，无需扫描场景 |
+| 从零件定义的平面或圆柱轴创建基准 | `scene`、`profiles` | 用 [`interfaces` 精简查询](#从定义空间候选创建可重建接口)找候选，用 `datum_plane` 或 `datum_axis` 保存源规则 |
+| 世界空间几何、锚点与配合关系 | `scene` | `scene` 返回当前修订的世界证据，不能直接用作定义空间规则 |
 | 空间变换、直线、矩形或圆周阵列 | `patterns` | 复核方向、首末跨度和起始角，勿把 `grid` 跨度当作节距 |
 | 按几何或特征来源选边、选面 | `selectors` | 只在当前修订查看候选与 `tags`，不要保存拓扑编号 |
 | 复用实例、定位、配合和冗余分析 | `assembly` | 用 `assembly` 核对世界位姿和自由度，按实例名检查干涉 |
@@ -21,7 +23,7 @@
 | 检查拓扑、自交、误差和固定姿态间隙 | `validation` | 单独运行 `lint`；活动模型中用 `distance` 测距、`interference` 区分接触与穿透 |
 | 交付可编辑源、精确实体、网格和预览 | `export` | 查看 `exports`、`failures`、`stale`，按用途保存不同格式 |
 
-`topic` 查说明，`query.kind` 查几何。例如 `{"topic":"features"}` 解释怎样加工孔槽，`{"part":"plate","query":{"kind":"features","type":"hole"}}` 则识别已有孔。查询字段示意中的 `?`、`|` 不是 JSON 语法。CLI 只把 `query` 内的对象传给 `--query`，其余选项如 `--part`、`--member` 单独传入。
+`topic` 查说明，`query.kind` 查数据。例如 `{"topic":"features"}` 解释怎样加工孔槽，`{"part":"plate","query":{"kind":"features","type":"hole"}}` 则识别已有孔。查询字段示意中的 `?`、`|` 不是 JSON 语法。CLI 只把 `query` 内的对象传给 `--query`，其余选项如 `--part`、`--member` 单独传入。
 
 ## 连续会话
 
@@ -328,7 +330,7 @@ MCP 的 `content` 文本是便于决策的摘要，可能舍入、只列前几�
 原生布尔运算有警告时，只有通过额外验证的结果才允许继续。请查看零件 `warnings`，对于关键设计可用 `distance` 或 `section` 复核功能尺寸。
 
 
-### 用命名基准替代手算世界位姿
+## 用命名基准替代手算世界位姿
 
 查询 `profiles` 主题获取 `datum`、`datum_relative(base,offset?,axis?,angle?)` 和 `datum_align(local,target)` 的最小签名。命名基准保存在 `.iforge`，可作为 `place`、草图、截面 `frame` 或运动副 `fa/fb` 的输入。局部偏置和转轴属于 base，而不是世界或旋转后的子轴；完整对齐默认三轴同向，不会猜测面对面安装意图。
 
@@ -336,13 +338,15 @@ MCP 的 `content` 文本是便于决策的摘要，可能舍入、只列前几�
 
 `scene.source_datums.entries` 的键就是可复用的源 `let` 名，包含 `frame/operation/source_line`；未标注的 `space=consumer_defined` 表示空间由消费位置决定，不能把任意源基准当作世界位姿。`part` 聚焦仍包含所有源基准。世界位姿继续读取 `objects[name].frame`。`datum_align` 不建立动态关系，未固定实例仍可能被装配求解移动；需要动态关系时显式建立运动副。参见 [ForgeScript 基准说明](ForgeScript.md#命名基准局部偏置与接口对齐) 与 [示例](../examples/relative_datums.iforge)。
 
-草图请读取 `points.*.definition`（定义坐标），不要将旧 `world` 别名当作已求解实例坐标。对活动设计，显式指定消费该草图或选区的实例：
+### 求解后的草图点
+
+读取 `points.*.definition`（定义坐标），不要将旧 `world` 别名当作已求解实例坐标。以 [relative_datums.iforge](../examples/relative_datums.iforge) 为例，先用 `eval` 载入，再向 `inspect` 指定消费该草图或选区的实例：
 
 ```json
-{"query":{"kind":"sketch","name":"s","instance":"installed"}}
+{"query":{"kind":"sketch","name":"pin_base","instance":"mounted"}}
 ```
 
-`projection.status=solved_pose_times_local` 时，`points.*.solved_world` 是求解后的实例位姿乘以草图定义坐标。这是**源草图点**，不追踪后续移动、阵列、镜像或切削后的拓扑点。仅被另一个草图投影引用，不代表它属于后者所在的定义。`owner_mismatch` 时不输出 `solved_world`，未知实例或草图报 `E_DEPENDENCY`。不可同时传入 `part`、草稿 `query.code/file`。CLI 指定 `instance` 会先求解位置参数中的 `.iforge`；省略时仍可只检查未完成的草稿。
+默认参数下，`points.center.definition` 为 `[0,0,0]`，`points.center.solved_world` 为 `[30,24,10]`。`projection.status=solved_pose_times_local` 时，`points.*.solved_world` 是求解后的实例位姿乘以草图定义坐标。这是**源草图点**，不追踪后续移动、阵列、镜像或切削后的拓扑点。仅被另一个草图投影引用，不代表它属于后者所在的定义。`owner_mismatch` 时不输出 `solved_world`，未知实例或草图报 `E_DEPENDENCY`。不可同时传入 `part`、草稿 `query.code/file`。CLI 指定 `instance` 会先求解位置参数中的 `.iforge`；省略时仍可只检查未完成的草稿。
 
 ## 基准与直接依赖（活动设计）
 
@@ -350,6 +354,8 @@ MCP 的 `content` 文本是便于决策的摘要，可能舍入、只列前几�
 {"query":{"kind":"datums","name":"pin_tip","instance":"mounted"}}
 {"query":{"kind":"dependencies","name":"pin_tip","direction":"both"}}
 ```
+
+同一示例的 `entries.pin_tip.frame.origin` 为 `[0,0,8]`，`world_frame.origin` 为 `[30,32,10]`。沿世界 +Y 查询 `mounted` 的唯一平面可独立核对端面质心。`dependencies` 可确认 `pin_tip` 依赖 `pin_length`、由 `pin` 所有，且被 `placement` 消费。
 
 `datums` 的 `name`、`instance` 都可省略。读取 `entries[name]` 中的 `frame`、`space`、`owner`、`mapping_from`、`source_line`、`declaration_line`、`alias_of`。仅对匹配的零件或实例局部基准执行 `world_frame = 求解后实例位姿 × frame`；世界基准直接返回原值，不绑定或所有者不匹配时不猜测位置，检查 `projection.status`。只读，不写回求解器。适用于多实例、非轴对齐或已被运动副移动的实例，不扫描场景拓扑。
 
@@ -375,7 +381,7 @@ MCP 的 `content` 文本是便于决策的摘要，可能舍入、只列前几�
 {"query":{"kind":"dependencies","name":"mounting","direction":"both"}}
 ```
 
-1. `interfaces` 只接受活动设计的定义名，不用外层 `part`。可先从 `scene.objects[实例名].definition` 确认定义名。按 `offset/limit` 分页（默认 32，1–128），读取 `space=part`、`owner` 和 `resolution`。这里的 `selector` 和 `refined_selector` 自带 `space/owner`，直接传给世界空间 `faces` 查询会被拒绝。也不要把 `scene` 的世界选择器复制成定义空间表达式。
+1. `interfaces` 只接受活动设计的定义名，不用外层 `part`。只知道实例名时，先查 `assembly` 的 `instances[实例名].definition`，无需扫描场景几何。按 `offset/limit` 分页（默认 32，1–128），读取 `space=part`、`owner` 和 `resolution`。这里的 `selector` 和 `refined_selector` 自带 `space/owner`，直接传给世界空间 `faces` 查询会被拒绝。也不要把 `scene` 的世界选择器复制成定义空间表达式。
 2. 核对几何与设计意图，再把 `entries[].forge_script` 用作 `let` 的右侧。宽条件不唯一时，程序只在精化后验证唯一才给出脚本；仍不唯一请调整设计或规则。数值条件是当前尺寸，如孔径随参数变化，改用 `radius=bore_d/2` 等参数表达式。`datum_plane` 取平面质心和外法向，`datum_axis` 取解析轴上点；角向重要时显式提供 `u`。程序不判断安装功能、配合性质或旋向意图。
 3. 重建后核对 `binding.selector/evidence/basis`、`world_frame` 与 `datum_warnings`。用 `dependencies` 区分读取几何的依赖与单纯所有权。`E_SELECTION` 时检查候选差异并修订源，不能按序号重绑；`E_DEPENDENCY` 时检查循环路径。只读查询不改变修订。绑定不是拓扑追踪，面号只在当前修订内作证据。
 

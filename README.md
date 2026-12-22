@@ -16,6 +16,8 @@ FanShape is a headless parametric CAD tool for AI agents. Create, inspect, and e
 - **Inspection:** Measure dimensions, area, and volume. Check geometry validity and [inspect](docs/Agent.md) coaxial segments, hole layouts, symmetry, repeated geometry, and local wall thickness on active parts or read-only STEP/BREP files.
 - **Editing and export:** Change parameters in an `.iforge` source file, rebuild the model, and export STEP/BREP solids, STL meshes, or PNG previews.
 
+**Spatial queries in the source tree:** [Align a pin and inspect its solved sketch and datum](examples/relative_datums.iforge), or [bind a plane or cylinder axis by a rule](examples/bound_interfaces.iforge) that runs again after edits. Check `fanshape spec --topic scene` on your installed build before using these examples. Older packages may not support them.
+
 ## Downloads
 
 The **Skill** includes the CLI and MCP server. For CLI or MCP use only, download the **portable package**. Both include the runtime libraries. No separate CAD installation is required.
@@ -34,7 +36,7 @@ The **Skill** includes the CLI and MCP server. For CLI or MCP use only, download
 ### Skill
 
 1. Extract the Skill archive and copy the entire `fanshape/` folder into your agent's skills directory.
-2. Ask the agent to use `fanshape` and specify the part dimensions and output format. No MCP configuration is required.
+2. Ask the agent to use `fanshape` and specify the part dimensions and output format. No MCP configuration is required. When updating, replace the complete folder, not just `SKILL.md`, so the guide, examples and executable stay in sync.
 
 ### CLI
 

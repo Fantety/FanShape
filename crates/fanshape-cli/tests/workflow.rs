@@ -182,6 +182,60 @@ fn skill_examples_build_edit_check_and_export() {
 }
 
 #[test]
+fn skill_spatial_queries_run_as_written_on_the_linked_examples() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut m = Mcp::new(dir.path());
+    // Read the inline query objects, not hand-maintained copies of the examples.
+    let inspect = |m: &mut Mcp, kind: &str, revision: &Json| {
+        let q = SKILL
+            .split('`')
+            .filter_map(|s| serde_json::from_str::<Json>(s).ok())
+            .find(|q| q["kind"] == kind)
+            .unwrap_or_else(|| panic!("missing {kind} query in Skill"));
+        let data = m.call("inspect", json!({"query":q}));
+        assert!(data.get("error").is_none(), "{data}");
+        assert_eq!(&data["revision"], revision);
+        data
+    };
+    let pin = include_str!("../../../examples/relative_datums.iforge");
+    let built = m.call("eval", json!({"code":pin}));
+    let rev = &built["revision"];
+    let datums = inspect(&mut m, "datums", rev);
+    assert_eq!(
+        datums["entries"]["pin_tip"]["world_frame"]["origin"],
+        json!([30., 32., 10.])
+    );
+    let points = inspect(&mut m, "sketch", rev);
+    assert_eq!(
+        points["points"]["center"]["solved_world"],
+        json!([30., 24., 10.])
+    );
+    let graph = inspect(&mut m, "dependencies", rev);
+    let edges = graph["edges"].as_array().unwrap();
+    for (role, name) in [
+        ("depends_on", "pin_length"),
+        ("owned_by", "pin"),
+        ("consumed_by", "placement"),
+    ] {
+        assert!(
+            edges
+                .iter()
+                .any(|e| e["from"] == "pin_tip" && e["kind"] == role && e["to"] == name)
+        );
+    }
+    let housing = include_str!("../../../examples/bound_interfaces.iforge");
+    let built = m.call("eval", json!({"code":housing}));
+    let candidates = inspect(&mut m, "interfaces", &built["revision"]);
+    assert_eq!(candidates["total"], 1);
+    let rule = candidates["entries"][0]["forge_script"].as_str().unwrap();
+    let replay = m.call(
+        "eval",
+        json!({"code":format!("{housing}\nlet checked = {rule}")}),
+    );
+    assert_eq!(replay["valid"], true, "{replay}");
+}
+
+#[test]
 fn advertised_queries_work_and_report_their_scope() {
     let dir = tempfile::tempdir().unwrap();
     let mut m = Mcp::new(dir.path());

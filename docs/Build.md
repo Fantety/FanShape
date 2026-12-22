@@ -61,7 +61,7 @@ cargo test --locked --offline --workspace
 - `target/dist/FanShape-<版本>-<平台>[-skill].zip`（Windows）或 `.tar.gz`（Unix，保留可执行权限），另有同名 `.sha256`；`target/dist/skills/fanshape` 可直接复制。
 - `FanShape-<版本>-source.zip` 是独立的项目源码快照，仅包含重建和使用所需文件。`OCCT-8.0.2-source.tar.gz` 是单独的上游归档，两者均不嵌入 Skill。
 - `manifest.json` 列出 `kind`、相对入口 `cli`、`platform`、`libraries` 和文件哈希。便携版 CLI 在根目录，Skill 位于 `bin/`。其旁 `runtime/libraries.txt` 列出 `runtime/bin/` 的共享库。Windows 自带 CRT，Linux 使用 `$ORIGIN`，macOS 使用 `@loader_path`，调整后逐个本地签名；没有 Developer ID 公证。
-- 解压后在任意可写目录使用绝对路径调用 `fanshape[.exe] doctor --json`，或用 PowerShell 运行包根目录的 `verify.ps1`。验收清理 SDK 和动态库环境变量，覆盖校验和、全部示例和真实 MCP 会话。完整包只需要系统基础运行库，Linux 不支持 musl。
+- 解压后在任意可写目录使用绝对路径调用 `fanshape[.exe] doctor --json`，或用 PowerShell 运行包根目录的 `verify.ps1`。验收清理 SDK 和动态库环境变量，覆盖校验和、全部示例和真实 MCP 会话，包括改参后将基准投影与真实端面比对、核对草图点和定义空间接口。完整包只需要系统基础运行库，Linux 不支持 musl。
 
 ### npm 与安装测试
 

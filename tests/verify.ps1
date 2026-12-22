@@ -6,6 +6,7 @@ $manifest = Get-Content -Raw -Encoding UTF8 -LiteralPath "$Package/manifest.json
 $required = @('LICENSE','licenses/LICENSE_LGPL_21.txt','SKILL.md','README.md','README.zh-CN.md','verify.ps1','examples/plate.iforge','examples/shell-tray.iforge','examples/twin-reducer.iforge','examples/fixture.iforge','examples/projected-cover.iforge',
               'examples/elliptic-aperture.iforge','examples/elliptic-lug.iforge','examples/elliptic-fixture.iforge',
               'examples/indexing-lever.iforge','examples/linear-stage.iforge',
+              'examples/relative_datums.iforge','examples/bound_interfaces.iforge',
               'examples/guided-rotor.iforge','examples/tapered-elbow.iforge',
               'docs/ForgeScript.md','docs/Agent.md',
               'docs/Build.md','grammar/ForgeScript.ebnf','licenses/cargo.json','licenses/OCCT_LGPL_EXCEPTION.txt','mcp-config.example.json')
@@ -196,6 +197,12 @@ try {
         '{"jsonrpc":"2.0","id":36,"method":"tools/call","params":{"name":"inspect","arguments":{"query":{"kind":"assembly"}}}}'
         '{"jsonrpc":"2.0","id":37,"method":"tools/call","params":{"name":"eval","arguments":{"file":"linear-stage.iforge"}}}'
         '{"jsonrpc":"2.0","id":38,"method":"tools/call","params":{"name":"inspect","arguments":{"query":{"kind":"motion","steps":6,"duration":5,"drives":[{"joint":"slide","coordinate":"travel","from":20,"rate":5}],"instances":["slider"],"pairs":[["slider","stop"]]}}}}'
+        '{"jsonrpc":"2.0","id":39,"method":"tools/call","params":{"name":"eval","arguments":{"file":"relative_datums.iforge","set":{"pin_length":11}}}}'
+        '{"jsonrpc":"2.0","id":40,"method":"tools/call","params":{"name":"inspect","arguments":{"query":{"kind":"datums","name":"pin_tip","instance":"mounted"}}}}'
+        '{"jsonrpc":"2.0","id":41,"method":"tools/call","params":{"name":"inspect","arguments":{"query":{"kind":"sketch","name":"pin_base","instance":"mounted"}}}}'
+        '{"jsonrpc":"2.0","id":42,"method":"tools/call","params":{"name":"inspect","arguments":{"part":"mounted","query":{"kind":"faces","type":"plane","normal":"y","unique":true}}}}'
+        '{"jsonrpc":"2.0","id":43,"method":"tools/call","params":{"name":"eval","arguments":{"file":"bound_interfaces.iforge","set":{"bore_d":12}}}}'
+        '{"jsonrpc":"2.0","id":44,"method":"tools/call","params":{"name":"inspect","arguments":{"query":{"kind":"interfaces","definition":"housing","mode":"compact","type":"cylinder","axis":"z"}}}}'
     )
     $replies = @($messages | & $exe mcp | ForEach-Object { $_ | ConvertFrom-Json })
     # notifications/initialized has no id and must not produce a reply.
@@ -278,6 +285,21 @@ try {
     if ($slide.revision -ne $replies[36].result.structuredContent.revision -or $slide.frames[2].state -ne 'contact' -or
         $slide.frames[3].state -ne 'penetrating' -or $slide.frames[5].error.code -ne 'E_JOINT_LIMIT' -or
         $slide.frames[5].poses -or $slide.frames[5].interference) { throw 'Prismatic contact or limit mismatch' }
+    # Compare the solved tip with the actual end face, not just the requested placement.
+    $pin = $replies[38].result.structuredContent
+    $tip = $replies[39].result.structuredContent.entries.pin_tip
+    $basePoint = $replies[40].result.structuredContent.points.center.solved_world
+    $cap = $replies[41].result.structuredContent.faces[0].centroid
+    if ($pin.params.pin_length -ne 11 -or $pin.datum_warnings -or $tip.projection.status -ne 'solved_pose_times_local' -or
+        $tip.world_frame.origin.Count -ne 3 -or $basePoint.Count -ne 3 -or $cap.Count -ne 3) { throw 'Missing pin projections' }
+    foreach ($axis in 0,1,2) {
+        if ([math]::Abs($tip.world_frame.origin[$axis] - $cap[$axis]) -gt 1e-6 -or
+            [math]::Abs($basePoint[$axis] + $pin.params.pin_length * $tip.world_frame.normal[$axis] - $cap[$axis]) -gt 1e-6) { throw 'Pin projections disagree with end face' }
+    }
+    $interfaces = $replies[43].result.structuredContent
+    if ($interfaces.revision -ne $replies[42].result.structuredContent.revision -or $interfaces.total -ne 1 -or
+        $interfaces.entries[0].owner -ne 'housing' -or !$interfaces.entries[0].forge_script -or
+        [math]::Abs($interfaces.entries[0].evidence.radius_mm - 6) -gt 1e-6) { throw 'Edited bore interface mismatch' }
     Write-Host "PASS $($manifest.kind): $($manifest.files.Count) checksums, spec, doctor, $($examples.Count) examples, parameter replay, MCP. Output $work"
 } finally {
     foreach ($key in $oldEnvironment.Keys) { [Environment]::SetEnvironmentVariable($key, $oldEnvironment[$key]) }

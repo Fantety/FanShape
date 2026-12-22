@@ -75,16 +75,19 @@ mate seat = mate_plane(lower,upper,z,(0,0,-1),(0,0,2),(0,0,-2),offset=gap)
 
 ```text
 param reach = 12
-part pin = cyl(2,8)
-let carrier = datum((30,20,10),(0,1,0),(-1,0,0),space=world)
+param pin_length = 8
+let pin_base = sketch([pt(center,0,0)],[scircle(rim,center,2)],
+    [fix(center,0,0),radius(rim,2)])
+part pin = extrude(pin_base,pin_length)
+let carrier = datum((30,20,10),u=y,v=(-1,0,0),space=world)
 let target = datum_relative(carrier,offset=(reach,0,0),axis=y,angle=90)
-let pin_tip = datum((0,0,8),space=part,owner=pin)
+let pin_tip = datum((0,0,pin_length),space=part,owner=pin)
 let placement = datum_align(pin_tip,target)
 instance mounted = place(pin,frame=placement)
 mate fixed = ground(mounted)
 ```
 
-`target` 的原点为 `(30,20+reach,10)`；不需要 Agent 手算 pin 的世界原点。草图、截面与运动副需要局部基准，请勿直接使用这个世界目标。完整可运行示例见 [relative_datums.iforge](../examples/relative_datums.iforge)。
+拉伸从草图所在的局部 Z=0 开始，销顶和拉伸高度共用 `pin_length`。若改用默认居中的 `cyl`，顶面在半高处；要保持同一基准可指定 `z0=0`。对齐后销顶位于 `target` 的原点 `(30,20+reach,10)`，无需手算销的世界位姿。草图、截面与运动副需要局部基准，请勿直接使用这个世界目标。完整可运行示例见 [relative_datums.iforge](../examples/relative_datums.iforge)。
 
 ### 持久几何接口：保存选择规则，不保存面号
 

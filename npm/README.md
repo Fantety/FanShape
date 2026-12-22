@@ -12,6 +12,8 @@ Headless parametric CAD with exact Open CASCADE Technology (OCCT) geometry. No C
 
 The server speaks newline-delimited JSON-RPC over stdio and runs with your local file permissions. Only connect trusted clients. Pin `fanshape-mcp@VERSION` for reproducible installations.
 
+For the capabilities of the running server, call `inspect` with `{"topic":"core"}` alone. Use `{"topic":"scene"}` for named datums, dependencies and definition-space interfaces, or `{"topic":"sketches"}` for sketch points. After `eval`, query the active design for solved positions. External STEP/BREP inspection is read-only and does not create a design.
+
 The matching native dependency includes the complete `skills/fanshape` directory. To use it separately, install that platform package as a direct project dependency, then run `npx skills sync`. Copy the whole directory, not just SKILL.md.
 
 FanShape is MIT licensed. OCCT 8.0.2 is dynamically linked under LGPL 2.1 with the Open CASCADE exception. The native package contains the notices in `skills/fanshape/licenses/`. Run `npm pack fanshape-occt-source@VERSION` for the matching source archive and build configuration.
