@@ -212,6 +212,7 @@ try {
         $reply = $replies[$i]
         if ($reply.id -ne $i+1 -or $reply.error -or ($reply.result.isError -and $reply.id -ne 6)) { throw "MCP request $($i+1) failed" }
     }
+    if ($replies[0].result.serverInfo.version -cne $manifest.version) { throw 'MCP version disagrees with package manifest' }
     if ($replies[1].result.tools.Count -ne 4 -or $replies[2].result.content[1].data -notlike 'iVBOR*') { throw 'MCP tools or inline preview missing' }
     if (!$replies[5].result.isError -or $replies[5].result.structuredContent.state_changed -or $replies[6].result.structuredContent.params.width -ne 180) { throw 'Failed edit changed state' }
     if ((Get-FileHash -LiteralPath 'rpc.iforge').Hash -ne (Get-FileHash -LiteralPath 'plate.iforge').Hash) { throw 'Checkpoint restoration failed' }

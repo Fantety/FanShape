@@ -1,4 +1,4 @@
-# ForgeScript v0.1
+# ForgeScript v0.2
 
 ForgeScript 是有限、声明式的机械建模语言。它没有任意函数、循环、脚本执行、文件访问、Shell、Python 或动态库加载能力。一个 `.iforge` 文件包含 `param`、`let`、`part` 声明，可追加 `instance` 和 `mate` 声明；引擎对整个源文件进行确定性求值。
 

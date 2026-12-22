@@ -73,7 +73,7 @@ cargo test --locked --offline --workspace
 
 1. PR、推送 `master` 和手动运行 **Native CI** 都会并行构建四个平台，不发布。可下载 `native-<平台>` 的 Actions artifact 验收。SDK 缓存键包含目标、编译器、OCCT 固定信息和 CMake 配置。
 2. 仅发布 GitHub 安装包时，将仓库 Actions 变量 `SKIP_NPM` 设为 `true`，无需 npm 凭据。若启用 npm，首发之前在 GitHub Actions Secrets 中配置短期、允许创建公开包和自动发布的 npm granular token `NPM_TOKEN`。勿写入仓库。确认 npm 包名可用、第三方材料和分发权限；即使 GitHub 仓库私有，npm 产物也将公开。
-3. 在工作区根 `Cargo.toml` 更新版本并同步 `Cargo.lock`。合入并验证后推送对应 `vX.Y.Z` 标签，例如 `git tag v0.1.2`、`git push origin v0.1.2`。建议通过仓库规则限制版本标签的创建与修改。只有匹配 Cargo 版本的标签能发布。
+3. 在工作区根 `Cargo.toml` 更新版本，同步 `Cargo.lock` 和中英文 README 下载链接。CLI、MCP、Skill 清单和 npm 包共用工作区版本。合入并验证后推送对应 `vX.Y.Z` 标签，例如 `git tag v0.2.0`、`git push origin v0.2.0`。建议通过仓库规则限制版本标签的创建与修改。只有匹配 Cargo 版本的标签能发布。
 4. `release.yml` 等待四端 CI 通过，汇总并校验所有文件。先上传 GitHub Release 草稿，比对远端资产与本地 SHA-256，完全一致才公开。之后若启用 npm，按顺序发布 `fanshape-occt-source`、四个平台包（见 `npm/platforms.json`）和 `fanshape-mcp`，由四台新 Runner 验证 `npx -y fanshape-mcp@<版本>`。npm 失败不会撤回 GitHub Release。npm 不支持跨包原子发布；发布中断时优先在原运行中选择 **Re-run failed jobs**，复用相同产物。已存在的版本必须与本地 SHA-512 integrity 一致，冲突时停止，不能覆盖或盲目重打标签。
 5. 首发成功后分别在六个 npm 包的 Trusted Publisher 中选择 GitHub Actions，设置组织或用户 `Fantety`、仓库 `FanShape`、工作流 `release.yml`、允许直接 publish，不指定 Environment。移除 GitHub Secret 并在 npm 撤销临时令牌。之后由发布任务使用 OIDC，只有公开仓库启用 provenance。详见 [npm 可信发布](https://docs.npmjs.com/trusted-publishers/)。
 

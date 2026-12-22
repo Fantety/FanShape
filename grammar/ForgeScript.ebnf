@@ -1,4 +1,4 @@
-(* ForgeScript v0.1. UTF-8, ASCII names, case sensitive. Whitespace and
+(* ForgeScript v0.2. UTF-8, ASCII names, case sensitive. Whitespace and
    comments separate tokens. A newline is required between consecutive
    declarations unless a semicolon is present. Expressions may span lines. *)
 source      = declaration, { separator, declaration }, [ ";" ] ;

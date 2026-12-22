@@ -16,20 +16,22 @@ FanShape 是面向 AI Agent 的无界面参数化 CAD 工具。通过 Skill、�
 - **测量与检查**：尺寸、面积、体积、几何有效性。支持对活动零件和外部 STEP/BREP 文件[只读分析](docs/Agent.md#结构理解与配套设计)，提取同轴段、孔系、对称与重复结构，复测局部壁厚。
 - **修改与导出**：修改 `.iforge` 源文件中的参数后重建模型，导出 STEP/BREP 实体、STL 网格或 PNG 预览。
 
-**源码版空间查询**：用[安装销示例](examples/relative_datums.iforge)核对求解后的草图点、基准位置和依赖关系，或用[几何接口示例](examples/bound_interfaces.iforge)在改参后按源规则重新选择平面和圆柱轴。已安装的旧版包可能不支持这些示例，请先用 `fanshape spec --topic scene` 核对。
+**0.2.0 新增空间查询**：用[安装销示例](examples/relative_datums.iforge)核对求解后的草图点、基准位置和依赖关系，或用[几何接口示例](examples/bound_interfaces.iforge)在改参后按源规则重新选择平面和圆柱轴。已安装的旧版包可能不支持这些示例，请先用 `fanshape spec --topic scene` 核对。
 
 ## 下载
+
+以下链接指向 v0.2.0。如果安装包尚未上线，请查看[已发布版本](https://github.com/Fantety/FanShape/releases)。
 
 **完整 Skill** 附带命令行和 MCP。只用命令行或 MCP 时，下载**便携包**即可。两者均含运行库，无需另装 CAD 软件。
 
 | 平台 | 完整 Skill | CLI / MCP 便携包 |
 |---|---|---|
-| Windows x64 | [ZIP](https://github.com/Fantety/FanShape/releases/download/v0.1.2/FanShape-0.1.2-windows-x64-skill.zip) | [ZIP](https://github.com/Fantety/FanShape/releases/download/v0.1.2/FanShape-0.1.2-windows-x64.zip) |
-| Linux x64（glibc） | [TAR.GZ](https://github.com/Fantety/FanShape/releases/download/v0.1.2/FanShape-0.1.2-linux-x64-skill.tar.gz) | [TAR.GZ](https://github.com/Fantety/FanShape/releases/download/v0.1.2/FanShape-0.1.2-linux-x64.tar.gz) |
-| macOS Apple Silicon | [TAR.GZ](https://github.com/Fantety/FanShape/releases/download/v0.1.2/FanShape-0.1.2-macos-arm64-skill.tar.gz) | [TAR.GZ](https://github.com/Fantety/FanShape/releases/download/v0.1.2/FanShape-0.1.2-macos-arm64.tar.gz) |
-| macOS Intel | [TAR.GZ](https://github.com/Fantety/FanShape/releases/download/v0.1.2/FanShape-0.1.2-macos-x64-skill.tar.gz) | [TAR.GZ](https://github.com/Fantety/FanShape/releases/download/v0.1.2/FanShape-0.1.2-macos-x64.tar.gz) |
+| Windows x64 | [ZIP](https://github.com/Fantety/FanShape/releases/download/v0.2.0/FanShape-0.2.0-windows-x64-skill.zip) | [ZIP](https://github.com/Fantety/FanShape/releases/download/v0.2.0/FanShape-0.2.0-windows-x64.zip) |
+| Linux x64（glibc） | [TAR.GZ](https://github.com/Fantety/FanShape/releases/download/v0.2.0/FanShape-0.2.0-linux-x64-skill.tar.gz) | [TAR.GZ](https://github.com/Fantety/FanShape/releases/download/v0.2.0/FanShape-0.2.0-linux-x64.tar.gz) |
+| macOS Apple Silicon | [TAR.GZ](https://github.com/Fantety/FanShape/releases/download/v0.2.0/FanShape-0.2.0-macos-arm64-skill.tar.gz) | [TAR.GZ](https://github.com/Fantety/FanShape/releases/download/v0.2.0/FanShape-0.2.0-macos-arm64.tar.gz) |
+| macOS Intel | [TAR.GZ](https://github.com/Fantety/FanShape/releases/download/v0.2.0/FanShape-0.2.0-macos-x64-skill.tar.gz) | [TAR.GZ](https://github.com/Fantety/FanShape/releases/download/v0.2.0/FanShape-0.2.0-macos-x64.tar.gz) |
 
-[发布说明 · v0.1.2](https://github.com/Fantety/FanShape/releases/tag/v0.1.2) · [SHA-256 校验清单](https://github.com/Fantety/FanShape/releases/download/v0.1.2/SHA256SUMS)
+[发布说明 · v0.2.0](https://github.com/Fantety/FanShape/releases/tag/v0.2.0) · [SHA-256 校验清单](https://github.com/Fantety/FanShape/releases/download/v0.2.0/SHA256SUMS)
 
 ## 使用
 
