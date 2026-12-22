@@ -387,6 +387,12 @@ pub(super) fn inspect(data: &Value) -> Option<String> {
                 ambiguous
             ));
         }
+        if let Some(datums) = data["source_datums"]["entries"]
+            .as_object()
+            .filter(|d| !d.is_empty())
+        {
+            text.push_str(&format!("\n{} source datums: reuse let names as frame/fa/fb; consumer-space, not inferred world poses. datum_align is not a dynamic constraint.", datums.len()));
+        }
         text.push_str("\nUse structuredContent semantic_anchors selectors with inspect part; re-resolve after edits. Candidates do not certify mounting or fit intent.");
         return Some(text);
     }

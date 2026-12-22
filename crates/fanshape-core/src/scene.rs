@@ -152,9 +152,15 @@ impl<K: Kernel> Engine<K> {
                 "axis_z":{"space":"world","direction":[0.,0.,1.]}
             }},
             "objects":objects,"relationships":[],
+            "source_datums":{
+                "space":"consumer_defined","frame_mapping":"datum_to_consumer",
+                "entries":self.datums
+            },
             "limitations":["source-named parts and instances only; nested subassemblies are not supported",
                 "anchors are read-only geometric evidence, not ForgeScript persistent references",
-                "axis-aligned bounding boxes are not principal axes"]
+                "axis-aligned bounding boxes are not principal axes",
+                "source datums have no inferred owner; frame consumers define their coordinate space",
+                "datum_align gives a placement seed, not a dynamic assembly constraint"]
         });
         if let Some(scene) = &self.assembly {
             result["assembly"] = scene.inspect(part);

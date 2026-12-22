@@ -36,6 +36,7 @@ pub struct Engine<K: Kernel> {
     kernel: K,
     definitions: BTreeMap<String, Rc<Definition<K::Shape>>>,
     assembly: Option<assembly::Assembly>,
+    datums: datum::Named,
     // The sole world-space selection table for query, interference and export.
     parts: BTreeMap<String, Part<K::Shape>>,
 }
@@ -45,6 +46,7 @@ impl<K: Kernel> Engine<K> {
             kernel,
             definitions: BTreeMap::new(),
             assembly: None,
+            datums: BTreeMap::new(),
             parts: BTreeMap::new(),
         }
     }
@@ -87,13 +89,27 @@ impl<K: Kernel> Engine<K> {
     }
     fn build(&mut self, source: String) -> Result<BuildReport> {
         let d = compile(source)?;
-        let assembly = assembly::Assembly::solve(&d)?;
+        let mut frames = datum::Reader::default();
         let mut next = BTreeMap::new();
         let mut rebuilt = vec![];
         let mut reused = BTreeMap::new();
         let mut sketch_solve = BTreeMap::new();
         let mut links = build::dependencies::Links::new();
-        for name in build::dependencies::order(&d.parts)? {
+        use build::dependencies::Step;
+        let roots = d
+            .datums
+            .values()
+            .rev()
+            .chain(d.instances.values())
+            .chain(d.mates.iter().map(|(_, v)| v));
+        for step in build::dependencies::order(&d.parts, roots)? {
+            let name = match step {
+                Step::Part(name) => name,
+                Step::Datum(call) => {
+                    frames.prepare(call)?;
+                    continue;
+                }
+            };
             let expr = &d.parts[name];
             let key = std::ptr::from_ref(expr.call()?);
             let part = if let Some(p) = self
@@ -106,6 +122,7 @@ impl<K: Kernel> Engine<K> {
                 let sketches =
                     sketch::Cache::from_previous(self.definitions.get(name).map(|d| &d.sketches));
                 let mut b = build::Builder {
+                    frames: &frames,
                     sketches: &sketches,
                     projection_depth: 0,
                     links: Some(&links),
@@ -150,6 +167,8 @@ impl<K: Kernel> Engine<K> {
             links.insert(key, part.clone());
             next.insert(name.clone(), part);
         }
+        let datums = datum::named(&frames, &d.datums)?;
+        let assembly = assembly::Assembly::solve(&d, &frames)?;
         rebuilt.sort();
         let mut visible = BTreeMap::new();
         let summary = if let Some(scene) = &assembly {
@@ -191,10 +210,11 @@ impl<K: Kernel> Engine<K> {
             );
             None
         };
-        // Publish all three together; no partial scene survives a failed placement.
+        // Publish geometry, assembly and source datums together; no partial scene survives.
         self.definitions = next;
         self.assembly = assembly;
         self.parts = visible;
+        self.datums = datums;
         Ok(BuildReport {
             valid: true,
             assembly: summary,

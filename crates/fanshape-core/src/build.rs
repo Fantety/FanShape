@@ -38,6 +38,7 @@ fn radius(c: &Call) -> Result<f64> {
     }
 }
 pub struct Builder<'a, K: Kernel> {
+    pub frames: &'a crate::datum::Reader,
     pub kernel: &'a K,
     pub sketches: &'a crate::sketch::Cache,
     pub tags: BTreeMap<String, u32>,
@@ -163,12 +164,14 @@ impl ProjectionSource {
 impl<'a, K: Kernel> Builder<'a, K> {
     pub(crate) fn isolated(
         kernel: &'a K,
+        frames: &'a crate::datum::Reader,
         sketches: &'a crate::sketch::Cache,
         budget: usize,
         projection_depth: usize,
     ) -> Self {
         Self {
             kernel,
+            frames,
             sketches,
             tags: BTreeMap::new(),
             cache: cache::FeatureCache::new(&[]),
@@ -189,7 +192,13 @@ impl<'a, K: Kernel> Builder<'a, K> {
             self.charge(def.cost)?;
             (def.local.solid.clone(), def.local.tags.clone())
         } else {
-            let mut child = Self::isolated(self.kernel, self.sketches, self.budget.get(), depth);
+            let mut child = Self::isolated(
+                self.kernel,
+                self.frames,
+                self.sketches,
+                self.budget.get(),
+                depth,
+            );
             child.links = self.links;
             let shape = child.solid(source)?;
             let solid = crate::ValidatedSolid::check(self.kernel, shape, child.cache.count)?;

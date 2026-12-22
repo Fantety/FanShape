@@ -13,12 +13,12 @@ Use the bundled CLI for independent jobs or the four MCP tools for a live design
 |---|---|---|
 | `core` | Centered primitives, unions, cuts, intersections and the capability index | [Bracket](examples/bracket.iforge) |
 | `parameters` | Editable dimensions, derived expressions, dependencies, incremental rebuilds and checkpoints | [Plate](examples/plate.iforge) |
-| `profiles` | Extrude, revolve, multi-hole loft, guided or twisted sweep, variable sections on open paths | [Rotor](examples/guided-rotor.iforge), [elbow](examples/tapered-elbow.iforge), [loft](examples/twin-reducer.iforge) |
+| `profiles` | Named/relative datums, interface alignment; extrude, revolve, multi-hole loft and sweep | [Rotor](examples/guided-rotor.iforge), [elbow](examples/tapered-elbow.iforge), [loft](examples/twin-reducer.iforge) |
 | `sketches` | Constraints, dimensions, arcs, ellipses, projected references, rigid groups, nested regions and draft diagnostics | [Projection](examples/elliptic-aperture.iforge), [sector](examples/sketch-sector.iforge) |
 | `features` | Machine holes, counterbores, countersinks, slots and pockets; shell, fillet or chamfer | [Insert](examples/machined-insert.iforge), [tray](examples/shell-tray.iforge) |
 | `patterns` | Linear, rectangular and radial arrays; move, rotate, mirror and align | [Flange](examples/flange.iforge) |
 | `selectors` | Select edges and faces by geometry, direction, dimensions or edge history | [Cover](examples/projected-cover.iforge) |
-| `scene` | Agent-oriented world/object frames, semantic anchors and assembly relationships | [Agent reference](docs/Agent.md) |
+| `scene` | World/object frames, source datums, semantic anchors and assembly relationships | [Agent reference](docs/Agent.md) |
 | `assembly` | Reuse definitions, place instances, ground and mate, check poses, free motion and redundancy | [Fixture](examples/fixture.iforge) |
 | `motion` | Revolute, prismatic, cylindrical, spherical and planar joints, limits, synchronized drives and sampled interference | [Lever](examples/indexing-lever.iforge), [stage](examples/linear-stage.iforge) |
 | `inspection` | Read active or external geometry; recognize features, inspect adjacency, faces, edges and sections; measure active pairs | [Mating plate](examples/mating-plate.iforge) |

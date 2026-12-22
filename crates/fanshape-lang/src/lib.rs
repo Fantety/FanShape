@@ -1,5 +1,6 @@
 mod parser;
 mod registry;
+mod schedule;
 use parser::{Def, Expr, Kind};
 pub use registry::spec;
 use serde::{Deserialize, Serialize};
@@ -178,6 +179,9 @@ impl Value {
     }
 }
 impl Call {
+    pub fn is_datum(&self) -> bool {
+        registry::lookup(&self.name).is_some_and(|op| op.output == registry::Output::Datum)
+    }
     pub fn arg(&self, n: &str) -> Result<&Value> {
         self.args
             .get(n)
@@ -206,6 +210,8 @@ pub struct Design {
     pub params: Params,
     pub parts: BTreeMap<String, Value>,
     pub instances: BTreeMap<String, Value>,
+    /// Source-named datum expressions, retained independently of their consumers.
+    pub datums: BTreeMap<String, Value>,
     /// In declaration order for deterministic redundancy diagnostics.
     pub mates: Vec<(String, Value)>,
 }
@@ -416,6 +422,9 @@ pub fn sketch_draft(source: &str, name: &str) -> Result<Value> {
         done: BTreeMap::new(),
         depth: 0,
     };
+    for key in schedule::order(&defs, Some(name))? {
+        graph.resolve(key)?;
+    }
     let value = graph.resolve(name)?;
     if !matches!(
         value.output(),
@@ -436,8 +445,10 @@ pub fn compile(source: String) -> Result<Design> {
     let mut params = Params::new();
     let mut parts = BTreeMap::new();
     let mut instances = BTreeMap::new();
+    let mut datums = BTreeMap::new();
     let mut mates = vec![];
-    for (key, d) in &defs {
+    for key in schedule::order(&defs, None)? {
+        let d = &defs[key];
         let v = g.resolve(key)?;
         match d.decl.as_str() {
             "param" => {
@@ -491,6 +502,9 @@ pub fn compile(source: String) -> Result<Design> {
                     mates.push((key.clone(), v));
                 }
             }
+            "let" if v.output() == Some(registry::Output::Datum) => {
+                datums.insert(key.clone(), v);
+            }
             _ => (),
         }
     }
@@ -503,6 +517,7 @@ pub fn compile(source: String) -> Result<Design> {
         params,
         parts,
         instances,
+        datums,
         mates,
     })
 }
@@ -535,6 +550,42 @@ mod tests {
         ] {
             assert!(compile(format!("part p=cyl(3,5);{bad}")).is_err(), "{bad}");
         }
+    }
+    #[test]
+    fn named_datums_preserve_forward_references_and_enforce_typed_inputs() {
+        let d = compile("let pose=datum_align(local,target); let target=datum_relative(local,offset=(4,0,0),axis=x,angle=30); let local=datum((0,0,0)); let alias=pose; part p=box(1,2,3); instance i=place(p,frame=alias)".into()).unwrap();
+        assert_eq!(d.datums.len(), 4);
+        assert_eq!(d.datums["pose"], d.datums["alias"]);
+        for bad in [
+            "let d=datum_relative(1)",
+            "let d=datum_relative(datum((0,0,0)),axis=(1,2))",
+            "let d=datum_relative(datum((0,0,0)),axis=plane)",
+            "let d=datum_relative(datum((0,0,0)),angle=x)",
+            "let d=datum_relative(datum((0,0,0)),at=(1,2,3))",
+            "let d=datum_align(datum((0,0,0)),circle(2))",
+            "let d=datum_align(datum((0,0,0)))",
+            "instance i=place(p,frame=circle(2))",
+        ] {
+            assert!(
+                compile(format!("part p=box(1,2,3);{bad}")).is_err(),
+                "{bad}"
+            );
+        }
+        let err = compile(
+            "part p=box(1,2,3);let a=datum_relative(b);let b=datum_align(a,datum((0,0,0)))".into(),
+        )
+        .err()
+        .unwrap();
+        assert_eq!(err.code, "E_DEPENDENCY");
+        // Direction literals must not accidentally resolve parameters with axis names.
+        let d = compile(
+            "param x=42;let d=datum_relative(datum((0,0,0)),axis=x);part p=box(1,2,x)".into(),
+        )
+        .unwrap();
+        assert_eq!(
+            d.datums["d"].call().unwrap().symbol("axis", "").unwrap(),
+            "x"
+        );
     }
     #[test]
     fn changes() {

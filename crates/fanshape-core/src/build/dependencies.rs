@@ -7,7 +7,15 @@ use std::{collections::BTreeSet, sync::Arc};
 // resolved design alive until the last dependent definition has been built.
 pub(crate) type Links<S> = BTreeMap<*const Call, std::rc::Rc<crate::Definition<S>>>;
 
-pub(crate) fn order(parts: &BTreeMap<String, Value>) -> Result<Vec<&String>> {
+pub(crate) enum Step<'a> {
+    Part(&'a String),
+    Datum(&'a Call),
+}
+
+pub(crate) fn order<'a>(
+    parts: &'a BTreeMap<String, Value>,
+    extra: impl Iterator<Item = &'a Value>,
+) -> Result<Vec<Step<'a>>> {
     let mut roots = BTreeMap::<_, Vec<_>>::new();
     for (name, v) in parts {
         roots
@@ -19,6 +27,7 @@ pub(crate) fn order(parts: &BTreeMap<String, Value>) -> Result<Vec<&String>> {
     let mut calls = BTreeSet::new();
     let mut lists = BTreeSet::new();
     let mut pending: Vec<_> = parts.values().rev().map(|v| (v, false)).collect();
+    pending.extend(extra.map(|v| (v, false)));
     while let Some((v, done)) = pending.pop() {
         match v {
             Value::List(items) if lists.insert(Arc::as_ptr(items)) => {
@@ -27,8 +36,11 @@ pub(crate) fn order(parts: &BTreeMap<String, Value>) -> Result<Vec<&String>> {
             Value::Call(c) => {
                 let key = Arc::as_ptr(c);
                 if done {
+                    if c.is_datum() {
+                        ordered.push(Step::Datum(c));
+                    }
                     if let Some(names) = roots.remove(&key) {
-                        ordered.extend(names);
+                        ordered.extend(names.into_iter().map(Step::Part));
                     }
                 } else if calls.insert(key) {
                     pending.push((v, true));

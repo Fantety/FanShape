@@ -53,6 +53,36 @@ mate seat = mate_plane(lower,upper,z,(0,0,-1),(0,0,2),(0,0,-2),offset=gap)
 
 限制：每个设计至多 128 个实例、256 条配合，每个连通分量最多 16 个参与迭代的刚体。无固定件的分量暂以字典序第一个实例为数值参考，诊断仍计入整体 6 个自由度。欠约束可提交，位姿不保证唯一。相同源码从相同初值重放，不把求解结果写回参数。局部数值求解不保证找到全部解或保持运动分支。请另行用 `interference` 验证指定实例对，配合成功不代表无干涉。几何导出只包含求解后的实例；只有 `.iforge` 保留定义和配合语义。
 
+## 命名基准、局部偏置与接口对齐
+
+`let` 可保存和复用以下三种基准表达式，随参数重建并保存在 `.iforge` 中，不保存临时面号：
+
+| 调用 | 含义 |
+|---|---|
+| `datum(origin,u?,v?)` | 原点和正交的局部 X/Y 轴；缺省轴为标准 X/Y，Z 为 `u × v` |
+| `datum_relative(base,offset?,axis?,angle?)` | 相对基准；`offset=(0,0,0)`、`axis=z`、`angle=0` 为缺省值 |
+| `datum_align(local,target)` | 求取将 `local` 接口完整对齐到 `target` 的刚体放置基准 |
+
+- **局部语义**：`datum_relative` 的偏置和转轴均用 **base 自身的 XYZ** 表达。围绕 base 原点按右手角度旋转子坐标轴，再沿 base 的轴平移；不是沿旋转后的子轴平移，也不是绕世界原点公转。`axis` 支持 `x/y/z` 或非零三元组。毫米、度、右手系、Z 向上约定不变。
+- **完整对齐**：`datum_align` 的结果满足 `placement × local = target`，三条轴**同向**。它不是自动反向的面配合；面对面接口需要显式旋转目标，例如 `datum_relative(target,axis=x,angle=180)`。仅做刚体变换，不缩放或镜像。
+- **上下文空间**：基准值本身不拥有世界、零件或实例身份。`place(...,frame=f)` 将 f 当作定义到世界的位姿；草图/截面将其当作定义中的坐标系；运动副 `fa/fb` 将其当作各自零件定义中的局部坐标系。不要把某个局部 f 直接误用于世界放置。
+- **不是动态约束**：`datum_align` 只计算声明的放置/求解初值，不会自动跟踪另一个实例求解后的移动。动态联系仍使用 `mate` 和运动副；固定声明位姿需显式 `ground`。
+- **验证与检查**：所有命名基准（即使尚未使用）都在事务内验证；输入及组合后的原点必须有限且每分量在 ±10⁹ mm 内。每次解析最多 128 层调用、4096 个不同调用节点，超限报 `E_BUDGET`，共享表达式不会指数展开。前向引用允许、循环报 `E_DEPENDENCY`；失败不提交部分基准或几何。
+- `inspect {"kind":"scene"}` 的 `source_datums.entries` 按源 `let` 名返回解析后的 `frame`、`operation`、`source_line`（构造表达式所在行；别名仍指向原构造）。`space=consumer_defined`、`frame_mapping=datum_to_consumer` 明确其不是自动换算的世界基准。`part` 聚焦仅过滤场景对象，不过滤这些源基准。几何候选仍不是持久接口，也不会自动绑定到命名基准。
+
+```text
+param reach = 12
+part pin = cyl(2,8)
+let carrier = datum((30,20,10),(0,1,0),(-1,0,0))
+let target = datum_relative(carrier,offset=(reach,0,0),axis=y,angle=90)
+let pin_tip = datum((0,0,8))
+let placement = datum_align(pin_tip,target)
+instance mounted = place(pin,frame=placement)
+mate fixed = ground(mounted)
+```
+
+`target` 的原点为 `(30,20+reach,10)`；不需要 Agent 手算 pin 的世界原点。也可将 `target` 的构造复用为草图 `frame`、`section(...,frame=...)` 或运动副的 `fa/fb`，但要遵守相应的空间语义。完整可运行示例见 [relative_datums.iforge](../examples/relative_datums.iforge)。
+
 ## 运动副与限位
 
 运动副也是 `mate`。`fa`、`fb` 分别是实例 a、b 的**局部** `datum(origin,u,v)`，省略各自默认为原点和标准 XYZ 轴。两基准重合即所有坐标的零位。位移沿 A 的基准轴，转角按右手定则；例如 `fa` 的 Z 指向实例的 X 时，`travel` 沿实例的 X，不是世界 Z。零位除了轴向还由局部 X 确定。
@@ -375,3 +405,5 @@ MCP：
 `grid` 的 `dx` 和 `dy` 是首末位置的总跨度。`linear` 首点为原点。`radial` 在完整圆周上均布，`angle` 是起始角。`at` 和 `z0` 互斥。`mirror(x)` 沿法向 X 的平面镜像。`align(x,min,12)` 将 X 最小值移动到 12。`extrude` 默认从 XY 轮廓沿正 Z 拉伸，`revolve` 按半径和轴向高度解释二维坐标。使用 `axis=x` 或 `axis=y` 将输出正轴对齐对应轴。
 
 命名侧重可读性，推荐 ASCII 字母、数字和下划线，首字符不能为数字。单行多个声明用分号分隔。圆柱及二维圆恰好指定 `r` 或 `d` 之一。`cbore`、`csink` 是直径，`cbdepth` 是沉孔深度，`angle` 是锥形锪孔的包含角。`depth` 默认贯穿，盲孔深度需小于该轴的包围盒厚度。槽长含两端半圆，且必须大于槽宽。
+
+基准表达式按事务共享求值，最多 128 层、4096 个不同节点；消费者和别名不占层数。无效基准几何报 `E_DATUM`。草图查询的 `points.*.definition` 是定义坐标，旧 `world` 字段仅为弃用的同值别名，不能当作装配世界位置。

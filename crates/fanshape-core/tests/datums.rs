@@ -1,0 +1,251 @@
+use fanshape_core::{Engine, session::Session};
+use fanshape_kernel::geometry::{Frame, norm, sub};
+use fanshape_occt::OcctKernel;
+use serde_json::{Value as Json, json};
+
+fn engine() -> Engine<OcctKernel> {
+    Engine::new(OcctKernel::new().unwrap())
+}
+fn scene(e: &Engine<OcctKernel>) -> Json {
+    e.inspect(None, false, Some(&json!({"kind":"scene"})))
+        .unwrap()
+}
+fn xyz(value: &Json) -> [f64; 3] {
+    serde_json::from_value(value.clone()).unwrap()
+}
+fn frame(value: &Json) -> Frame {
+    Frame::new(xyz(&value["origin"]), xyz(&value["u"]), xyz(&value["v"])).unwrap()
+}
+fn near(a: [f64; 3], b: [f64; 3]) {
+    assert!(norm(sub(a, b)) < 1e-7, "{a:?} != {b:?}");
+}
+fn same_frame(a: Frame, b: Frame) {
+    near(a.origin(), b.origin());
+    near(a.u(), b.u());
+    near(a.v(), b.v());
+    near(a.normal(), b.normal());
+}
+
+#[test]
+fn offsets_use_parent_axes_and_rotations_do_not_orbit_the_parent_origin() {
+    let mut e = engine();
+    e.rebuild(
+        "part block=box(4,2,6);
+let carrier=datum((10,20,30),(0,1,0),(-1,0,0));
+let seat=datum_relative(carrier,offset=(5,2,3),axis=x,angle=90);
+let tip=datum_relative(seat,offset=(0,0,4));
+let identity_offset=datum_relative(carrier);
+instance placed=place(block,frame=tip)"
+            .into(),
+    )
+    .unwrap();
+    let data = scene(&e);
+    let named = &data["source_datums"];
+    assert_eq!(named["space"], "consumer_defined");
+    assert_eq!(named["frame_mapping"], "datum_to_consumer");
+    let seat = frame(&named["entries"]["seat"]["frame"]);
+    near(seat.origin(), [8., 25., 33.]);
+    near(seat.u(), [0., 1., 0.]);
+    near(seat.v(), [0., 0., 1.]);
+    near(seat.normal(), [1., 0., 0.]);
+    let tip = frame(&named["entries"]["tip"]["frame"]);
+    near(tip.origin(), [12., 25., 33.]);
+    same_frame(tip, frame(&data["objects"]["placed"]["frame"]));
+    same_frame(
+        frame(&named["entries"]["identity_offset"]["frame"]),
+        frame(&named["entries"]["carrier"]["frame"]),
+    );
+    assert_eq!(named["entries"]["seat"]["source_line"], 3);
+    assert_eq!(named["entries"]["seat"]["operation"], "datum_relative");
+}
+
+#[test]
+fn alignment_maps_an_arbitrary_local_interface_to_the_complete_target_frame() {
+    let mut e = engine();
+    e.rebuild("part block=box(4,2,6);
+let local=datum_relative(datum((3,-2,4)),axis=(1,2,3),angle=37);
+let target=datum_relative(datum((40,50,60)),axis=(2,-3,1),angle=-28);
+let placement=datum_align(local,target);
+let alias=placement;
+instance a=place(block,frame=placement);instance spare=place(block,at=(90,0,0));mate fixed=ground(a)".into()).unwrap();
+    let data = scene(&e);
+    let entries = &data["source_datums"]["entries"];
+    let pose = frame(&data["objects"]["a"]["frame"]);
+    let local = frame(&entries["local"]["frame"]);
+    let target = frame(&entries["target"]["frame"]);
+    same_frame(pose.compose(local), target);
+    same_frame(pose, frame(&entries["placement"]["frame"]));
+    same_frame(pose, frame(&entries["alias"]["frame"]));
+    for p in [
+        [0.; 3],
+        [1., 0., 0.],
+        [0., 1., 0.],
+        [0., 0., 1.],
+        [4., -3., 2.],
+    ] {
+        near(pose.transform(local.transform(p)), target.transform(p));
+    }
+    let focused = e
+        .inspect(Some("a"), false, Some(&json!({"kind":"scene"})))
+        .unwrap();
+    assert_eq!(focused["source_datums"], data["source_datums"]);
+    assert_eq!(focused["objects"].as_object().unwrap().len(), 1);
+}
+
+#[test]
+fn the_same_datum_expressions_work_for_sketches_sections_and_joint_frames() {
+    let mut e = engine();
+    let code="let carrier=datum((10,20,30),(0,1,0),(-1,0,0));
+let section_frame=datum_relative(carrier,offset=(2,0,0),axis=y,angle=90);
+let s=sketch([pt(a,-2,-1),pt(b,2,-1),pt(c,2,1),pt(d,-2,1)],
+[segment(ab,a,b),segment(bc,b,c),segment(cd,c,d),segment(da,d,a)],
+[fix(a,-2,-1),fix(b,2,-1),fix(c,2,1),fix(d,-2,1)],frame=section_frame);
+part prism=extrude(s,6);
+part blended=loft([section(rect(4,2),frame=section_frame),section(rect(4,2),frame=datum_relative(section_frame,offset=(0,0,6)))],ruled=true)";
+    e.rebuild(code.into()).unwrap();
+    let data = scene(&e);
+    let expected =
+        frame(&data["source_datums"]["entries"]["section_frame"]["frame"]).transform([0., 0., 3.]);
+    for name in ["prism", "blended"] {
+        near(
+            xyz(&data["objects"][name]["anchors"]["centroid"]["point"]),
+            expected,
+        );
+        assert!((data["objects"][name]["summary"]["volume"].as_f64().unwrap() - 48.).abs() < 1e-7);
+    }
+    e.rebuild(
+        "part block=box(4,2,6);
+let along_x=datum_relative(datum((0,0,0)),axis=y,angle=90);
+let joint_frame=datum_align(datum((0,0,0)),along_x);
+instance base=place(block);instance slide=place(block);mate fixed=ground(base);
+mate guide=prismatic(base,slide,fa=along_x,fb=joint_frame,travel=5)"
+            .into(),
+    )
+    .unwrap();
+    let data = scene(&e);
+    near(
+        xyz(&data["objects"]["slide"]["frame"]["origin"]),
+        [5., 0., 0.],
+    );
+    assert_eq!(
+        data["source_datums"]["entries"].as_object().unwrap().len(),
+        2
+    );
+}
+
+#[test]
+fn parameter_rebuild_failure_rollback_and_reset_publish_datums_atomically() {
+    let mut s = Session::new(engine());
+    let code = "param offset=12;param size=4;part block=box(size,2,6);let base=datum((0,0,0),(0,1,0),(-1,0,0));let target=datum_relative(base,offset=(offset,0,0));let tip=datum((0,0,3));let pose=datum_align(tip,target);instance pin=place(block,frame=pose);mate fixed=ground(pin)";
+    let built = s.call("eval", json!({"code":code}));
+    assert!(built.get("error").is_none(), "{built}");
+    let original = s.call("inspect", json!({"query":{"kind":"scene"}}));
+    s.call("tx", json!({"action":"checkpoint","tag":"before"}));
+    let changed = s.call("eval", json!({"set":{"offset":19}}));
+    assert!(changed.get("error").is_none(), "{changed}");
+    assert_eq!(changed["rebuilt"], json!([]));
+    let updated = s.call("inspect", json!({"query":{"kind":"scene"}}));
+    near(
+        xyz(&updated["source_datums"]["entries"]["target"]["frame"]["origin"]),
+        [0., 19., 0.],
+    );
+    near(
+        xyz(&updated["objects"]["pin"]["frame"]["origin"]),
+        [0., 19., -3.],
+    );
+    for changes in [json!({"offset":1e10}), json!({"offset":21,"size":-1})] {
+        let fail = s.call("eval", json!({"set":changes}));
+        assert!(fail.get("error").is_some(), "{fail}");
+        assert_eq!(fail["state_changed"], false);
+        assert_eq!(
+            s.call("inspect", json!({"query":{"kind":"scene"}})),
+            updated
+        );
+    }
+    let rollback = s.call("tx", json!({"action":"rollback","tag":"before"}));
+    assert!(rollback.get("error").is_none(), "{rollback}");
+    let restored = s.call("inspect", json!({"query":{"kind":"scene"}}));
+    assert_eq!(restored["source_datums"], original["source_datums"]);
+    assert_eq!(restored["objects"], original["objects"]);
+    s.call("tx", json!({"action":"reset"}));
+    let built = s.call("eval", json!({"code":"part p=box(1,2,3)"}));
+    assert!(built.get("error").is_none());
+    assert_eq!(
+        s.call("inspect", json!({"query":{"kind":"scene"}}))["source_datums"]["entries"],
+        json!({})
+    );
+}
+
+#[test]
+fn invalid_or_out_of_range_datums_never_replace_a_committed_scene() {
+    let mut e = engine();
+    e.rebuild("part block=box(4,2,6);let valid=datum((1,2,3))".into())
+        .unwrap();
+    let original = scene(&e);
+    for (expression, code, evidence) in [
+        (
+            "datum_relative(datum((0,0,0)),axis=(0,0,0))",
+            "E_DATUM",
+            "axis",
+        ),
+        (
+            "datum_relative(datum((0,0,0)),offset=(1,2))",
+            "E_TYPE",
+            "coordinates",
+        ),
+        (
+            "datum_relative(datum((9e8,0,0)),offset=(9e8,0,0))",
+            "E_DATUM",
+            "origin",
+        ),
+        (
+            "datum_align(datum((9e8,0,0)),datum((-9e8,0,0)))",
+            "E_DATUM",
+            "origin",
+        ),
+        (
+            "datum_align(datum((0,0,0),(1,0,0),(1,1,0)),datum((0,0,0)))",
+            "E_DATUM",
+            "perpendicular",
+        ),
+    ] {
+        // The unused name is still validated, and errors retain datum expression evidence.
+        let err = e
+            .rebuild(format!("part block=box(4,2,6);\nlet invalid={expression}"))
+            .unwrap_err();
+        assert_eq!(err.line, 2, "{err:?}");
+        assert_eq!(err.code, code, "{err:?}");
+        assert!(err.reason.contains(evidence), "{err:?}");
+        assert!(!err.feature.is_empty());
+        assert_eq!(scene(&e), original);
+    }
+}
+
+#[test]
+fn shared_datum_dependencies_are_memoized_and_deep_consumers_fail_with_a_budget() {
+    let mut e = engine();
+    let mut code = "part block=box(4,2,6);let d000=datum((1,2,3));".to_string();
+    for i in 1..30 {
+        code.push_str(&format!(
+            "let d{i:03}=datum_align(d{:03},d{:03});",
+            i - 1,
+            i - 1
+        ));
+    }
+    code.push_str("instance p=place(block,frame=d029)");
+    e.rebuild(code).unwrap();
+    let original = scene(&e);
+    near(xyz(&original["objects"]["p"]["frame"]["origin"]), [0.; 3]);
+    let mut code = "part block=box(4,2,6);let d000=datum((0,0,0));".to_string();
+    for i in 1..140 {
+        code.push_str(&format!(
+            "let d{i:03}=datum_relative(d{:03},offset=(1,0,0));",
+            i - 1
+        ));
+    }
+    code.push_str("instance p=place(block,frame=d139)");
+    let err = e.rebuild(code).unwrap_err();
+    assert_eq!(err.code, "E_BUDGET");
+    assert!(err.reason.contains("128"));
+    assert_eq!(scene(&e), original);
+}

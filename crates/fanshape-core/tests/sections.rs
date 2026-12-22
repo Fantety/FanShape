@@ -217,6 +217,8 @@ fn named_datum_and_hollow_revolution_agree_with_geometry() {
     let mut e = engine();
     let src = "let f=datum((10,2,0),u=(0,1,0),v=(0,0,1));let s=sketch([pt(o,0,0)],[scircle(c,o,2)],[fix(o,0,0),radius(c,2)],frame=f)";
     let d = draft(src);
+    assert_eq!(d["space"], "definition");
+    assert_eq!(d["points"]["o"]["definition"], json!([10., 2., 0.]));
     assert_eq!(d["points"]["o"]["world"], json!([10., 2., 0.]));
     let out=e.rebuild(format!("{src};part p=extrude(s,6);part l=loft([s,section(circle(2),origin=(16,2,0),u=(0,1,0),v=(0,0,1))],ruled=true)")).unwrap();
     for n in ["p", "l"] {

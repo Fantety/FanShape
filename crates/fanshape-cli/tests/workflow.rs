@@ -2064,3 +2064,106 @@ fn agent_scene_candidates_are_executable_across_cli_mcp_and_worker_replay() {
     let replayed = m.call("inspect", json!({"query":{"kind":"scene"}}));
     assert_eq!(replayed, original);
 }
+
+#[test]
+fn named_relative_datums_survive_save_reload_cli_and_worker_replay() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut m = Mcp::new(dir.path());
+    let guide = m.call("inspect", json!({"topic":"profiles"}));
+    for signature in [
+        "datum_relative(base,offset?,axis?,angle?)",
+        "datum_align(local,target)",
+    ] {
+        assert!(guide["spec"].as_str().unwrap().contains(signature));
+    }
+    let code = include_str!("../../../examples/relative_datums.iforge");
+    let built = m.call(
+        "eval",
+        json!({"code":code,"out":["named.iforge","named.step"]}),
+    );
+    assert!(built.get("error").is_none(), "{built}");
+    assert_eq!(
+        fs::read_to_string(dir.path().join("named.iforge")).unwrap(),
+        code
+    );
+    let response = m.rpc(
+        "tools/call",
+        json!({"name":"inspect","arguments":{"query":{"kind":"scene"}}}),
+    );
+    assert_eq!(response["isError"], false, "{response}");
+    let text = response["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("4 source datums"), "{text}");
+    assert!(text.contains("consumer-space"));
+    assert!(text.contains("not a dynamic constraint"));
+    let original = response["structuredContent"].clone();
+    assert_eq!(
+        original["source_datums"]["entries"]["placement"]["operation"],
+        "datum_align"
+    );
+    let cli = Command::new(EXE)
+        .current_dir(dir.path())
+        .args([
+            "inspect",
+            "named.iforge",
+            "--query",
+            "{\"kind\":\"scene\"}",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(cli.status.success(), "{cli:?}");
+    let data: Json = serde_json::from_slice(&cli.stdout).unwrap();
+    for field in ["objects", "relationships", "source_datums"] {
+        assert_eq!(data[field], original[field], "{field}");
+    }
+    let edited = m.call("eval", json!({"set":{"reach":19}}));
+    assert!(edited.get("error").is_none(), "{edited}");
+    let changed = m.call("inspect", json!({"query":{"kind":"scene"}}));
+    assert_eq!(
+        changed["source_datums"]["entries"]["target"]["frame"]["origin"],
+        json!([30., 39., 10.])
+    );
+    let reloaded = m.call("eval", json!({"file":"named.iforge"}));
+    assert!(reloaded.get("error").is_none(), "{reloaded}");
+    let restored = m.call("inspect", json!({"query":{"kind":"scene"}}));
+    assert_eq!(restored["objects"], original["objects"]);
+    assert_eq!(restored["source_datums"], original["source_datums"]);
+    // Recovery must use the saved source, not an in-memory native datum cache.
+    stop_test_worker(&m);
+    let lost = m.call("eval", json!({"set":{"reach":23}}));
+    assert_eq!(lost["error"]["code"], "E_KERNEL");
+    assert_eq!(lost["state_changed"], false);
+    let replayed = m.call("inspect", json!({"query":{"kind":"scene"}}));
+    assert_eq!(replayed, restored);
+}
+
+#[test]
+fn datum_depth_budget_is_independent_of_names_and_consumers_in_worker() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut m = Mcp::new(dir.path());
+    for reverse in [false, true] {
+        let key = |i| {
+            if reverse {
+                format!("d{:03}", 128 - i)
+            } else {
+                format!("d{i:03}")
+            }
+        };
+        let mut src = format!("part block=box(2,3,4);let {}=datum((1,0,0));", key(0));
+        for i in 1..128 {
+            src += &format!("let {}=datum_relative({});", key(i), key(i - 1));
+        }
+        src += &format!(
+            "instance a=place(block,frame={0});instance b=place(block);mate fix=ground(a);mate j=prismatic(a,b,fa={0},travel=3)",
+            key(127)
+        );
+        let response = m.call("eval", json!({"code":src}));
+        assert_eq!(response["valid"], true, "{response}");
+        let failed = m.call(
+            "eval",
+            json!({"code":format!("{src};let extra=datum_relative({})",key(127))}),
+        );
+        assert_eq!(failed["error"]["code"], "E_BUDGET", "{failed}");
+        assert_eq!(failed["revision"], response["revision"]);
+    }
+}

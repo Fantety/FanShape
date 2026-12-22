@@ -66,6 +66,7 @@
 - `semantic_anchors` 中 `mounting_face` 只表示平面候选，含任意倾斜平面；不因朝向 +Z 就推断安装意图。`cylindrical_axis` 使用解析轴上点，不使用可能偏离轴线的曲面质心。孔、凸台、轴颈和局部圆柱壁暂不据此强行分类；`confidence=candidate`、`intent_verified=false`。平面法向有向，圆柱轴无向；候选 `datum` 的横向 `u/v` 为算法生成，不代表加工或装配方向。
 - `selector` 是可直接作为 `inspect.query` 使用的完整 `faces` 查询（方向为数值向量）。`resolution` 用同一面匹配器计算候选数、`unique/ambiguous` 状态，列出面积、质心、半径及环数等区别证据，不静默选第一个。
 - 只有实际能区分当前候选时才返回 `refined_selector`，其 `unique=true`；改参后仍须重新解析。多个同规格孔的粗选择器通常歧义，不能以半径相同就断言同一接口。
+- `source_datums.entries` 返回可复用的源 `let` 名及解析基准；其 `space=consumer_defined`，不是自动推断的世界坐标，详见文末命名基准说明。
 - `relationships` 展开源命名配合，包含 `id`、`kind`、`endpoints`、源行、残差、秩增量及运动副证据。聚焦时只返回直接相关配合，其另一端可能不在 `objects`；需要时查询完整场景。配合满足不代表接触或无干涉。
 
 最小工作流：
@@ -77,7 +78,7 @@
 
 第二步实际应复制第一步返回的 `selector` 或 `refined_selector`，不要把示意方向当成固定安装方向。需要约束唯一性时使用已验证的精化选择器；失败则重新查询场景并依据区别证据处理，不要退化为保存面号。
 
-候选是只读几何证据，**不是**永久特征名称，也尚未提供可直接用于 ForgeScript 相对放置的新接口。`face_id` 仅作当前修订证据。场景查询上限为选中对象合计 1024 个面，超过返回 `E_BUDGET`，请用 `part` 聚焦或改用分页几何查询；内核失败正常上报，不伪装为“没有候选”。
+候选是只读几何证据，**不是**永久特征名称，不能自动作为 ForgeScript 中的持久几何接口。相对放置可使用显式命名基准 `datum_relative/datum_align`（`profiles` 主题），但不自动绑定这些候选。`face_id` 仅作当前修订证据。场景查询上限为选中对象合计 1024 个面，超过返回 `E_BUDGET`，请用 `part` 聚焦或改用分页几何查询；内核失败正常上报，不伪装为“没有候选”。
 
 ## 静态装配检查
 
@@ -325,3 +326,12 @@ MCP 的 `content` 文本是便于决策的摘要，可能舍入、只列前几�
 - `E_BUDGET` 请减少展开后的实例数或特征复杂度。`E_KERNEL` 也可能由 Worker 资源耗尽引起。
 
 原生布尔运算有警告时，只有通过额外验证的结果才允许继续。请查看零件 `warnings`，对于关键设计可用 `distance` 或 `section` 复核功能尺寸。
+
+
+### 用命名基准替代手算世界位姿
+
+查询 `profiles` 主题获取 `datum`、`datum_relative(base,offset?,axis?,angle?)` 和 `datum_align(local,target)` 的最小签名。命名基准保存在 `.iforge`，可作为 `place`、草图、截面 `frame` 或运动副 `fa/fb` 的输入。局部偏置和转轴属于 base，而不是世界或旋转后的子轴；完整对齐默认三轴同向，不会猜测面对面安装意图。
+
+`scene.source_datums.entries` 的键就是可复用的源 `let` 名，包含 `frame/operation/source_line`；`space=consumer_defined` 明确其空间由消费位置决定，不能把任意源基准当作世界位姿。`part` 聚焦仍包含所有源基准。世界位姿继续读取 `objects[name].frame`。`datum_align` 不建立动态关系，未固定实例仍可能被装配求解移动；需要动态关系时显式建立运动副。参见 [ForgeScript 基准说明](ForgeScript.md#命名基准局部偏置与接口对齐) 与 [示例](../examples/relative_datums.iforge)。
+
+草图草稿请读取 `points.*.definition`（定义坐标），不要将旧 `world` 别名当作已求解实例坐标。

@@ -85,11 +85,7 @@ impl<K: Kernel> Builder<'_, K> {
         let (profile, frame, ids) = if station {
             (c.arg("profile")?, None, c.args.get("holes"))
         } else if c.name == "section" {
-            (
-                c.arg("profile")?,
-                crate::datum::read(c)?,
-                c.args.get("holes"),
-            )
+            (c.arg("profile")?, self.frames.read(c)?, c.args.get("holes"))
         } else {
             (section, None, None)
         };

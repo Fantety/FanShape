@@ -3,7 +3,7 @@
 mod joint;
 mod motion;
 mod solver;
-use crate::datum::{read, vector};
+use crate::datum::{Reader, vector};
 use fanshape_kernel::{
     Point3, Vector3,
     geometry::{Frame, unit},
@@ -102,7 +102,7 @@ fn direction(c: &Call, key: &str) -> Result<Vector3> {
     };
     unit(d).ok_or_else(|| invalid(format!("{key} must be a nonzero direction")))
 }
-fn placement(c: &Call) -> Result<Frame> {
+fn placement(c: &Call, frames: &Reader) -> Result<Frame> {
     if c.args.contains_key("frame") {
         if ["at", "axis", "angle"]
             .iter()
@@ -110,9 +110,7 @@ fn placement(c: &Call) -> Result<Frame> {
         {
             return Err(invalid("use frame or at/axis/angle, not both"));
         }
-        return read(c)
-            .map_err(|e| invalid(e.reason))?
-            .ok_or_else(|| invalid("expected datum"));
+        return frames.read(c)?.ok_or_else(|| invalid("expected datum"));
     }
     Frame::axis_angle(
         point(c, "at")?,
@@ -122,7 +120,7 @@ fn placement(c: &Call) -> Result<Frame> {
     .ok_or_else(|| invalid("invalid rigid pose"))
 }
 impl Mate {
-    fn parse(name: &str, c: &Call, ids: &BTreeMap<&str, usize>) -> Result<Self> {
+    fn parse(name: &str, c: &Call, frames: &Reader, ids: &BTreeMap<&str, usize>) -> Result<Self> {
         let a = ids[c.arg("a")?.symbol()?];
         let b = if c.name == "ground" {
             a
@@ -132,7 +130,7 @@ impl Mate {
         let da = direction(c, "da")?;
         let db = direction(c, "db")?;
         let flip = c.symbol("flip", "false")? == "true";
-        let joint = Joint::parse(c)?;
+        let joint = Joint::parse(c, frames)?;
         let position = match c.name.as_str() {
             "mate_point" => Some(Position::Point),
             "mate_plane" => Some(Position::Offset(da, c.default_num("offset", 0.)?)),
@@ -191,7 +189,7 @@ impl Mate {
     }
 }
 impl Assembly {
-    pub fn solve(d: &Design) -> Result<Option<Self>> {
+    pub fn solve(d: &Design, frames: &Reader) -> Result<Option<Self>> {
         if d.instances.is_empty() {
             return Ok(None);
         }
@@ -210,13 +208,13 @@ impl Assembly {
         let mut poses = vec![];
         for (name, value) in &d.instances {
             let c = value.call()?;
-            poses.push(placement(c).map_err(|e| e.at(c.line, name))?);
+            poses.push(placement(c, frames).map_err(|e| e.at(c.line, name))?);
         }
         let mut mates = vec![];
         let mut grounded = vec![false; names.len()];
         for (name, v) in &d.mates {
             let c = v.call()?;
-            let m = Mate::parse(name, c, &ids).map_err(|e| e.at(c.line, name))?;
+            let m = Mate::parse(name, c, frames, &ids).map_err(|e| e.at(c.line, name))?;
             if m.ground() {
                 grounded[m.a] = true;
             }

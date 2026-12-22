@@ -159,6 +159,7 @@ impl<K: Kernel> Backend for Engine<K> {
             Request::Clear => {
                 self.parts.clear();
                 self.definitions.clear();
+                self.datums.clear();
                 self.assembly = None;
                 Ok(Response::Cleared)
             }

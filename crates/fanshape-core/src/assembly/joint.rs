@@ -89,7 +89,7 @@ impl Coordinate {
     }
 }
 impl Joint {
-    pub fn parse(c: &Call) -> Result<Option<Self>> {
+    pub fn parse(c: &Call, frames: &Reader) -> Result<Option<Self>> {
         let (kind, keys): (_, &[&str]) = match c.name.as_str() {
             "revolute" => (Kind::Revolute, &["angle"]),
             "prismatic" => (Kind::Prismatic, &["travel"]),
@@ -100,9 +100,7 @@ impl Joint {
         };
         let frame = |key: &str| -> Result<Frame> {
             match c.args.get(key) {
-                Some(v) => read(v.call()?)
-                    .map_err(|e| invalid(e.reason))?
-                    .ok_or_else(|| invalid("expected joint datum")),
+                Some(v) => frames.required(v.call()?),
                 None => Ok(Frame::new(ZERO, X, Y).unwrap()),
             }
         };

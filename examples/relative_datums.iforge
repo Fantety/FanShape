@@ -1,0 +1,9 @@
+# Local X of the carrier points along world Y; no world-coordinate arithmetic.
+param reach = 12
+part pin = cyl(2,8)
+let carrier = datum((30,20,10),(0,1,0),(-1,0,0))
+let target = datum_relative(carrier,offset=(reach,0,0),axis=y,angle=90)
+let pin_tip = datum((0,0,8))
+let placement = datum_align(pin_tip,target)
+instance mounted = place(pin,frame=placement)
+mate fixed = ground(mounted)

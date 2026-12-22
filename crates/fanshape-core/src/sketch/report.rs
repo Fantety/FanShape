@@ -9,12 +9,11 @@ impl Sketch {
         let mut curves = json!({});
         for (name, &(i, line)) in &m.points {
             let xy = [s.x[i], s.x[i + 1]];
-            let world = self
+            let definition = self
                 .frame
                 .as_ref()
                 .map_or([xy[0], xy[1], 0.], |f| f.world(xy));
-            points[name] =
-                json!({"line":line,"xy":xy,"world":world,"free":[s.mobile[i],s.mobile[i+1]]});
+            points[name] = json!({"line":line,"xy":xy,"definition":definition,"world":definition,"free":[s.mobile[i],s.mobile[i+1]]});
             if m.projected.contains(name) {
                 points[name]["projected"] = json!(true);
             }
@@ -80,6 +79,7 @@ impl Sketch {
             &[]
         };
         let mut out = json!({
+            "space":"definition", "deprecated_fields":{"points.*.world":"alias of definition; not a solved instance position"},
             "chains":self.chains(), "status":s.status, "dof":s.dof, "rank":s.x.len()-s.dof,
             "components":s.components, "iterations":s.iterations, "points":points, "curves":curves,
             "movable":self.movable(), "references":refs, "equations":equations,
@@ -108,7 +108,14 @@ pub(crate) fn inspect<K: Kernel>(kernel: &K, source: &str, name: &str) -> Result
     let draft = fanshape_lang::sketch_draft(source, name)?;
     let (c, id) = profile_args(draft.call()?)?;
     let cache = Cache::default();
-    let builder = crate::build::Builder::isolated(kernel, &cache, 32768, 0);
+    let mut frames = crate::datum::Reader::default();
+    use crate::build::dependencies::{Step, order};
+    for step in order(&Default::default(), std::iter::once(&draft))? {
+        if let Step::Datum(call) = step {
+            frames.prepare(call)?;
+        }
+    }
+    let builder = crate::build::Builder::isolated(kernel, &frames, &cache, 32768, 0);
     let sketch = Sketch::new(c, &builder).map_err(|e| e.at(c.line, name))?;
     let mut out = sketch.report();
     let contours = sketch.contours(

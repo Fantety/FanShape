@@ -11,7 +11,7 @@ mod region;
 pub(crate) use region::Boundaries;
 mod rigid;
 mod solver;
-use crate::datum::read as read_frame;
+
 use fanshape_kernel::geometry::Frame;
 use fanshape_kernel::{Kernel, Op, TOL};
 use fanshape_lang::{Call, Error, Result, Value, invalid};
@@ -289,7 +289,7 @@ impl Sketch {
         if depth > 16 {
             return Err(Error::new("E_BUDGET", "projection depth exceeds 16"));
         }
-        let frame = read_frame(c)?;
+        let frame = sources.builder.frames.read(c)?;
         let mut model = Model::read(c, frame, sources, depth)?;
         sources
             .builder

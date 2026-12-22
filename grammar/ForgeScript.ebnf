@@ -29,7 +29,8 @@ comment     = "#", { ? any UTF-8 character except LF ? } ;
 sketch_op   = "sketch" | "pt" | "segment" | "sarc" | "scircle" | "region"
               | "sellipse" | "selliptic_arc"
               | "project" | "project_boundary" | "project_edge" ;
-section_op  = "ellipse" | "datum" | "section" | "station" | "path" | "sweep" | "loft" ;
+section_op  = "ellipse" | "datum" | "datum_relative" | "datum_align"
+              | "section" | "station" | "path" | "sweep" | "loft" ;
 shell_op    = "shell" | "faces" ;
 assembly_op = "place" | "ground" | "mate_point" | "mate_plane" | "mate_axis"
             | "mate_parallel" | "mate_angle" | "mate_offset" | joint_op ;
@@ -94,7 +95,17 @@ constraint_op = "fix" | "coincident" | "horizontal" | "vertical"
    Select one even-depth outer contour with region(sketch,id) if ambiguous;
    all directly enclosed holes are included. All unknowns must be constrained. *)
 
-(* datum(origin,[u],[v]), section(profile,[frame],[origin],[u],[v],[holes]);
+(* datum(origin,[u],[v]), datum_relative(base,[offset],[axis],[angle]),
+   datum_align(local,target) all return a datum. A datum has no inferred owner.
+   relative = base * (rotation about base-local axis, then offset in base axes).
+   Defaults: offset=(0,0,0), axis=z, angle=0 degrees, right-handed.
+   align = target * inverse(local): placement taking local to target with
+   all axes agreeing. This is not an assembly constraint or a face-normal flip.
+   let names persist in .iforge and may be used by frame, fa and fb.
+   Datum evaluation is bounded to 128 nested / 4096 distinct calls per resolver.
+   Named datums are validated even if unused. Computed origins remain within
+   +/-1e9 mm. Scene source_datums are consumer-space, not inferred world frames.
+   section(profile,[frame],[origin],[u],[v],[holes]);
    frame is a datum, mutually exclusive with inline origin/u/v.
    path(points,[closed]) has a start and 1..128 tangent line or three-point
    arc segments. Default open. A closed path must explicitly return with G1.
