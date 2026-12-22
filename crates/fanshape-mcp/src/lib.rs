@@ -3,7 +3,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use fanshape_core::session::{Backend, Session};
 use serde_json::{Value, json};
 mod feedback;
-pub use feedback::measurement;
+pub use feedback::{datum_warnings, measurement};
 use std::{
     fs,
     io::{self, BufRead, Write},
@@ -15,8 +15,8 @@ fn tools() -> Value {
     let size = json!({"type":"integer","minimum":128,"maximum":2048});
     let tool = |name: &str, description: &str, properties: Value, required: &[&str]| json!({"name":name,"description":description,"inputSchema":{"type":"object","properties":properties,"required":required,"additionalProperties":false}});
     json!({"tools":[
-    tool("eval","Build parametric parts/assemblies from solids or sketches (full ForgeScript code OR .iforge file). set alone edits params; out exports. mm/deg, Z up. Discover all: inspect topic=core.",json!({"code":string,"file":string,"set":{"type":"object","minProperties":1,"additionalProperties":{"type":"number"}},"out":paths,"view":view,"size":size,"part":string}),&[]),
-    tool("inspect","Read-only summary, lint or query.kind: scene|structure|relations|thickness|features|adjacency|faces|edges|section|distance|interference|assembly|motion|sketch. Active part or external STEP/STP/BREP file (member 1-based). For help use topic alone: core=index, inspection=queries. Exact data: structuredContent.",json!({"file":string,"sha256":{"type":"string","pattern":"^[a-fA-F0-9]{64}$"},"member":{"type":"integer","minimum":1,"maximum":256},"part":string,"lint":{"type":"boolean"},"query":{"type":"object"},"topic":string}),&[]),
+    tool("eval","Build parts/assemblies: full ForgeScript code OR .iforge file. set alone edits params; out exports. mm/deg, Z up. Help: inspect topic=core.",json!({"code":string,"file":string,"set":{"type":"object","minProperties":1,"additionalProperties":{"type":"number"}},"out":paths,"view":view,"size":size,"part":string}),&[]),
+    tool("inspect","Read-only summary, lint or query.kind: scene|datums|dependencies|structure|relations|thickness|features|adjacency|faces|edges|section|distance|interference|assembly|motion|sketch. Active or STEP/STP/BREP (member 1-based). topic alone: core=index, inspection=queries. Data: structuredContent.",json!({"file":string,"sha256":{"type":"string","pattern":"^[a-fA-F0-9]{64}$"},"member":{"type":"integer","minimum":1,"maximum":256},"part":string,"lint":{"type":"boolean"},"query":{"type":"object"},"topic":string}),&[]),
     tool("tx","Session checkpoint/rollback require tag; undo/reset omit tag.",json!({"action":{"enum":["checkpoint","rollback","undo","reset"]},"tag":string}),&["action"]),
     tool("export","Save full .iforge; exact STEP/BREP, STL mesh or inline PNG for all or one part/instance.",json!({"paths":paths,"part":string,"view":view,"size":size}),&["paths"])
     ]})
@@ -70,7 +70,7 @@ fn feedback(name: &str, data: &Value) -> String {
     } else {
         match name {
             "inspect" if data["parts"].is_object() => feedback::summary(data),
-            "inspect" => return feedback::inspect(data).unwrap_or_else(|| data.to_string()),
+            "inspect" => feedback::inspect(data).unwrap_or_else(|| data.to_string()),
             "eval" => feedback::build(data),
             "tx" if data["checkpoint"].is_string() => {
                 format!("rev={rev} checkpoint {} (session only)", data["checkpoint"])
@@ -87,6 +87,7 @@ fn feedback(name: &str, data: &Value) -> String {
             _ => return data.to_string(),
         }
     };
+    text.push_str(&datum_warnings(data));
     if let Some(paths) = data.get("exports") {
         text.push_str(&format!("\nexports {paths}"));
     }

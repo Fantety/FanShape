@@ -37,6 +37,15 @@ pub enum RelationType {
     Thickness,
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DependencyDirection {
+    Upstream,
+    Downstream,
+    #[default]
+    Both,
+}
+
 fn page_size() -> usize {
     32
 }
@@ -123,6 +132,25 @@ pub enum Query {
     Assembly {},
     /// Agent-oriented scene graph with stable frames and semantic anchors.
     Scene {},
+    Datums {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        instance: Option<String>,
+        #[serde(default)]
+        offset: usize,
+        #[serde(default = "page_size")]
+        limit: usize,
+    },
+    Dependencies {
+        name: String,
+        #[serde(default)]
+        direction: DependencyDirection,
+        #[serde(default)]
+        offset: usize,
+        #[serde(default = "page_size")]
+        limit: usize,
+    },
     Motion(Motion),
     Edges {},
     Section {
@@ -183,7 +211,9 @@ impl Query {
             Self::Relations {
                 id: Some(ref id), ..
             } if id.trim().is_empty() => Err(invalid("expected nonempty relation id")),
-            Self::Relations { limit, .. }
+            Self::Datums { limit, .. }
+            | Self::Dependencies { limit, .. }
+            | Self::Relations { limit, .. }
             | Self::Features { limit, .. }
             | Self::Adjacency { limit, .. }
                 if !(1..=128).contains(&limit) =>
@@ -479,6 +509,9 @@ mod tests {
             json!("edges"),
             json!({"kind":"assembly"}),
             json!({"kind":"scene"}),
+            json!({"kind":"datums"}),
+            json!({"kind":"datums","name":"seat","instance":"a"}),
+            json!({"kind":"dependencies","name":"s","direction":"downstream","offset":2}),
             json!({"kind":"motion","steps":2,"duration":1,"drives":[{"joint":"j","coordinate":"travel","from":0,"rate":2}]}),
             json!("faces"),
             json!("section"),
@@ -514,6 +547,9 @@ mod tests {
             json!({"kind":"thickness","samples":257}),
             json!({"kind":"thickness","face":0}),
             json!({"kind":"scene","unique":true}),
+            json!({"kind":"datums","limit":0}),
+            json!({"kind":"dependencies","name":"n","direction":"none"}),
+            json!({"kind":"datums","part":"p"}),
             json!({"kind":"edges","length":3}),
             json!({"kind":"features","limit":129}),
             json!({"kind":"features","type":"mounts"}),

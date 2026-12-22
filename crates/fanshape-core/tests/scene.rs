@@ -164,6 +164,10 @@ fn scene_budget_is_explicit_and_can_be_recovered_by_focusing() {
         .inspect(None, false, Some(&json!({"kind":"scene"})))
         .unwrap_err();
     assert_eq!(error.code, "E_BUDGET");
+    let direct = e
+        .inspect(None, false, Some(&json!({"kind":"datums"})))
+        .unwrap();
+    assert!(direct["entries"].is_object());
     let focused = scene(&e, Some("p0"));
     assert_eq!(focused["objects"].as_object().unwrap().len(), 1);
     verify_selectors(&e, "p0", &focused["objects"]["p0"]);

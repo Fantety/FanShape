@@ -1,5 +1,6 @@
 //! Datum expressions map a local frame to the coordinate space of their consumer.
 //! Space metadata is advisory: it never changes the numeric transform.
+mod inspect;
 mod usage;
 use fanshape_kernel::{Point3, geometry::Frame};
 use fanshape_lang::{Call, Error, Result, Value, invalid};

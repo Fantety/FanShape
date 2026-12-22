@@ -18,7 +18,7 @@ Use the bundled CLI for independent jobs or the four MCP tools for a live design
 | `features` | Machine holes, counterbores, countersinks, slots and pockets; shell, fillet or chamfer | [Insert](examples/machined-insert.iforge), [tray](examples/shell-tray.iforge) |
 | `patterns` | Linear, rectangular and radial arrays; move, rotate, mirror and align | [Flange](examples/flange.iforge) |
 | `selectors` | Select edges and faces by geometry, direction, dimensions or edge history | [Cover](examples/projected-cover.iforge) |
-| `scene` | World/object frames, source datums, semantic anchors and assembly relationships | [Agent reference](docs/Agent.md) |
+| `scene` | World/object frames, datums, dependencies, anchors and assembly relationships | [Agent reference](docs/Agent.md) |
 | `assembly` | Reuse definitions, place instances, ground and mate, check poses, free motion and redundancy | [Fixture](examples/fixture.iforge) |
 | `motion` | Revolute, prismatic, cylindrical, spherical and planar joints, limits, synchronized drives and sampled interference | [Lever](examples/indexing-lever.iforge), [stage](examples/linear-stage.iforge) |
 | `inspection` | Read active or external geometry; recognize features, inspect adjacency, faces, edges and sections; measure active pairs | [Mating plate](examples/mating-plate.iforge) |
@@ -87,3 +87,7 @@ Start the bundled executable with `mcp` over stdio. Keep the same connection; us
 - `.iforge` always saves the whole source. Only geometry and previews honor `part`. Re-export `stale` paths as needed. On `E_EXPORT` check `revision`, `state_changed`, `exports` and `failures`: the model may have committed. Retry only failed targets with `export` in the same session; on CLI reopen the saved revision or reproduce its inputs and overrides.
 
 For detailed constraints and request examples see [ForgeScript](docs/ForgeScript.md), [grammar](grammar/ForgeScript.ebnf), [Agent protocol](docs/Agent.md) and [examples](examples/). Use supported ForgeScript operations, not arbitrary Python or FCStd editing.
+
+### Check coordinate space before reuse
+
+Use `datum(...,space=part,owner=pin)` for definition interfaces, `space=instance,owner=pin_a` for occurrence-local interfaces, and `space=world` for world targets. Inspect `datum_warnings` even on success. No warning changes the geometry. Use `inspect` with `{"kind":"datums","name":"tip","instance":"pin_a"}` inside `query` for a verified solved projection; follow `{"kind":"dependencies","name":"tip"}` to review owners and consumers. Never infer a world pose from a draft sketch's legacy `world` alias (use `definition`) or an ungrounded placement seed.

@@ -332,6 +332,10 @@ fn main() -> ExitCode {
                 p["area"].as_f64().unwrap_or_default()
             );
         }
+        let warnings = fanshape_mcp::datum_warnings(&result);
+        if !warnings.is_empty() {
+            eprintln!("{}", warnings.trim_start());
+        }
         if let Some(reports) = result["validation"].as_object() {
             for (part, report) in reports {
                 if let Some(warnings) = report["warnings"].as_array() {

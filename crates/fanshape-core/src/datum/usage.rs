@@ -150,6 +150,19 @@ impl Audit {
 
 pub(crate) fn audit(d: &Design, reader: &Reader) -> Result<(Vec<Json>, Vec<Reference>)> {
     let mut audit = Audit::default();
+    // Direct source use (including base/local/target and shared profiles) is
+    // distinct from an eventual concrete part or joint consumption site.
+    for e in &d.graph.edges {
+        if e.kind == "depends_on" && d.datums.contains_key(&e.to) {
+            audit.uses.push(Reference {
+                from: e.to.clone(),
+                to: e.from.clone(),
+                line: e.line,
+                path: e.path.clone(),
+                kind: "consumed_by",
+            });
+        }
+    }
     for (name, v) in &d.instances {
         audit.check(d, reader, name, v.call()?, "", "frame")?;
     }

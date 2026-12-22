@@ -66,7 +66,7 @@
 - `semantic_anchors` 中 `mounting_face` 只表示平面候选，含任意倾斜平面；不因朝向 +Z 就推断安装意图。`cylindrical_axis` 使用解析轴上点，不使用可能偏离轴线的曲面质心。孔、凸台、轴颈和局部圆柱壁暂不据此强行分类；`confidence=candidate`、`intent_verified=false`。平面法向有向，圆柱轴无向；候选 `datum` 的横向 `u/v` 为算法生成，不代表加工或装配方向。
 - `selector` 是可直接作为 `inspect.query` 使用的完整 `faces` 查询（方向为数值向量）。`resolution` 用同一面匹配器计算候选数、`unique/ambiguous` 状态，列出面积、质心、半径及环数等区别证据，不静默选第一个。
 - 只有实际能区分当前候选时才返回 `refined_selector`，其 `unique=true`；改参后仍须重新解析。多个同规格孔的粗选择器通常歧义，不能以半径相同就断言同一接口。
-- `source_datums.entries` 返回可复用的源 `let` 名及解析基准；其 `space=consumer_defined`，不是自动推断的世界坐标，详见文末命名基准说明。
+- `source_datums.entries` 返回可复用的源 `let` 名及解析基准；检查逐项 `space` 与 `owner`，默认 `consumer_defined` 不是世界坐标，详见文末命名基准说明。
 - `relationships` 展开源命名配合，包含 `id`、`kind`、`endpoints`、源行、残差、秩增量及运动副证据。聚焦时只返回直接相关配合，其另一端可能不在 `objects`；需要时查询完整场景。配合满足不代表接触或无干涉。
 
 最小工作流：
@@ -332,6 +332,19 @@ MCP 的 `content` 文本是便于决策的摘要，可能舍入、只列前几�
 
 查询 `profiles` 主题获取 `datum`、`datum_relative(base,offset?,axis?,angle?)` 和 `datum_align(local,target)` 的最小签名。命名基准保存在 `.iforge`，可作为 `place`、草图、截面 `frame` 或运动副 `fa/fb` 的输入。局部偏置和转轴属于 base，而不是世界或旋转后的子轴；完整对齐默认三轴同向，不会猜测面对面安装意图。
 
-`scene.source_datums.entries` 的键就是可复用的源 `let` 名，包含 `frame/operation/source_line`；`space=consumer_defined` 明确其空间由消费位置决定，不能把任意源基准当作世界位姿。`part` 聚焦仍包含所有源基准。世界位姿继续读取 `objects[name].frame`。`datum_align` 不建立动态关系，未固定实例仍可能被装配求解移动；需要动态关系时显式建立运动副。参见 [ForgeScript 基准说明](ForgeScript.md#命名基准局部偏置与接口对齐) 与 [示例](../examples/relative_datums.iforge)。
+`scene.source_datums.entries` 的键就是可复用的源 `let` 名，包含 `frame/operation/source_line`；未标注的 `space=consumer_defined` 表示空间由消费位置决定，不能把任意源基准当作世界位姿。`part` 聚焦仍包含所有源基准。世界位姿继续读取 `objects[name].frame`。`datum_align` 不建立动态关系，未固定实例仍可能被装配求解移动；需要动态关系时显式建立运动副。参见 [ForgeScript 基准说明](ForgeScript.md#命名基准局部偏置与接口对齐) 与 [示例](../examples/relative_datums.iforge)。
 
 草图草稿请读取 `points.*.definition`（定义坐标），不要将旧 `world` 别名当作已求解实例坐标。
+
+## 基准与直接依赖（活动设计）
+
+```jsonl
+{"query":{"kind":"datums","name":"pin_tip","instance":"mounted"}}
+{"query":{"kind":"dependencies","name":"pin_tip","direction":"both"}}
+```
+
+`datums` 的 `name`、`instance` 都可省略。读取 `entries[name]` 中的 `frame`、`space`、`owner`、`mapping_from`、`source_line`、`declaration_line`、`alias_of`。仅对匹配的零件或实例局部基准执行 `world_frame = 求解后实例位姿 × frame`；世界基准直接返回原值，不绑定或所有者不匹配时不猜测位置，检查 `projection.status`。只读，不写回求解器。适用于多实例、非轴对齐或已被运动副移动的实例，不扫描场景拓扑。
+
+`dependencies` 要求声明名，`direction=upstream|downstream|both`（默认 both）。`depends_on`、`alias_of`、`owned_by` 从声明指向输入；`consumed_by` 指向消费位置，`projects_through` 指向适用实例。所有者和投影不是几何依赖。两个查询使用 `offset` 和 `limit`（默认 32，1–128），分别分页名称、直接边，基准条目各预览最多 32 条关联。都不用外层 `part`。
+
+`eval`、增量编辑和检查结果的 `datum_warnings` 不改变 `valid` 或数值。`W_DATUM_SPACE_MISMATCH` 和 `W_DATUM_OWNER_MISMATCH` 标出错配位置，`W_DATUM_MIXED_USAGE` 指示未标注的共享输入被用于不同空间，`W_DATUM_SPACE_UNSPECIFIED` 汇总未标注消费，`W_DATUM_SEED_ONLY` 提醒未固定的对齐位姿不是动态约束。依据实际设计意图自行修订；不要机械地将所有基准标成世界空间。

@@ -340,3 +340,84 @@ mate fix=ground(a);mate rail=prismatic(a,b,fa=base,fb=cap,travel=2)";
         assert_eq!(err.code, code);
     }
 }
+
+#[test]
+fn projection_requires_compatible_occurrence_and_uses_solved_not_seed_pose() {
+    let mut s = Session::new(engine());
+    let code = "param stroke=6
+part p=box(2,3,4)
+let tip=datum((1,0,2),space=part,owner=p)
+let local=datum_relative(tip,offset=(stroke/2,0,0),angle=32)
+let only=datum((1,2,3),space=instance,owner=b)
+let other=datum((3,4,5))
+instance a=place(p,at=(4,5,6),axis=(1,2,3),angle=42)
+instance b=place(p,at=(99,0,0))
+mate fix=ground(a)
+mate guide=prismatic(a,b,travel=stroke)";
+    let result = s.call("eval", json!({"code":code}));
+    assert_eq!(result["valid"], true, "{result}");
+    let query = json!({"query":{"kind":"datums","instance":"b"}});
+    let data = s.call("inspect", query.clone());
+    let entries = &data["entries"];
+    let scene = s.call("inspect", json!({"query":"scene"}));
+    let pose = frame(&scene["objects"]["b"]["frame"]);
+    assert_ne!(pose.origin(), [99., 0., 0.]);
+    same_frame(
+        frame(&entries["local"]["world_frame"]),
+        pose.compose(frame(&entries["local"]["frame"])),
+    );
+    assert!(entries["other"].get("world_frame").is_none());
+    assert!(entries["only"]["world_frame"].is_object());
+    let a = s.call(
+        "inspect",
+        json!({"query":{"kind":"datums","instance":"a","name":"only"}}),
+    );
+    assert!(a["entries"]["only"].get("world_frame").is_none());
+    assert_eq!(
+        a["entries"]["only"]["projection"]["status"],
+        "owner_mismatch"
+    );
+    let graph = s.call(
+        "inspect",
+        json!({"query":{"kind":"dependencies","name":"tip"}}),
+    );
+    let edges = graph["edges"].as_array().unwrap();
+    assert_eq!(
+        edges
+            .iter()
+            .filter(|e| e["kind"] == "projects_through")
+            .count(),
+        2
+    );
+    assert!(
+        edges
+            .iter()
+            .any(|e| e["kind"] == "owned_by" && e["to"] == "p")
+    );
+    assert!(
+        edges
+            .iter()
+            .any(|e| e["kind"] == "consumed_by" && e["to"] == "local")
+    );
+    let one = s.call(
+        "inspect",
+        json!({"query":{"kind":"dependencies","name":"tip","direction":"upstream","limit":1}}),
+    );
+    assert_eq!(one["total"], 1);
+    assert_eq!(one["edges"][0]["kind"], "owned_by");
+    let page = s.call(
+        "inspect",
+        json!({"query":{"kind":"datums","offset":1,"limit":1}}),
+    );
+    assert_eq!(page["total"], 4);
+    assert_eq!(page["entries"].as_object().unwrap().len(), 1);
+    assert_eq!(s.call("inspect", query.clone()), data);
+    let edit = s.call("eval", json!({"set":{"stroke":11}}));
+    assert_eq!(edit["rebuilt"], json!([]));
+    assert_ne!(
+        s.call("inspect", query.clone())["entries"]["local"]["world_frame"],
+        entries["local"]["world_frame"]
+    );
+    s.call("tx", json!({"action":"undo"}));
+    assert_eq!(s.call("inspect", query)["entries"], *entries);
+}

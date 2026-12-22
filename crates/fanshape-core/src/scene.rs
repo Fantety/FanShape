@@ -153,13 +153,16 @@ impl<K: Kernel> Engine<K> {
             }},
             "objects":objects,"relationships":[],
             "source_datums":{
-                "space":"consumer_defined","frame_mapping":"datum_to_consumer",
+                "space":if self.datums.values().all(|d|d.resolved.target==crate::datum::Space::ConsumerDefined){"consumer_defined"}else{"per_entry"},
+                "frame_mapping":"datum_to_consumer",
                 "entries":self.datums
             },
+            "source_graph":{"declarations":self.sources.nodes.len(),"edges":self.sources.edges.len(),"query":"dependencies"},
+            "datum_warnings":self.datum_warnings,
             "limitations":["source-named parts and instances only; nested subassemblies are not supported",
                 "anchors are read-only geometric evidence, not ForgeScript persistent references",
                 "axis-aligned bounding boxes are not principal axes",
-                "source datums have no inferred owner; frame consumers define their coordinate space",
+                "check each space/owner; use datums with instance for solved world projection",
                 "datum_align gives a placement seed, not a dynamic assembly constraint"]
         });
         if let Some(scene) = &self.assembly {

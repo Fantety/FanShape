@@ -153,6 +153,32 @@ fn features(data: &Value, items: &[Value]) -> String {
     lines.join("\n")
 }
 
+pub fn datum_warnings(data: &Value) -> String {
+    let Some(warnings) = data["datum_warnings"].as_array() else {
+        return String::new();
+    };
+    let mut text = String::new();
+    for w in warnings.iter().take(6) {
+        text.push_str(&format!(
+            "\nwarning {} {} at {}.{} line={} actual={} expected={}",
+            w["code"].as_str().unwrap_or_default(),
+            w["datum"].as_str().unwrap_or("inline"),
+            w["consumer"].as_str().unwrap_or_default(),
+            w["path"].as_str().unwrap_or_default(),
+            w["consumer_line"],
+            w["actual"],
+            w["expected"]
+        ));
+    }
+    if warnings.len() > 6 {
+        text.push_str(&format!(
+            "\n{} datum warnings; see datum_warnings for details",
+            warnings.len()
+        ));
+    }
+    text
+}
+
 fn warnings(text: &mut String, data: &Value) {
     if let Some(reports) = data["validation"].as_object() {
         for (part, report) in reports {
@@ -364,6 +390,49 @@ pub(super) fn assembly(data: &Value) -> String {
     text
 }
 pub(super) fn inspect(data: &Value) -> Option<String> {
+    if data["schema"] == "fanshape.datums.v1" {
+        let entries = data["entries"].as_object()?;
+        let mut text = format!(
+            "datums {} of {} (mm); world_frame uses solved poses only for compatible local owners",
+            entries.len(),
+            data["total"]
+        );
+        for (n, v) in entries.iter().take(8) {
+            text.push_str(&format!(
+                "\n{n} {} owner={} origin={}",
+                v["space"].as_str()?,
+                v["owner"].as_str().unwrap_or("-"),
+                vector(&v["frame"]["origin"])
+            ));
+            if v["world_frame"].is_object() {
+                text.push_str(&format!(" world={}", vector(&v["world_frame"]["origin"])));
+            }
+            if let Some(status) = v["projection"]["status"].as_str() {
+                text.push_str(&format!(" {status}"));
+            }
+        }
+        return Some(text);
+    }
+    if data["schema"] == "fanshape.dependencies.v1" {
+        let edges = data["edges"].as_array()?;
+        let mut text = format!(
+            "dependencies {}: {} of {} direct edges",
+            data["name"].as_str()?,
+            edges.len(),
+            data["total"]
+        );
+        for e in edges.iter().take(8) {
+            text.push_str(&format!(
+                "\n{} {} {} {} line={}",
+                e["from"].as_str()?,
+                e["kind"].as_str()?,
+                e["to"].as_str()?,
+                e["path"].as_str()?,
+                e["line"]
+            ));
+        }
+        return Some(text);
+    }
     if data["schema"] == "fanshape.scene.v1" {
         let objects = data["objects"].as_object()?;
         let relationships = data["relationships"].as_array()?;
@@ -391,7 +460,7 @@ pub(super) fn inspect(data: &Value) -> Option<String> {
             .as_object()
             .filter(|d| !d.is_empty())
         {
-            text.push_str(&format!("\n{} source datums: reuse let names as frame/fa/fb; consumer-space, not inferred world poses. datum_align is not a dynamic constraint.", datums.len()));
+            text.push_str(&format!("\n{} source datums: check space/owner before reuse; consumer-space defaults are not inferred world poses. Inspect datums with instance for solved projections. datum_align is not a dynamic constraint.", datums.len()));
         }
         text.push_str("\nUse structuredContent semantic_anchors selectors with inspect part; re-resolve after edits. Candidates do not certify mounting or fit intent.");
         return Some(text);

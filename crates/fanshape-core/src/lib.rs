@@ -6,7 +6,10 @@ mod external;
 mod numeric;
 mod query;
 mod scene;
-pub use query::{AnalysisMode, Axis, Drive, FaceQuery, FeatureType, Motion, Query, RelationType};
+pub use query::{
+    AnalysisMode, Axis, DependencyDirection, Drive, FaceQuery, FeatureType, Motion, Query,
+    RelationType,
+};
 use session::BuildReport;
 mod sketch;
 mod validation;
@@ -336,12 +339,31 @@ impl<K: Kernel> Engine<K> {
                     reports.insert(n, solid.report().clone());
                 }
             }
-            return Ok(json!({"parts": data,"validation":reports, "lint": lint}));
+            let mut report = json!({"parts": data,"validation":reports, "lint": lint});
+            if !self.datum_warnings.is_empty() {
+                report["datum_warnings"] = json!(self.datum_warnings);
+            }
+            return Ok(report);
         };
         if lint {
             return Err(invalid("use lint and query in separate requests"));
         }
         match q {
+            Query::Datums { .. } | Query::Dependencies { .. } if part.is_some() => Err(invalid(
+                "use query.name and optional datums.instance instead of part",
+            )),
+            Query::Datums {
+                name,
+                instance,
+                offset,
+                limit,
+            } => self.datum_inspect(name.as_deref(), instance.as_deref(), offset, limit),
+            Query::Dependencies {
+                name,
+                direction,
+                offset,
+                limit,
+            } => self.dependency_inspect(&name, direction, offset, limit),
             Query::Motion(request) => {
                 if part.is_some() {
                     return Err(invalid("motion uses instances instead of part"));

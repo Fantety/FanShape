@@ -71,7 +71,12 @@ impl SourceGraph {
                     }
                     Kind::List(items) => {
                         for (i, item) in items.iter().enumerate() {
-                            pending.push((item, format!("{path}[{i}]")));
+                            let suffix = if matches!(item.kind, Kind::Call(..) | Kind::Binary(..)) {
+                                "."
+                            } else {
+                                ""
+                            };
+                            pending.push((item, format!("{path}[{i}]{suffix}")));
                         }
                     }
                     Kind::Binary(op, a, b) => {

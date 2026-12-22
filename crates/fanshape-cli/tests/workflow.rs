@@ -2167,3 +2167,55 @@ fn datum_depth_budget_is_independent_of_names_and_consumers_in_worker() {
         assert_eq!(failed["revision"], response["revision"]);
     }
 }
+
+#[test]
+fn datum_graph_warnings_and_projection_are_visible_across_protocols() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut m = Mcp::new(dir.path());
+    let code = "param reach=9;part p=box(2,3,4);let f=datum((reach,0,0),space=part,owner=p);instance a=place(p,frame=f);mate fix=ground(a)";
+    let r = m.rpc(
+        "tools/call",
+        json!({"name":"eval","arguments":{"code":code,"out":["d.iforge"]}}),
+    );
+    assert_eq!(r["isError"], false);
+    assert!(
+        r["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("W_DATUM_SPACE_MISMATCH")
+    );
+    let cli = Command::new(EXE)
+        .current_dir(dir.path())
+        .args(["eval", "d.iforge"])
+        .output()
+        .unwrap();
+    assert!(cli.status.success());
+    assert!(String::from_utf8_lossy(&cli.stderr).contains("W_DATUM_SPACE_MISMATCH"));
+    for q in [
+        json!({"kind":"datums","instance":"a"}),
+        json!({"kind":"dependencies","name":"f"}),
+    ] {
+        let data = m.call("inspect", json!({"query":q}));
+        assert!(data["schema"].is_string(), "{data}");
+        let cli = Command::new(EXE)
+            .current_dir(dir.path())
+            .args(["inspect", "d.iforge", "--query", &q.to_string(), "--json"])
+            .output()
+            .unwrap();
+        assert!(cli.status.success());
+        assert_eq!(serde_json::from_slice::<Json>(&cli.stdout).unwrap(), data);
+    }
+    let delta = m.call("eval", json!({"set":{"reach":13}}));
+    assert_eq!(
+        delta["datum_warnings"],
+        r["structuredContent"]["datum_warnings"]
+    );
+    let q = json!({"query":{"kind":"datums","instance":"a"}});
+    let original = m.call("inspect", q.clone());
+    stop_test_worker(&m);
+    assert_eq!(
+        m.call("eval", json!({"set":{"reach":18}}))["error"]["code"],
+        "E_KERNEL"
+    );
+    assert_eq!(m.call("inspect", q), original);
+}
