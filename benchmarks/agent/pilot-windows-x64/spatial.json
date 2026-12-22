@@ -1,0 +1,263 @@
+{
+  "schema": "fanshape.agent-benchmark.v1",
+  "contract": {
+    "suite": "spatial",
+    "hash": "3b33736cb8f4e12bb6f7934a6f272f0f35838b4407472ce6e94b0397a714d59b",
+    "model": "gpt-6.3-astra",
+    "settings": "reasoning=xhigh;nonblind=same-thread;sampling=host-default",
+    "mode": "interactive",
+    "driverHash": null,
+    "budget": 8,
+    "repeat": 1
+  },
+  "executableSha256": "694484eafd533059ae438faf5c41a84fdce6044a1c907c96d742b29d7f262f10",
+  "rows": [
+    {
+      "id": "typed-tip",
+      "round": 1,
+      "type": "read",
+      "turns": [
+        {
+          "action": {
+            "name": "inspect",
+            "arguments": {
+              "query": {
+                "kind": "datums",
+                "name": "tip",
+                "instance": "arm"
+              }
+            }
+          },
+          "revision": 1,
+          "error": null,
+          "warnings": [],
+          "valid": false,
+          "textBytes": 177,
+          "structuredBytes": 774,
+          "replyHash": "ff8e98be9cd191028c65eebea4f57a39c2a7b248cddb479058ba1e9e541cbdef"
+        }
+      ],
+      "attempts": [],
+      "textBytes": 177,
+      "structuredBytes": 774,
+      "observedBytes": 2286,
+      "queries": 1,
+      "taskHash": "3a01b7635f3a48b9d9c26a58e23e608126b0cf3b80590de47bb0f68a41e07ea8",
+      "stop": "finish",
+      "answer": {
+        "point": [
+          19.661570155901476,
+          -3.334079019503954,
+          26.335529294368808
+        ],
+        "normal": [
+          0.4032405345211304,
+          -0.07021468523705023,
+          0.9123962786509899
+        ]
+      },
+      "calls": 1,
+      "failures": [],
+      "spaceError": false,
+      "passed": true
+    },
+    {
+      "id": "seat-owner",
+      "round": 1,
+      "type": "repair",
+      "turns": [
+        {
+          "action": {
+            "name": "inspect",
+            "arguments": {
+              "query": {
+                "kind": "dependencies",
+                "name": "seat",
+                "direction": "both"
+              }
+            }
+          },
+          "revision": 1,
+          "error": null,
+          "warnings": [
+            "W_DATUM_OWNER_MISMATCH"
+          ],
+          "valid": false,
+          "textBytes": 372,
+          "structuredBytes": 869,
+          "replyHash": "c075dabd3e9b5e1090e61bb9d6eac7a9f4c8f8d0a472e98f9f7ce7d3cf1c1c18"
+        },
+        {
+          "action": {
+            "name": "eval",
+            "arguments": {
+              "code": "param travel=13\npart rod=cyl(2,8,z0=0)\ninstance a=place(rod,at=(10,0,2))\ninstance b=place(rod,at=(80,0,0))\nlet end=datum((0,0,4),space=instance,owner=b)\nlet seat=end\nmate anchor=ground(a)\nmate guide=prismatic(a,b,fb=seat,travel=travel)"
+            }
+          },
+          "revision": 2,
+          "error": null,
+          "warnings": [],
+          "valid": true,
+          "textBytes": 246,
+          "structuredBytes": 948,
+          "replyHash": "7f538d619d430f72cafd204282d4c25a05d2d4ed3086fa5647f954faf7db2ed4"
+        },
+        {
+          "action": {
+            "name": "inspect",
+            "arguments": {
+              "query": {
+                "kind": "datums",
+                "name": "seat",
+                "instance": "b"
+              }
+            }
+          },
+          "revision": 2,
+          "error": null,
+          "warnings": [],
+          "valid": false,
+          "textBytes": 159,
+          "structuredBytes": 679,
+          "replyHash": "bbeb5dd4f78cdd5e6a39823aba33e9a1fbd155af0ecc8868dcf58c3206eea1cb"
+        }
+      ],
+      "attempts": [
+        {
+          "valid": true,
+          "error": null,
+          "warnings": [],
+          "passed": true,
+          "spaceError": false,
+          "failures": []
+        }
+      ],
+      "textBytes": 777,
+      "structuredBytes": 2496,
+      "observedBytes": 7114,
+      "queries": 2,
+      "taskHash": "7620e4ad27e74f41c27970f73f0ced594f4f49d45ca60b06cfe4cdc9f1878888",
+      "stop": "finish",
+      "answer": null,
+      "calls": 3,
+      "passed": true
+    },
+    {
+      "id": "persistent-bore",
+      "round": 1,
+      "type": "repair",
+      "turns": [
+        {
+          "action": {
+            "name": "eval",
+            "arguments": {
+              "code": "param pitch=13\nparam bore=6\nparam thickness=10\npart plate=box(60,40,thickness)|hole(d=bore,at=[(-pitch,0),(pitch,0)])\nlet top_face=datum_plane(plate,faces(normal=z),u=x)\nlet seat=datum_axis(plate,faces(type=cylinder,axis=z,radius=bore/2,x=pitch),u=x)"
+            }
+          },
+          "revision": 1,
+          "error": null,
+          "warnings": [],
+          "valid": true,
+          "textBytes": 68,
+          "structuredBytes": 556,
+          "replyHash": "b4f5d07c895584436733deda995bc8aea48ad1154bc57e5e5fc1e21ed816d730"
+        },
+        {
+          "action": {
+            "name": "inspect",
+            "arguments": {
+              "query": {
+                "kind": "datums"
+              }
+            }
+          },
+          "revision": 1,
+          "error": null,
+          "warnings": [],
+          "valid": false,
+          "textBytes": 210,
+          "structuredBytes": 1925,
+          "replyHash": "1d48e0454f264a2a25c21b6e685a30a5ea6bf02d6952d7282c59049d0325ce48"
+        }
+      ],
+      "attempts": [
+        {
+          "valid": true,
+          "error": null,
+          "warnings": [],
+          "passed": true,
+          "spaceError": false,
+          "failures": []
+        }
+      ],
+      "textBytes": 278,
+      "structuredBytes": 2481,
+      "observedBytes": 6189,
+      "queries": 1,
+      "taskHash": "093eb0051d3528263cd700bbddf878aa2231670fdcb3e87b24ff85e6a608b8d4",
+      "stop": "finish",
+      "answer": null,
+      "calls": 2,
+      "passed": true
+    }
+  ],
+  "summary": {
+    "tasks": {
+      "count": 3,
+      "total": 3,
+      "rate": 1
+    },
+    "firstBuild": {
+      "count": 2,
+      "total": 2,
+      "rate": 1
+    },
+    "finalBuild": {
+      "count": 2,
+      "total": 2,
+      "rate": 1
+    },
+    "seededRepair": {
+      "count": 2,
+      "total": 2,
+      "rate": 1
+    },
+    "selfRepair": {
+      "count": 0,
+      "total": 0,
+      "rate": null
+    },
+    "readAnswer": {
+      "count": 1,
+      "total": 1,
+      "rate": 1
+    },
+    "spatialMisuse": {
+      "count": 0,
+      "total": 2,
+      "rate": 0
+    },
+    "spatialReadError": {
+      "count": 0,
+      "total": 1,
+      "rate": 0
+    },
+    "warnings": {
+      "count": 0,
+      "total": 2,
+      "rate": 0
+    },
+    "mismatchWarnings": {
+      "count": 0,
+      "total": 2,
+      "rate": 0
+    },
+    "totalCalls": 6,
+    "queries": 4,
+    "queriesPerTask": 1.3333333333333333,
+    "textBytes": 1232,
+    "structuredBytes": 5751,
+    "observedBytes": 15589,
+    "exhausted": 0
+  }
+}

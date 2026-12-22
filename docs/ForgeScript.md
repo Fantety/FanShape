@@ -59,7 +59,7 @@ mate seat = mate_plane(lower,upper,z,(0,0,-1),(0,0,2),(0,0,-2),offset=gap)
 
 | 调用 | 含义 |
 |---|---|
-| `datum(origin,u?,v?,space?,owner?)` | 原点和正交的局部 X/Y 轴；缺省轴为标准 X/Y，Z 为 `u × v` |
+| `datum(origin,u?,v?,space?,owner?)` | 原点和正交的局部 X/Y 轴；`u`、`v` 用三元向量（如 `u=(0,1,0),v=(0,0,1)`），不接受轴名缩写；缺省轴为标准 X/Y，Z 为 `u × v` |
 | `datum_relative(base,offset?,axis?,angle?)` | 相对基准；`offset=(0,0,0)`、`axis=z`、`angle=0` 为缺省值 |
 | `datum_align(local,target)` | 求取将 `local` 接口完整对齐到 `target` 的刚体放置基准 |
 | `datum_plane(part,selector,u?)` | 定义空间中的唯一平面，原点取面积质心，Z 为有向外法向 |

@@ -332,6 +332,8 @@ MCP 的 `content` 文本是便于决策的摘要，可能舍入、只列前几�
 
 查询 `profiles` 主题获取 `datum`、`datum_relative(base,offset?,axis?,angle?)` 和 `datum_align(local,target)` 的最小签名。命名基准保存在 `.iforge`，可作为 `place`、草图、截面 `frame` 或运动副 `fa/fb` 的输入。局部偏置和转轴属于 base，而不是世界或旋转后的子轴；完整对齐默认三轴同向，不会猜测面对面安装意图。
 
+`datum` 的 `u`、`v` 必须写成三元向量。例如用 `datum((30,32,10),u=(0,1,0),v=(0,0,1),space=world)` 表示局部 +X 朝世界 +Y、局部 +Z 朝世界 +X。不要把 `datum_plane`、`datum_axis` 允许的 `u=x` 轴名缩写套到 `datum` 上。
+
 `scene.source_datums.entries` 的键就是可复用的源 `let` 名，包含 `frame/operation/source_line`；未标注的 `space=consumer_defined` 表示空间由消费位置决定，不能把任意源基准当作世界位姿。`part` 聚焦仍包含所有源基准。世界位姿继续读取 `objects[name].frame`。`datum_align` 不建立动态关系，未固定实例仍可能被装配求解移动；需要动态关系时显式建立运动副。参见 [ForgeScript 基准说明](ForgeScript.md#命名基准局部偏置与接口对齐) 与 [示例](../examples/relative_datums.iforge)。
 
 草图草稿请读取 `points.*.definition`（定义坐标），不要将旧 `world` 别名当作已求解实例坐标。

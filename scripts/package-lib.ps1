@@ -24,6 +24,11 @@ function Get-ProjectFiles($Root, $Assets, $Template) {
     Get-Item -Force -LiteralPath "$Root/.gitattributes", "$Root/.gitignore", "$Root/AGENTS.md", "$Root/Cargo.toml", "$Root/Cargo.lock"
     Get-ChildItem -LiteralPath "$Root/scripts", "$Root/tests", "$Root/npm", "$Root/.github/workflows" -File | Where-Object Name -Match '\.(ps1|sh|cmake|json|mjs|cjs|yml|md)$'
     Get-ChildItem -LiteralPath "$Root/benchmarks" -File | Where-Object Name -Match '\.(md|json)$'
+    # Only the shipped evaluator and its audited pilot; never include local drivers or other run logs.
+    foreach ($name in 'README.md','tasks.mjs','checks.mjs','metrics.mjs','mcp.mjs','run.mjs',
+                       'pilot-windows-x64/before.json','pilot-windows-x64/after.json','pilot-windows-x64/spatial.json') {
+        Get-Item -LiteralPath "$Root/benchmarks/agent/$name"
+    }
     Get-ChildItem -LiteralPath "$Root/crates", "$Root/native" -File -Recurse | Where-Object {
         $_.Name -match '^(Cargo\.toml|CMakeLists\.txt|.+\.(rs|h|hxx|hpp|cpp|inc|cmake))$' -and
         $_.FullName.Substring($Root.Length) -notmatch '[/\\](target|out|\.git|CMakeFiles)[/\\]'

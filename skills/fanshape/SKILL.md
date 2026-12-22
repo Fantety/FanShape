@@ -90,7 +90,7 @@ For detailed constraints and request examples see [ForgeScript](docs/ForgeScript
 
 ### Check coordinate space before reuse
 
-Use `datum(...,space=part,owner=pin)` for definition interfaces, `space=instance,owner=pin_a` for occurrence-local interfaces, and `space=world` for world targets. Inspect `datum_warnings` even on success. No warning changes the geometry. Use `inspect` with `{"kind":"datums","name":"tip","instance":"pin_a"}` inside `query` for a verified solved projection; follow `{"kind":"dependencies","name":"tip"}` to review owners and consumers. Never infer a world pose from a draft sketch's legacy `world` alias (use `definition`) or an ungrounded placement seed.
+Use `datum(...,space=part,owner=pin)` for definition interfaces, `space=instance,owner=pin_a` for occurrence-local interfaces, and `space=world` for world targets. For `datum` use three-component vectors for `u` and `v` (e.g. `u=(0,1,0),v=(0,0,1)`), not axis names. Inspect `datum_warnings` even on success. No warning changes the geometry. Use `inspect` with `{"kind":"datums","name":"tip","instance":"pin_a"}` inside `query` for a verified solved projection; follow `{"kind":"dependencies","name":"tip"}` to review owners and consumers. Never infer a world pose from a draft sketch's legacy `world` alias (use `definition`) or an ungrounded placement seed.
 
 ### Bind geometry by source rule
 

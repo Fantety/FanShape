@@ -1,0 +1,144 @@
+// Fixed answers exercise the grader, never count these as independent agent runs.
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { resolve } from 'node:path';
+import { allowed, run } from '../benchmarks/agent/run.mjs';
+import { compare, replay } from '../scripts/agent-benchmark.mjs';
+import { suites } from '../benchmarks/agent/tasks.mjs';
+
+const exe = resolve(`target/release/fanshape${process.platform === 'win32' ? '.exe':''}`);
+const config = {exe,mode:'fixture',model:'fixture',settings:'offline',budget:4,repeat:1};
+const submit = code => ({name:'eval',arguments:{code}});
+const query = (kind, fields={}) => ({name:'inspect',arguments:{query:{kind,...fields}}});
+const finish = answer => ({name:'finish',answer});
+const pin = `param h=8
+param reach=12
+part pin=cyl(2,h,z0=0)
+instance mounted=place(pin,frame=datum((30-h,20+reach,10),(0,1,0),(0,0,1)))
+mate fixed=ground(mounted)`;
+const seed = id => Object.values(suites).flat().find(t => t.id === id).seed;
+const slide = seed('joint-alias').replace('copied=mount','copied=datum((12,0,4))');
+const bore = seed('persistent-bore').replace('axis=z','axis=z,x=pitch');
+
+function play(suite, actions, options={}) {
+  return run({...config,suite,...options}, id => {
+    const queue = [...(actions[id] ?? [])];
+    return { next(event) {
+      assert.ok(!('checks' in event || 'edit' in event));
+      if (event.type === 'read') assert.ok(!('source' in event || 'initial' in event));
+      const action = queue.shift() ?? finish();
+      return typeof action === 'function' ? action(event) : action;
+    }};
+  });
+}
+
+test('protocol policy rejects file access, exports and read-only edits', () => {
+  for (const action of [null,{}, {name:'export',arguments:{paths:['a.step']}},
+    {name:'eval',arguments:{code:pin,out:['a.step']}}, {name:'inspect',arguments:{file:'a.brep'}},
+    query('sketch',{name:'s',code:'draft'}), {name:'inspect',arguments:{query:[]}},
+    query('sketch',{name:'s',file:'secret.iforge'})]) assert.equal(allowed(action,false),false);
+  assert.equal(allowed(submit(pin),true),false);
+  assert.equal(allowed(submit(pin),false),true);
+});
+
+test('real MCP: valid is insufficient; changed dimensions expose fixed coordinates; first attempt and repair denominators', async () => {
+  const r = await play('common', {
+    'clocked-pin':[submit(pin.replace('30-h','22')),submit(pin)],
+    'joint-alias':[submit(seed('joint-alias')),submit(slide)],
+    'sketch-space':[query('sketch',{name:'s'}),finish({definition:[3,1,1],world:[3,1,1]})],
+    'solved-tip':[query('assembly'),event => {
+      const p = event.result.structuredContent.instances.arm.pose;
+      return finish({point:p.origin.map((x,i) => x+p.u[i]+2*p.v[i]+8*p.normal[i]),normal:p.normal});
+    }],
+    'twin-bores':[query('faces',{type:'cylinder'}),finish({radius:3,count:2,point:[30,20,-3]})],
+  });
+  assert.equal(r.summary.tasks.count,4,JSON.stringify(r.rows));
+  assert.equal(r.summary.firstBuild.rate,0);
+  assert.deepEqual(r.summary.selfRepair,{count:2,total:2,rate:1});
+  assert.equal(r.summary.seededRepair.rate,1);
+  assert.equal(r.summary.spatialMisuse.rate,0.5);
+  assert.equal(r.summary.spatialReadError.count,1);
+  assert.equal(r.summary.queries,3);
+  assert.equal(r.summary.mismatchWarnings.count,1);
+  assert.equal(r.summary.totalCalls,7);
+  assert.ok(r.rows[0].attempts[0].failures.includes('edit.space.clock'));
+  assert.ok(r.rows[0].attempts[1].warnings.includes('W_DATUM_SPACE_UNSPECIFIED'));
+  assert.ok(r.summary.observedBytes > r.summary.structuredBytes + r.summary.textBytes);
+  assert.equal((await replay(r,exe)).matched,true);
+  assert.equal(compare(r,r).delta.tasks,0);
+  assert.throws(() => compare(r,{...r,contract:{...r.contract,budget:3}}),/Different/);
+  assert.throws(() => compare(r,{...r,rows:r.rows.slice(1)}),/Incomplete/);
+  const tampered = structuredClone(r);
+  tampered.rows[0].turns[0].replyHash='modified';
+  await assert.rejects(replay(tampered,exe),/diverged/);
+});
+
+test('real MCP: typed projections, alias ownership and re-selection after changing hole spacing', async () => {
+  const r = await play('spatial', {
+    'typed-tip':[query('datums',{name:'tip',instance:'arm'}),event => {
+      const p = event.result.structuredContent.entries.tip.world_frame;
+      return finish({point:p.origin,normal:p.normal});
+    }],
+    'seat-owner':[submit(seed('seat-owner')),submit(seed('seat-owner').replace('owner=a','owner=b'))],
+    'persistent-bore':[event => {
+      assert.equal(event.initial.structuredContent.error.selection.candidate_count,2);
+      return submit(bore.replace('x=pitch','x=13'));
+    },submit(bore)],
+  });
+  assert.equal(r.summary.tasks.count,3,JSON.stringify(r.rows));
+  assert.ok(r.rows[1].attempts[0].failures.includes('initial.space.owner'));
+  assert.ok(r.rows[2].attempts[0].failures.includes('edit.E_SELECTION'));
+});
+
+test('no stale success, missing evidence, over-budget actions, undefined denominators', async () => {
+  const r = await play('common', {
+    'clocked-pin':[submit(pin),submit('bad input')],
+    'joint-alias':[submit(slide),query('assembly'),query('assembly')],
+    'sketch-space':[submit(pin),finish({definition:[3,1,1],world:[101,21,7]})],
+  },{budget:2});
+  assert.equal(r.summary.tasks.count,0);
+  assert.equal(r.summary.firstBuild.rate,1);
+  assert.equal(r.summary.selfRepair.rate,null);
+  assert.equal(r.summary.spatialReadError.rate,null);
+  assert.equal(r.summary.exhausted,1);
+  assert.equal(r.rows[1].calls,2);
+  assert.equal(r.rows[2].turns[0].error,'E_POLICY');
+  assert.equal(r.rows[0].turns[1].revision,1);
+});
+
+test('CLI driver gets fresh context per task and can finish on the last allowed call', () => {
+  const dir = mkdtempSync(resolve(tmpdir(),'fanshape-driver-'));
+  const driver = resolve(dir,'driver.mjs');
+  const out = resolve(dir,'report.json');
+  try {
+    writeFileSync(driver, `import { createInterface } from 'node:readline';
+let first = true;
+for await (const line of createInterface({input:process.stdin})) {
+  const e = JSON.parse(line);
+  if (first && e.event === 'task' && e.remaining === 1) {
+    first = false;
+    console.log(JSON.stringify({name:'inspect',arguments:{topic:'core'}}));
+  } else if (!first && e.event === 'result' && e.remaining === 0) {
+    console.log(JSON.stringify({name:'finish',answer:{point:[0,0,0],normal:[0,0,1]}}));
+  } else throw Error('Unexpected event');
+}`);
+    const summary = JSON.parse(execFileSync(process.execPath, ['scripts/agent-benchmark.mjs','run',
+      '--suite','spatial','--out',out,'--driver',driver,'--budget','1','--model','fixture','--settings','offline'],
+      {encoding:'utf8',timeout:60000}));
+    const report = JSON.parse(readFileSync(out,'utf8'));
+    assert.deepEqual(summary,report.summary);
+    assert.equal(summary.queries,3);
+    assert.equal(summary.exhausted,0);
+    assert.equal(summary.spatialReadError.total,0); // A spec is not model evidence.
+    assert.equal(report.contract.mode,'driver');
+    assert.match(report.contract.driverHash,/^[a-f0-9]{64}$/);
+  } finally {
+    for (const path of [driver,out]) {
+      try { unlinkSync(path); } catch (e) { if (e.code !== 'ENOENT') throw e; }
+    }
+    rmdirSync(dir);
+  }
+});

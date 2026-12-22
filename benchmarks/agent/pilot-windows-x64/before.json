@@ -1,0 +1,384 @@
+{
+  "schema": "fanshape.agent-benchmark.v1",
+  "contract": {
+    "suite": "common",
+    "hash": "3b33736cb8f4e12bb6f7934a6f272f0f35838b4407472ce6e94b0397a714d59b",
+    "model": "gpt-6.3-astra",
+    "settings": "reasoning=xhigh;nonblind=same-thread;sampling=host-default",
+    "mode": "interactive",
+    "driverHash": null,
+    "budget": 8,
+    "repeat": 1
+  },
+  "executableSha256": "6866074e0f7f405ef09d514111915635c1857d8dac039542151e146d6f6560f4",
+  "rows": [
+    {
+      "id": "clocked-pin",
+      "round": 1,
+      "type": "build",
+      "turns": [
+        {
+          "action": {
+            "name": "eval",
+            "arguments": {
+              "code": "param h=8\nparam reach=12\npart pin=cyl(2,h,z0=0)\nlet base=datum((30-h,20+reach,10),(0,1,0),(0,0,1))\ninstance mounted=place(pin,frame=base)\nmate lock=ground(mounted)"
+            }
+          },
+          "revision": 1,
+          "error": null,
+          "warnings": [],
+          "valid": true,
+          "textBytes": 205,
+          "structuredBytes": 596,
+          "replyHash": "45ab6d6b754a57e3e6e05bd7f70255fb11660ae45d4da6a52a789ca2bcea390d"
+        },
+        {
+          "action": {
+            "name": "inspect",
+            "arguments": {
+              "query": {
+                "kind": "assembly"
+              }
+            }
+          },
+          "revision": 1,
+          "error": null,
+          "warnings": [],
+          "valid": false,
+          "textBytes": 86,
+          "structuredBytes": 431,
+          "replyHash": "1c4f79517fb9b5b427b05c2a2e5def58207ca9b09f3a4c70f7fa27dd4fd36d58"
+        }
+      ],
+      "attempts": [
+        {
+          "valid": true,
+          "error": null,
+          "warnings": [],
+          "passed": true,
+          "spaceError": false,
+          "failures": []
+        }
+      ],
+      "textBytes": 291,
+      "structuredBytes": 1027,
+      "observedBytes": 3055,
+      "queries": 1,
+      "taskHash": "00b39ecdae12d34d8988f360b0245fa342032c3450d8934c26ab00f5f90b7af9",
+      "stop": "finish",
+      "answer": null,
+      "calls": 2,
+      "passed": true
+    },
+    {
+      "id": "joint-alias",
+      "round": 1,
+      "type": "repair",
+      "turns": [
+        {
+          "action": {
+            "name": "eval",
+            "arguments": {
+              "code": "param stroke=7\npart rail=box(50,8,4)\npart pad=box(8,6,4)\nlet mount=datum((40,10,5),(0,1,0),(-1,0,0))\nlet rail_zero=datum((12,0,4))\ninstance base=place(rail,frame=mount)\ninstance slide=place(pad)\nmate fix=ground(base)\nmate guide=prismatic(base,slide,fa=rail_zero,travel=stroke)"
+            }
+          },
+          "revision": 2,
+          "error": null,
+          "warnings": [],
+          "valid": true,
+          "textBytes": 257,
+          "structuredBytes": 897,
+          "replyHash": "9f2632c17e2efd205c4e4f250b15adda8870df483ef05fcb88c63beed34bce4f"
+        },
+        {
+          "action": {
+            "name": "inspect",
+            "arguments": {
+              "query": {
+                "kind": "assembly"
+              }
+            }
+          },
+          "revision": 2,
+          "error": null,
+          "warnings": [],
+          "valid": false,
+          "textBytes": 219,
+          "structuredBytes": 919,
+          "replyHash": "b71b56ef9ab63a6a2ab59622d14b3ec0417ebb9c12c7d82c090b4b10eec5c998"
+        }
+      ],
+      "attempts": [
+        {
+          "valid": true,
+          "error": null,
+          "warnings": [],
+          "passed": true,
+          "spaceError": false,
+          "failures": []
+        }
+      ],
+      "textBytes": 476,
+      "structuredBytes": 1816,
+      "observedBytes": 5585,
+      "queries": 1,
+      "taskHash": "99675eb6264144502f43a9468ecf3b7a9f0c3e946e1c4b06d39d6ef8dbfe6b49",
+      "stop": "finish",
+      "answer": null,
+      "calls": 2,
+      "passed": true
+    },
+    {
+      "id": "sketch-space",
+      "round": 1,
+      "type": "read",
+      "turns": [
+        {
+          "action": {
+            "name": "inspect",
+            "arguments": {
+              "query": {
+                "kind": "sketch",
+                "name": "s"
+              }
+            }
+          },
+          "revision": 1,
+          "error": null,
+          "warnings": [],
+          "valid": false,
+          "textBytes": 43,
+          "structuredBytes": 840,
+          "replyHash": "9e7382d4349d314401ef3195577a67a000d78be9315892ded85346c39959e452"
+        },
+        {
+          "action": {
+            "name": "inspect",
+            "arguments": {
+              "query": {
+                "kind": "assembly"
+              }
+            }
+          },
+          "revision": 1,
+          "error": null,
+          "warnings": [],
+          "valid": false,
+          "textBytes": 139,
+          "structuredBytes": 762,
+          "replyHash": "bc2a40d2ee0a9bef511473d0716ff3a0eb98fbd4f9cb187f7562fd75cd7f9bf4"
+        }
+      ],
+      "attempts": [],
+      "textBytes": 182,
+      "structuredBytes": 1602,
+      "observedBytes": 3224,
+      "queries": 2,
+      "taskHash": "b18a8ee6f3da8d30e55952df8cb026d86894a7b50813f083a88a651954516873",
+      "stop": "finish",
+      "answer": {
+        "definition": [
+          3,
+          1,
+          1
+        ],
+        "world": [
+          101,
+          21,
+          7
+        ]
+      },
+      "calls": 2,
+      "failures": [],
+      "spaceError": false,
+      "passed": true
+    },
+    {
+      "id": "solved-tip",
+      "round": 1,
+      "type": "read",
+      "turns": [
+        {
+          "action": {
+            "name": "inspect",
+            "arguments": {
+              "query": {
+                "kind": "assembly"
+              }
+            }
+          },
+          "revision": 1,
+          "error": null,
+          "warnings": [],
+          "valid": false,
+          "textBytes": 348,
+          "structuredBytes": 1304,
+          "replyHash": "537cf8b930963955846bdb9282ac981ca6fd60f263ae9226df5d39689c4ad746"
+        }
+      ],
+      "attempts": [],
+      "textBytes": 348,
+      "structuredBytes": 1304,
+      "observedBytes": 2998,
+      "queries": 1,
+      "taskHash": "a0a983d474838d26fafa6c12c0537652af51ed627c90e4809ba815e6b627ad30",
+      "stop": "finish",
+      "answer": {
+        "point": [
+          19.661570155901476,
+          -3.334079019503954,
+          26.33552929436881
+        ],
+        "normal": [
+          0.4032405345211304,
+          -0.07021468523705023,
+          0.9123962786509899
+        ]
+      },
+      "calls": 1,
+      "failures": [],
+      "spaceError": false,
+      "passed": true
+    },
+    {
+      "id": "twin-bores",
+      "round": 1,
+      "type": "read",
+      "turns": [
+        {
+          "action": {
+            "name": "inspect",
+            "arguments": {
+              "query": {
+                "kind": "assembly"
+              }
+            }
+          },
+          "revision": 1,
+          "error": null,
+          "warnings": [],
+          "valid": false,
+          "textBytes": 88,
+          "structuredBytes": 457,
+          "replyHash": "530fac12315287879e759bad3e06a1834d1d1dd8385e212a284143d4e6225273"
+        },
+        {
+          "action": {
+            "name": "inspect",
+            "arguments": {
+              "query": {
+                "kind": "faces",
+                "type": "cylinder"
+              },
+              "part": "turned"
+            }
+          },
+          "revision": 1,
+          "error": null,
+          "warnings": [],
+          "valid": false,
+          "textBytes": 244,
+          "structuredBytes": 308,
+          "replyHash": "af8ced7d6d801a785fad9ccff48bfdb805898578a81395e79e11dbc4c04ff83b"
+        },
+        {
+          "action": {
+            "name": "inspect",
+            "arguments": {
+              "query": {
+                "kind": "scene"
+              },
+              "part": "turned"
+            }
+          },
+          "revision": 1,
+          "error": null,
+          "warnings": [],
+          "valid": false,
+          "textBytes": 267,
+          "structuredBytes": 12222,
+          "replyHash": "31e0b36e1a7c01344269da64b75132dbd0d51a98da15c1893af34a9bb21c9ceb"
+        }
+      ],
+      "attempts": [],
+      "textBytes": 599,
+      "structuredBytes": 12987,
+      "observedBytes": 15241,
+      "queries": 3,
+      "taskHash": "abb0920c421864aecaf22689fb546bd13ccc1120a3473410f0ea19a2536d4d9f",
+      "stop": "finish",
+      "answer": {
+        "count": 2,
+        "radius": 3,
+        "point": [
+          30,
+          20,
+          -3
+        ]
+      },
+      "calls": 3,
+      "failures": [],
+      "spaceError": false,
+      "passed": true
+    }
+  ],
+  "summary": {
+    "tasks": {
+      "count": 5,
+      "total": 5,
+      "rate": 1
+    },
+    "firstBuild": {
+      "count": 2,
+      "total": 2,
+      "rate": 1
+    },
+    "finalBuild": {
+      "count": 2,
+      "total": 2,
+      "rate": 1
+    },
+    "seededRepair": {
+      "count": 1,
+      "total": 1,
+      "rate": 1
+    },
+    "selfRepair": {
+      "count": 0,
+      "total": 0,
+      "rate": null
+    },
+    "readAnswer": {
+      "count": 3,
+      "total": 3,
+      "rate": 1
+    },
+    "spatialMisuse": {
+      "count": 0,
+      "total": 2,
+      "rate": 0
+    },
+    "spatialReadError": {
+      "count": 0,
+      "total": 3,
+      "rate": 0
+    },
+    "warnings": {
+      "count": 0,
+      "total": 2,
+      "rate": 0
+    },
+    "mismatchWarnings": {
+      "count": 0,
+      "total": 2,
+      "rate": 0
+    },
+    "totalCalls": 10,
+    "queries": 8,
+    "queriesPerTask": 1.6,
+    "textBytes": 1896,
+    "structuredBytes": 18736,
+    "observedBytes": 30103,
+    "exhausted": 0
+  }
+}

@@ -78,6 +78,8 @@ jobs:
       - run: cargo clippy --workspace --all-targets --locked --offline -- -D warnings
       - name: Test workspace, build release and verify extracted archives
         run: ./scripts/package.ps1
+      - name: Verify agent benchmark scoring offline
+        run: node --test tests/agent-benchmark.mjs
       - name: Pack native npm dependency and launcher
         run: |
           if ('${{ matrix.platform }}' -eq 'linux-x64') {

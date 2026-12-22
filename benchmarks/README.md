@@ -1,5 +1,7 @@
 # 基准方法
 
+评估 Agent 能否正确建模、读懂空间或自主修复时，使用[任务级评测与交互试跑记录](agent/README.md)。下文的固定几何请求测量性能与回归正确性，不计入 Agent 成功率。
+
 在 Windows x64 开发机运行 `./scripts/package.ps1`，然后执行 `./scripts/benchmark.ps1 -Samples 7`。默认使用本地 Release 构建。报告写入 `target/bench/report.json`，原始文本样本在 `target/bench/messages.json`。`baseline-windows-x64.json` 保留旧版对照记录。
 
 若要测量 Token，可在基准前运行 `npm.cmd install --prefix target/bench --ignore-scripts --no-audit --no-fund gpt-tokenizer@3.4.0`。脚本用本地 `o200k_base` 编码器计数，无需将数据上传。缺少开发机 Node.js 或编码器时该项为 `null`，仍记录 UTF-8 字节数。Node.js 和编码器均不进入运行包。
