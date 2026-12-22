@@ -95,8 +95,10 @@ constraint_op = "fix" | "coincident" | "horizontal" | "vertical"
    Select one even-depth outer contour with region(sketch,id) if ambiguous;
    all directly enclosed holes are included. All unknowns must be constrained. *)
 
-(* datum(origin,[u],[v]), datum_relative(base,[offset],[axis],[angle]),
-   datum_align(local,target) all return a datum. A datum has no inferred owner.
+(* datum(origin,[u],[v],[space],[owner]), datum_relative(base,[offset],[axis],[angle]),
+   datum_align(local,target) all return a datum. Space: world, consumer_defined (default),
+   part or instance. Only part/instance require owner, a declaration identifier.
+   Relative inherits space; align retains both ends. Usage mismatches warn only.
    relative = base * (rotation about base-local axis, then offset in base axes).
    Defaults: offset=(0,0,0), axis=z, angle=0 degrees, right-handed.
    align = target * inverse(local): placement taking local to target with
@@ -104,7 +106,7 @@ constraint_op = "fix" | "coincident" | "horizontal" | "vertical"
    let names persist in .iforge and may be used by frame, fa and fb.
    Datum evaluation is bounded to 128 nested / 4096 distinct calls per resolver.
    Named datums are validated even if unused. Computed origins remain within
-   +/-1e9 mm. Scene source_datums are consumer-space, not inferred world frames.
+   +/-1e9 mm. Read space/owner per source_datums entry.
    section(profile,[frame],[origin],[u],[v],[holes]);
    frame is a datum, mutually exclusive with inline origin/u/v.
    path(points,[closed]) has a start and 1..128 tangent line or three-point

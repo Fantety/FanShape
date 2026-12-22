@@ -59,16 +59,16 @@ mate seat = mate_plane(lower,upper,z,(0,0,-1),(0,0,2),(0,0,-2),offset=gap)
 
 | 调用 | 含义 |
 |---|---|
-| `datum(origin,u?,v?)` | 原点和正交的局部 X/Y 轴；缺省轴为标准 X/Y，Z 为 `u × v` |
+| `datum(origin,u?,v?,space?,owner?)` | 原点和正交的局部 X/Y 轴；缺省轴为标准 X/Y，Z 为 `u × v` |
 | `datum_relative(base,offset?,axis?,angle?)` | 相对基准；`offset=(0,0,0)`、`axis=z`、`angle=0` 为缺省值 |
 | `datum_align(local,target)` | 求取将 `local` 接口完整对齐到 `target` 的刚体放置基准 |
 
 - **局部语义**：`datum_relative` 的偏置和转轴均用 **base 自身的 XYZ** 表达。围绕 base 原点按右手角度旋转子坐标轴，再沿 base 的轴平移；不是沿旋转后的子轴平移，也不是绕世界原点公转。`axis` 支持 `x/y/z` 或非零三元组。毫米、度、右手系、Z 向上约定不变。
 - **完整对齐**：`datum_align` 的结果满足 `placement × local = target`，三条轴**同向**。它不是自动反向的面配合；面对面接口需要显式旋转目标，例如 `datum_relative(target,axis=x,angle=180)`。仅做刚体变换，不缩放或镜像。
-- **上下文空间**：基准值本身不拥有世界、零件或实例身份。`place(...,frame=f)` 将 f 当作定义到世界的位姿；草图/截面将其当作定义中的坐标系；运动副 `fa/fb` 将其当作各自零件定义中的局部坐标系。不要把某个局部 f 直接误用于世界放置。
+- **基准空间**：可声明 `space=world`、`space=part,owner=pin`、`space=instance,owner=pin_a`。省略为 `consumer_defined`。局部所有者必须是相应类型的真实声明，可前向引用，不形成几何依赖。`datum_relative` 继承空间，`datum_align` 保存 `mapping_from` 与目标空间。`place(...,frame=f)` 将 f 当作定义到世界的位姿；草图/截面将其当作定义中的坐标系；运动副 `fa/fb` 将其当作各自零件定义中的局部坐标系。空间或所有者错配、未标注、混用及未固定的对齐初值在 `datum_warnings` 提示，保留原数值，不自动转换，不阻止提交。
 - **不是动态约束**：`datum_align` 只计算声明的放置/求解初值，不会自动跟踪另一个实例求解后的移动。动态联系仍使用 `mate` 和运动副；固定声明位姿需显式 `ground`。
 - **验证与检查**：所有命名基准（即使尚未使用）都在事务内验证；输入及组合后的原点必须有限且每分量在 ±10⁹ mm 内。每次解析最多 128 层调用、4096 个不同调用节点，超限报 `E_BUDGET`，共享表达式不会指数展开。前向引用允许、循环报 `E_DEPENDENCY`；失败不提交部分基准或几何。
-- `inspect {"kind":"scene"}` 的 `source_datums.entries` 按源 `let` 名返回解析后的 `frame`、`operation`、`source_line`（构造表达式所在行；别名仍指向原构造）。`space=consumer_defined`、`frame_mapping=datum_to_consumer` 明确其不是自动换算的世界基准。`part` 聚焦仅过滤场景对象，不过滤这些源基准。几何候选仍不是持久接口，也不会自动绑定到命名基准。
+- `inspect {"kind":"scene"}` 的 `source_datums.entries` 按源 `let` 名返回解析后的 `frame`、`operation`、`source_line`（构造表达式所在行；别名仍指向原构造）。逐项读取 `space/owner`，不自动换算为世界基准。`part` 聚焦仅过滤场景对象，不过滤这些源基准。几何候选仍不是持久接口，也不会自动绑定到命名基准。
 
 ```text
 param reach = 12

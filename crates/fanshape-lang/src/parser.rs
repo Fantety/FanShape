@@ -16,6 +16,7 @@ pub enum Kind {
     Call(String, Vec<(String, Expr)>),
 }
 pub struct Def {
+    pub line: usize,
     pub decl: String,
     pub expr: Expr,
 }
@@ -262,7 +263,10 @@ pub fn parse(s: &str) -> Result<BTreeMap<String, Def>> {
         let name = p.name()?;
         p.need("=")?;
         let expr = p.expr(0)?;
-        if defs.insert(name.clone(), Def { decl, expr }).is_some() {
+        if defs
+            .insert(name.clone(), Def { decl, expr, line })
+            .is_some()
+        {
             return Err(Error::parse(line, format!("duplicate name: {name}")));
         }
         if !p.eat(";") && !p.peek().is_empty() && p.token().line == p.tokens[p.i - 1].line {

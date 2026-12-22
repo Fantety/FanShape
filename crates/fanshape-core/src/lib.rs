@@ -37,6 +37,8 @@ pub struct Engine<K: Kernel> {
     definitions: BTreeMap<String, Rc<Definition<K::Shape>>>,
     assembly: Option<assembly::Assembly>,
     datums: datum::Named,
+    sources: fanshape_lang::SourceGraph,
+    datum_warnings: Vec<Json>,
     // The sole world-space selection table for query, interference and export.
     parts: BTreeMap<String, Part<K::Shape>>,
 }
@@ -47,6 +49,8 @@ impl<K: Kernel> Engine<K> {
             definitions: BTreeMap::new(),
             assembly: None,
             datums: BTreeMap::new(),
+            sources: Default::default(),
+            datum_warnings: vec![],
             parts: BTreeMap::new(),
         }
     }
@@ -167,7 +171,8 @@ impl<K: Kernel> Engine<K> {
             links.insert(key, part.clone());
             next.insert(name.clone(), part);
         }
-        let datums = datum::named(&frames, &d.datums)?;
+        let datums = datum::named(&frames, &d.datums, &d.graph)?;
+        let (datum_warnings, uses) = datum::audit(&d, &frames)?;
         let assembly = assembly::Assembly::solve(&d, &frames)?;
         rebuilt.sort();
         let mut visible = BTreeMap::new();
@@ -215,7 +220,13 @@ impl<K: Kernel> Engine<K> {
         self.assembly = assembly;
         self.parts = visible;
         self.datums = datums;
+        self.sources = d.graph;
+        self.sources.edges.extend(uses);
+        self.sources.edges.sort();
+        self.sources.edges.dedup();
+        self.datum_warnings = datum_warnings.clone();
         Ok(BuildReport {
+            datum_warnings,
             valid: true,
             assembly: summary,
             params: d.params,

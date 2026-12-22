@@ -37,6 +37,9 @@ impl BuildReport {
             }
         }
         let mut reply = json!({"valid":self.valid,"changed":params,"parts":parts,"reused_features":self.reused_features});
+        if !self.datum_warnings.is_empty() || !old.datum_warnings.is_empty() {
+            reply["datum_warnings"] = json!(self.datum_warnings);
+        }
         if !self.sketch_solve.is_empty() {
             reply["sketch_solve"] = json!(self.sketch_solve);
         }

@@ -249,3 +249,94 @@ fn shared_datum_dependencies_are_memoized_and_deep_consumers_fail_with_a_budget(
     assert!(err.reason.contains("128"));
     assert_eq!(scene(&e), original);
 }
+
+fn codes(r: &Json) -> Vec<&str> {
+    r["datum_warnings"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|w| w["code"].as_str().unwrap())
+        .collect()
+}
+#[test]
+fn metadata_is_advisory_and_alias_sites_are_not_lost() {
+    let mut e = engine();
+    let src = "let local=datum((0,0,3),space=part,owner=pin)
+let alias=local
+let wrong=datum((0,0,3),space=instance,owner=a)
+part pin=cyl(1,5)
+part body=box(3,4,5)
+instance a=place(body,frame=alias)
+instance b=place(pin)
+mate fix=ground(a)
+mate drive=prismatic(a,b,fa=local,fb=wrong,travel=2)";
+    let report = e.rebuild(src.into()).unwrap();
+    assert_eq!(report["valid"], true);
+    assert_eq!(
+        codes(&report),
+        [
+            "W_DATUM_SPACE_MISMATCH",
+            "W_DATUM_OWNER_MISMATCH",
+            "W_DATUM_OWNER_MISMATCH"
+        ]
+    );
+    let w = &report["datum_warnings"][0];
+    assert_eq!(w["datum"], "alias");
+    assert_eq!(w["declaration_line"], 2);
+    assert_eq!(w["consumer_line"], 6);
+    assert_eq!(w["path"], "place.frame");
+    assert_eq!(w["actual"]["owner"], "pin");
+    assert_eq!(w["expected"]["space"], "world");
+    let actual = scene(&e);
+    assert_eq!(
+        actual["source_datums"]["entries"]["alias"]["alias_of"],
+        "local"
+    );
+    let untyped = src
+        .replace(",space=part,owner=pin", "")
+        .replace(",space=instance,owner=a", "");
+    let legacy = e.rebuild(untyped).unwrap();
+    assert!(codes(&legacy).contains(&"W_DATUM_MIXED_USAGE"));
+    assert_eq!(
+        codes(&legacy)
+            .iter()
+            .filter(|c| **c == "W_DATUM_SPACE_UNSPECIFIED")
+            .count(),
+        1
+    );
+    assert_eq!(scene(&e)["objects"], actual["objects"]);
+}
+#[test]
+fn ownership_is_not_a_build_dependency_and_mappings_preserve_both_spaces() {
+    let mut e = engine();
+    let src = "let base=datum((0,0,0),space=part,owner=p)
+let cap=datum_relative(base,offset=(0,0,4))
+let target=datum((2,3,4),space=world)
+let pose=datum_align(cap,target)
+part p=loft([section(rect(2,2),frame=base),section(rect(2,2),frame=cap)])
+instance a=place(p,frame=pose);instance b=place(p)
+mate fix=ground(a);mate rail=prismatic(a,b,fa=base,fb=cap,travel=2)";
+    let report = e.rebuild(src.into()).unwrap();
+    assert!(codes(&report).is_empty(), "{report}");
+    let data = scene(&e);
+    let named = &data["source_datums"]["entries"];
+    assert_eq!(named["cap"]["owner"], "p");
+    assert_eq!(named["pose"]["space"], "world");
+    assert_eq!(
+        named["pose"]["mapping_from"],
+        json!({"space":"part","owner":"p"})
+    );
+    let r = e.rebuild(src.replace("mate fix=ground(a);", "")).unwrap();
+    assert!(codes(&r).contains(&"W_DATUM_SEED_ONLY"));
+    for (replacement, code) in [
+        ("space=part,owner=a", "E_DEPENDENCY"),
+        ("space=instance,owner=bad", "E_DEPENDENCY"),
+        ("space=world,owner=p", "E_TYPE"),
+        ("space=part", "E_TYPE"),
+    ] {
+        let err = e
+            .rebuild(src.replace("space=part,owner=p", replacement))
+            .unwrap_err();
+        assert_eq!(err.code, code);
+    }
+}

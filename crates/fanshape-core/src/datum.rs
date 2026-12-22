@@ -1,9 +1,11 @@
 //! Datum expressions map a local frame to the coordinate space of their consumer.
-//! Source names do not imply ownership by a part, instance or world frame.
+//! Space metadata is advisory: it never changes the numeric transform.
+mod usage;
 use fanshape_kernel::{Point3, geometry::Frame};
 use fanshape_lang::{Call, Error, Result, Value, invalid};
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap};
+pub(crate) use usage::audit;
 
 fn error(msg: &str) -> Error {
     Error::new("E_DATUM", msg).with_suggestion("inspect source_datums in kind=scene and topic=profiles; check the reported datum axes, inputs and composed origin")
@@ -19,26 +21,60 @@ pub(crate) fn vector(c: &Call, key: &str, default: Point3) -> Result<Point3> {
     Ok([a.num()?, b.num()?, d.num()?])
 }
 
+#[derive(Clone, Debug, Default, Serialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(tag = "space", content = "owner", rename_all = "snake_case")]
+pub(crate) enum Space {
+    #[default]
+    ConsumerDefined,
+    World,
+    Part(String),
+    Instance(String),
+}
+#[derive(Clone, Serialize)]
+pub(crate) struct Resolved {
+    pub frame: Frame,
+    #[serde(flatten)]
+    pub target: Space,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mapping_from: Option<Space>,
+    #[serde(skip)]
+    height: usize,
+}
 #[derive(Serialize)]
 pub(crate) struct NamedDatum {
-    frame: Frame,
-    operation: String,
-    source_line: usize,
+    #[serde(flatten)]
+    pub resolved: Resolved,
+    pub operation: String,
+    pub source_line: usize,
+    pub declaration_line: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub alias_of: Option<String>,
 }
 pub(crate) type Named = BTreeMap<String, NamedDatum>;
 
-pub(crate) fn named(reader: &Reader, values: &BTreeMap<String, Value>) -> Result<Named> {
+pub(crate) fn named(
+    reader: &Reader,
+    values: &BTreeMap<String, Value>,
+    graph: &fanshape_lang::SourceGraph,
+) -> Result<Named> {
+    let aliases: BTreeMap<_, _> = graph
+        .edges
+        .iter()
+        .filter(|e| e.kind == "alias_of")
+        .map(|e| (&e.from, &e.to))
+        .collect();
     values
         .iter()
         .map(|(name, value)| {
             let c = value.call()?;
-            let frame = reader.required(c)?;
             Ok((
                 name.clone(),
                 NamedDatum {
-                    frame,
+                    resolved: reader.get(c)?.clone(),
                     operation: c.name.clone(),
                     source_line: c.line,
+                    declaration_line: graph.nodes.get(name).map_or(c.line, |n| n.line),
+                    alias_of: aliases.get(name).map(|v| (*v).clone()),
                 },
             ))
         })
@@ -48,21 +84,23 @@ pub(crate) fn named(reader: &Reader, values: &BTreeMap<String, Value>) -> Result
 // Postorder is shared by all consumers. Keys identify live calls only for this build.
 #[derive(Default)]
 pub(crate) struct Reader {
-    done: HashMap<*const Call, (Frame, usize)>,
+    done: HashMap<*const Call, Resolved>,
 }
 impl Reader {
-    pub fn required(&self, c: &Call) -> Result<Frame> {
+    fn get(&self, c: &Call) -> Result<&Resolved> {
         self.done
             .get(&std::ptr::from_ref(c))
-            .map(|(f, _)| *f)
             .ok_or_else(|| Error::new("E_DEPENDENCY", "unresolved datum").at(c.line, &c.name))
+    }
+    pub fn required(&self, c: &Call) -> Result<Frame> {
+        Ok(self.get(c)?.frame)
     }
     pub fn prepare(&mut self, c: &Call) -> Result<()> {
         let height = 1 + c
             .args
             .values()
             .filter_map(|v| v.call().ok())
-            .filter_map(|a| self.done.get(&std::ptr::from_ref(a)).map(|p| p.1))
+            .filter_map(|a| self.done.get(&std::ptr::from_ref(a)).map(|p| p.height))
             .max()
             .unwrap_or(0);
         if height > 128 || self.done.len() >= 4096 {
@@ -74,7 +112,34 @@ impl Reader {
             .read(c)
             .map_err(|e| e.at(c.line, &c.name))?
             .ok_or_else(|| invalid("expected datum"))?;
-        self.done.insert(std::ptr::from_ref(c), (frame, height));
+        let (target, mapping_from) = match c.name.as_str() {
+            "datum_relative" => {
+                let base = self.get(c.arg("base")?.call()?)?;
+                (base.target.clone(), base.mapping_from.clone())
+            }
+            "datum_align" => (
+                self.get(c.arg("target")?.call()?)?.target.clone(),
+                Some(self.get(c.arg("local")?.call()?)?.target.clone()),
+            ),
+            _ => (
+                match c.symbol("space", "consumer_defined")? {
+                    "part" => Space::Part(c.arg("owner")?.symbol()?.into()),
+                    "instance" => Space::Instance(c.arg("owner")?.symbol()?.into()),
+                    "world" => Space::World,
+                    _ => Space::ConsumerDefined,
+                },
+                None,
+            ),
+        };
+        self.done.insert(
+            std::ptr::from_ref(c),
+            Resolved {
+                frame,
+                height,
+                target,
+                mapping_from,
+            },
+        );
         Ok(())
     }
     pub fn read(&self, c: &Call) -> Result<Option<Frame>> {
@@ -155,11 +220,12 @@ mod tests {
                     r.prepare(c)?;
                 }
             }
-            super::named(&r, values)
+            super::named(&r, values, &Default::default())
         }
         let make = |i: usize| {
             Value::Call(Arc::new(Call {
                 name: "datum".into(),
+                references: BTreeMap::new(),
                 line: i + 1,
                 input: None,
                 args: BTreeMap::from([(

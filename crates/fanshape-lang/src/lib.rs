@@ -3,6 +3,7 @@ mod registry;
 mod schedule;
 use parser::{Def, Expr, Kind};
 pub use registry::spec;
+pub use schedule::{Declaration, Reference, SourceGraph};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, HashSet},
@@ -130,6 +131,8 @@ pub enum Value {
 }
 #[derive(Debug, PartialEq)]
 pub struct Call {
+    /// Direct source names before folding. Literal symbols are not references.
+    pub references: BTreeMap<String, String>,
     pub name: String,
     pub line: usize,
     pub args: BTreeMap<String, Value>,
@@ -206,6 +209,7 @@ impl Call {
     }
 }
 pub struct Design {
+    pub graph: SourceGraph,
     pub source: String,
     pub params: Params,
     pub parts: BTreeMap<String, Value>,
@@ -347,6 +351,7 @@ impl Graph<'_> {
             return Err(invalid(format!("{n}: incorrect use of solid pipeline")));
         }
         let mut mapped = BTreeMap::new();
+        let mut references = BTreeMap::new();
         let mut kw = false;
         for (i, (key, expr)) in args.iter().enumerate() {
             let (key, param) = if key.is_empty() {
@@ -364,6 +369,12 @@ impl Graph<'_> {
             };
             if mapped.contains_key(key) {
                 return Err(invalid(format!("{n}: duplicate argument {key}")));
+            }
+            if let Kind::Name(s) = &expr.kind
+                && !param.literal(s)
+                && self.defs.contains_key(s)
+            {
+                references.insert(key.into(), s.clone());
             }
             let v = match &expr.kind {
                 Kind::Name(sym) if param.literal(sym) => Value::Symbol(sym.clone()),
@@ -402,9 +413,27 @@ impl Graph<'_> {
             mapped.insert(key.into(), v);
         }
         op.check(&mapped)?;
+        if n == "datum" {
+            let space = mapped
+                .get("space")
+                .map(Value::symbol)
+                .transpose()?
+                .unwrap_or("consumer_defined");
+            let owner = mapped.get("owner").map(Value::symbol).transpose()?;
+            match (space,owner) {
+                ("world"|"consumer_defined",None)=>(),
+                ("part"|"instance",Some(name))=>{
+                    if !self.defs.get(name).is_some_and(|d|d.decl==space){
+                        return Err(Error::new("E_DEPENDENCY",format!("expected {space} owner: {name}")).at(line,n));
+                    }
+                }
+                _=>return Err(invalid("datum: use space=world/consumer_defined without owner, or space=part/instance with owner").at(line,n)),
+            }
+        }
         Ok(Value::Call(Arc::new(Call {
             name: n.into(),
             line,
+            references,
             args: mapped,
             input,
         })))
@@ -422,7 +451,8 @@ pub fn sketch_draft(source: &str, name: &str) -> Result<Value> {
         done: BTreeMap::new(),
         depth: 0,
     };
-    for key in schedule::order(&defs, Some(name))? {
+    let source_graph = SourceGraph::collect(&defs);
+    for key in source_graph.order(Some(name))? {
         graph.resolve(key)?;
     }
     let value = graph.resolve(name)?;
@@ -447,7 +477,8 @@ pub fn compile(source: String) -> Result<Design> {
     let mut instances = BTreeMap::new();
     let mut datums = BTreeMap::new();
     let mut mates = vec![];
-    for key in schedule::order(&defs, None)? {
+    let graph = SourceGraph::collect(&defs);
+    for key in graph.order(None)? {
         let d = &defs[key];
         let v = g.resolve(key)?;
         match d.decl.as_str() {
@@ -513,6 +544,7 @@ pub fn compile(source: String) -> Result<Design> {
         return Err(invalid("declare at least one part"));
     }
     Ok(Design {
+        graph,
         source,
         params,
         parts,

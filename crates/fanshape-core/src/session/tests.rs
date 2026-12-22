@@ -31,6 +31,7 @@ fn receipt(t: f64) -> BuildReport {
         warnings: vec![],
     };
     BuildReport {
+        datum_warnings: vec![],
         valid: true,
         assembly: None,
         params: BTreeMap::from([("t".into(), t)]),

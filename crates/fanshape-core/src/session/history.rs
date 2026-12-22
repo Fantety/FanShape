@@ -81,6 +81,12 @@ impl<B: Backend> Session<B> {
         }
         self.current = current;
         self.revision += 1;
-        Ok(json!({"action":action,"active":self.current.is_some()}))
+        let mut result = json!({"action":action,"active":self.current.is_some()});
+        if let Some(active) = &self.current
+            && !active.report.datum_warnings.is_empty()
+        {
+            result["datum_warnings"] = json!(active.report.datum_warnings);
+        }
+        Ok(result)
     }
 }

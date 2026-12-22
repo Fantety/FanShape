@@ -9,6 +9,8 @@ use std::{collections::BTreeMap, path::PathBuf};
 #[derive(Debug, Serialize, Deserialize)]
 pub struct BuildReport {
     pub valid: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub datum_warnings: Vec<Json>,
     pub params: Params,
     pub parts: BTreeMap<String, ShapeSummary>,
     pub rebuilt: Vec<String>,
@@ -160,6 +162,8 @@ impl<K: Kernel> Backend for Engine<K> {
                 self.parts.clear();
                 self.definitions.clear();
                 self.datums.clear();
+                self.sources = Default::default();
+                self.datum_warnings.clear();
                 self.assembly = None;
                 Ok(Response::Cleared)
             }
