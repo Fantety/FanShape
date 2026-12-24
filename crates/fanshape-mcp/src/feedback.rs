@@ -406,6 +406,31 @@ pub(super) fn assembly(data: &Value) -> String {
     text
 }
 pub(super) fn inspect(data: &Value) -> Option<String> {
+    if data["mode"] == "export_check" {
+        let scope = if data["format"] == "stl" {
+            format!(
+                "binary mesh only: triangles={}, degenerate={}, boundary={}, nonmanifold={}, conflicts={}, components={}",
+                data["triangles"],
+                data["degenerate_triangles"],
+                data["boundary_edges"],
+                data["nonmanifold_edges"],
+                data["orientation_conflicts"],
+                data["connected_components"]
+            )
+        } else {
+            format!(
+                "solids={}, source_match={} (null: not checked)",
+                data["solids"], data["checks"]["source_match"]
+            )
+        };
+        return Some(format!(
+            "{} export check: {}. {}. {} See structuredContent for limits and evidence.",
+            data["format"].as_str()?,
+            data["status"].as_str()?,
+            scope,
+            data["reason"].as_str().unwrap_or_default()
+        ));
+    }
     if data["mode"] == "reach" {
         let mut text = format!(
             "{} discrete poses, {} failed pairs, {} unresolved ({} unchecked); min measured gap={} mm. Not continuous proof.",

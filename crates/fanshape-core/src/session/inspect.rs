@@ -38,12 +38,12 @@ impl<B: Backend> Session<B> {
             if part.is_some()
                 || topic.is_some()
                 || lint
-                || query
-                    .as_ref()
-                    .is_some_and(|q| !q.is_shape() && !matches!(q, Query::Reference(_)))
+                || query.as_ref().is_some_and(|q| {
+                    !q.is_shape() && !matches!(q, Query::Reference(_) | Query::Export(_))
+                })
             {
                 return Err(invalid(
-                    "external inspection accepts member, sha256 and faces/edges/section/features/adjacency/structure/relations/thickness or reference queries only",
+                    "external inspection accepts member, sha256 and faces/edges/section/features/adjacency/structure/relations/thickness, reference or export queries only",
                 ).with_suggestion("inspect file alone to list external members; see topic=inspection"));
             }
             return self
@@ -55,6 +55,9 @@ impl<B: Backend> Session<B> {
                     query,
                 })?
                 .report();
+        }
+        if matches!(query, Some(Query::Export(_))) {
+            return Err(invalid("export checks require a file; see topic=export"));
         }
         if sha256.is_some() || member.is_some() {
             return Err(invalid("member and sha256 require an external file"));

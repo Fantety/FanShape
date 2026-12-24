@@ -4,12 +4,16 @@ mod datum;
 mod diagnostic;
 mod external;
 mod numeric;
+mod presentation;
+pub use presentation::Preview;
+mod profile;
 mod query;
+use profile::Timer;
 mod scene;
 pub use query::{
-    Alignment, AnalysisMode, Axis, Compare, CompareObject, DependencyDirection, Drive, FaceQuery,
-    FeatureType, InterfaceQuery, Motion, PathQuery, Query, Reach, Reference, RelationType,
-    Trajectory,
+    Alignment, AnalysisMode, Axis, Compare, CompareObject, DependencyDirection, Drive, ExportCheck,
+    ExportComparison, ExportFormat, FaceQuery, FeatureType, InterfaceQuery, Motion, PathQuery,
+    Query, Reach, Reference, RelationType, Trajectory,
 };
 use session::BuildReport;
 mod sketch;
@@ -101,10 +105,12 @@ impl<K: Kernel> Engine<K> {
     }
     /// Parse, rebuild and validate a complete ForgeScript transactionally.
     pub fn rebuild(&mut self, source: String) -> Result<Json> {
-        Ok(json!(self.build(source)?))
+        Ok(json!(self.build(source, false)?))
     }
-    fn build(&mut self, source: String) -> Result<BuildReport> {
+    fn build(&mut self, source: String, profile: bool) -> Result<BuildReport> {
+        let start = Timer::start(profile);
         let d = compile(source)?;
+        let mut timing = profile.then(|| profile::Build::new(start.ms()));
         let mut frames = datum::Reader::default();
         let mut bindings = datum::Bindings::default();
         let mut next = BTreeMap::new();
@@ -127,6 +133,7 @@ impl<K: Kernel> Engine<K> {
                     continue;
                 }
             };
+            let began = Timer::start(profile);
             let expr = &d.parts[name];
             let key = std::ptr::from_ref(expr.call()?);
             let binding_key = bindings.key(expr, &frames)?;
@@ -134,60 +141,99 @@ impl<K: Kernel> Engine<K> {
                 .definitions
                 .get(name)
                 .filter(|p| p.bindings == binding_key);
-            let part =
-                if let Some(p) = previous.filter(|p| build::dependencies::same(&p.expr, expr)) {
-                    p.clone()
-                } else {
-                    let sketches = sketch::Cache::from_previous(previous.map(|d| &d.sketches));
-                    let mut b = build::Builder {
-                        frames: &frames,
-                        sketches: &sketches,
-                        projection_depth: 0,
-                        links: Some(&links),
-                        kernel: &self.kernel,
-                        tags: BTreeMap::new(),
-                        cache: build::cache::FeatureCache::new(
-                            previous.map_or(&[], |p| p.features.as_slice()),
-                        ),
-                        budget: std::cell::Cell::new(32768),
-                    };
-                    let shape = b.solid(expr).map_err(|mut e| {
-                        if let Some(line) = d.source.lines().nth(e.line.saturating_sub(1)) {
-                            e.feature = line.trim().chars().take(180).collect();
-                        }
-                        e
-                    })?;
-                    let line = expr.call()?.line;
-                    let solid = ValidatedSolid::check(&self.kernel, shape, b.cache.count)
-                        .map_err(|e| e.at(line, name))?;
-                    rebuilt.push(name.clone());
-                    reused.insert(name.clone(), b.cache.reused);
-                    let cost = 32768 - b.budget.get();
-                    let (features, tags, alignments) = (b.cache.nodes, b.tags, b.cache.alignments);
-                    let (sketches, stats) = sketches.finish();
-                    if stats.solved_components + stats.reused_components > 0 {
-                        sketch_solve.insert(name.clone(), stats);
-                    }
-                    Rc::new(Definition {
-                        bindings: binding_key,
-                        sketches,
-                        cost,
-                        expr: expr.clone(),
-                        features,
-                        alignments,
-                        local: Part {
-                            solid,
-                            tags,
-                            analysis: Default::default(),
-                        },
-                    })
+            let mut row = timing.as_ref().map(|t| {
+                let mut row = profile::Definition {
+                    reason: match (self.definitions.contains_key(name), previous.is_some()) {
+                        (false, _) => "new_definition",
+                        (true, false) => "bindings_changed",
+                        (true, true) => "expression_changed",
+                    },
+                    ..Default::default()
                 };
+                row.features.limit = t.remaining;
+                row
+            });
+            let part = if let Some(p) =
+                previous.filter(|p| build::dependencies::same(&p.expr, expr))
+            {
+                if let Some(r) = &mut row {
+                    r.reason = "unchanged";
+                    r.reused_features = p.local.solid.report().feature_count;
+                }
+                p.clone()
+            } else {
+                let mut sketches = sketch::Cache::from_previous(previous.map(|d| &d.sketches));
+                sketches.solve_ms = profile.then(std::cell::Cell::default);
+                let mut b = build::Builder {
+                    frames: &frames,
+                    sketches: &sketches,
+                    projection_depth: 0,
+                    links: Some(&links),
+                    kernel: &self.kernel,
+                    tags: BTreeMap::new(),
+                    cache: build::cache::FeatureCache::new(
+                        previous.map_or(&[], |p| p.features.as_slice()),
+                    ),
+                    budget: std::cell::Cell::new(32768),
+                };
+                b.cache.profile = row.as_mut().map(|r| &mut r.features);
+                let geometry = Timer::start(profile);
+                let shape = b.solid(expr).map_err(|mut e| {
+                    if let Some(line) = d.source.lines().nth(e.line.saturating_sub(1)) {
+                        e.feature = line.trim().chars().take(180).collect();
+                    }
+                    e
+                })?;
+                let geometry_ms = geometry.ms();
+                let validate = Timer::start(profile);
+                let line = expr.call()?.line;
+                let solid = ValidatedSolid::check(&self.kernel, shape, b.cache.count)
+                    .map_err(|e| e.at(line, name))?;
+                let validation_ms = validate.ms();
+                let hits = b.cache.reused;
+                rebuilt.push(name.clone());
+                reused.insert(name.clone(), hits);
+                let cost = 32768 - b.budget.get();
+                let (features, tags, alignments) = (b.cache.nodes, b.tags, b.cache.alignments);
+                if let Some(r) = &mut row {
+                    r.validation_ms = validation_ms;
+                    r.sketch_solve_ms = sketches.solve_ms.as_ref().map_or(0., std::cell::Cell::get);
+                    r.geometry_ms = (geometry_ms - r.sketch_solve_ms).max(0.);
+                    r.reused_features = hits;
+                }
+                let (sketches, stats) = sketches.finish();
+                if stats.solved_components + stats.reused_components > 0 {
+                    sketch_solve.insert(name.clone(), stats);
+                }
+                Rc::new(Definition {
+                    bindings: binding_key,
+                    sketches,
+                    cost,
+                    expr: expr.clone(),
+                    features,
+                    alignments,
+                    local: Part {
+                        solid,
+                        tags,
+                        analysis: Default::default(),
+                    },
+                })
+            };
+            if let (Some(t), Some(mut row)) = (&mut timing, row) {
+                row.elapsed_ms = began.ms();
+                row.feature_count = part.local.solid.report().feature_count;
+                t.record(name, row);
+            }
             links.insert(key, part.clone());
             next.insert(name.clone(), part);
         }
         let datums = datum::named(&frames, &d.datums, &d.graph)?;
         let (datum_warnings, uses) = datum::audit(&d, &frames)?;
+        let solve = Timer::start(profile);
         let assembly = assembly::Assembly::solve(&d, &frames)?;
+        if let Some(t) = &mut timing {
+            t.assembly_solve_ms = solve.ms();
+        }
         rebuilt.sort();
         let mut visible = BTreeMap::new();
         let summary = if let Some(scene) = &assembly {
@@ -209,7 +255,7 @@ impl<K: Kernel> Engine<K> {
                     let local = &definition.local;
                     let line = d.instances[name].call()?.line;
                     let solid = self
-                        .place(&local.solid, instance.pose)
+                        .place_timed(&local.solid, instance.pose, timing.as_mut())
                         .map_err(|e| e.at(line, name))?;
                     Part {
                         solid,
@@ -250,6 +296,10 @@ impl<K: Kernel> Engine<K> {
         self.sources.edges.dedup();
         self.datum_warnings = datum_warnings.clone();
         Ok(BuildReport {
+            profile: timing.map(|mut t| {
+                t.build_ms = start.ms();
+                json!(t)
+            }),
             datum_warnings,
             valid: true,
             assembly: summary,
@@ -274,6 +324,15 @@ impl<K: Kernel> Engine<K> {
         local: &ValidatedSolid<K::Shape>,
         pose: fanshape_kernel::geometry::Frame,
     ) -> Result<ValidatedSolid<K::Shape>> {
+        self.place_timed(local, pose, None)
+    }
+    fn place_timed(
+        &self,
+        local: &ValidatedSolid<K::Shape>,
+        pose: fanshape_kernel::geometry::Frame,
+        mut timing: Option<&mut profile::Build>,
+    ) -> Result<ValidatedSolid<K::Shape>> {
+        let start = Timer::start(timing.is_some());
         let op = Op::Place {
             origin: pose.origin(),
             u: pose.u(),
@@ -283,7 +342,15 @@ impl<K: Kernel> Engine<K> {
             .kernel
             .make(&op, &[local.shape()], 0)
             .map_err(diagnostic::query_error)?;
-        ValidatedSolid::check(&self.kernel, shape, local.report().feature_count)
+        if let Some(t) = &mut timing {
+            t.placement_ms += start.ms();
+        }
+        let validate = Timer::start(timing.is_some());
+        let result = ValidatedSolid::check(&self.kernel, shape, local.report().feature_count);
+        if let Some(t) = timing {
+            t.validation_ms += validate.ms();
+        }
+        result
     }
     fn part(&self, name: &str) -> Result<&Part<K::Shape>> {
         self.parts.get(name).ok_or_else(|| {
@@ -371,6 +438,7 @@ impl<K: Kernel> Engine<K> {
         }
         match q {
             Query::Reference(_) => Err(invalid("reference requires an external file")),
+            Query::Export(_) => Err(invalid("export checks require an external file")),
             Query::Path(request) => self.path_report(part, request),
             Query::Reach(request) => {
                 if part.is_some() {
@@ -489,12 +557,23 @@ impl<K: Kernel> Engine<K> {
     }
 
     pub fn export(&self, path: &Path, part: Option<&str>, view: &str, size: usize) -> Result<Json> {
+        self.export_timed(path, part, view, size, None, None)
+    }
+    fn export_timed(
+        &self,
+        path: &Path,
+        part: Option<&str>,
+        view: &str,
+        size: usize,
+        preview: Option<&Preview>,
+        mesh_ms: Option<&mut f64>,
+    ) -> Result<Json> {
         let ext = path
             .extension()
             .and_then(|x| x.to_str())
             .unwrap_or("")
             .to_ascii_lowercase();
-        if ext == "png"
+        if matches!(ext.as_str(), "png" | "fscene")
             || (matches!(ext.as_str(), "step" | "stp")
                 && (self.parts.len() > 1 || self.assembly.is_some()))
         {
@@ -516,18 +595,16 @@ impl<K: Kernel> Engine<K> {
                 return Err(invalid("no active parts"));
             }
             if ext == "png" {
-                let meshes = items
-                    .iter()
-                    .map(|p| self.kernel.mesh(p.shape, MESH_TOL))
-                    .collect::<fanshape_kernel::Result<Vec<_>>>()
-                    .map_err(|e| Error::new("E_EXPORT", e.message))?;
-                let layers = meshes
-                    .iter()
-                    .zip(&items)
-                    .map(|(mesh, p)| (mesh.as_slice(), p.rgb))
-                    .collect::<Vec<_>>();
-                fanshape_render::png_scene(path, &layers, view, size)
-                    .map_err(|e| Error::new("E_EXPORT", e.to_string()))?;
+                self.render_png(
+                    path,
+                    items,
+                    view,
+                    size,
+                    preview.unwrap_or(&Preview::default()),
+                    mesh_ms,
+                )?;
+            } else if ext == "fscene" {
+                self.write_scene(path, &items, part, mesh_ms)?;
             } else {
                 self.kernel
                     .write_step_scene(&items, path)
@@ -546,10 +623,14 @@ impl<K: Kernel> Engine<K> {
                 .write(&shape, path, Format::Brep)
                 .map_err(|e| Error::new("E_EXPORT", e.message))?,
             "stl" => {
+                let timer = Timer::start(mesh_ms.is_some());
                 let mesh = self
                     .kernel
                     .mesh(&shape, MESH_TOL)
                     .map_err(|e| Error::new("E_EXPORT", e.message))?;
+                if let Some(ms) = mesh_ms {
+                    *ms = timer.ms();
+                }
                 fanshape_render::stl(path, &mesh)
                     .map_err(|e| Error::new("E_EXPORT", e.to_string()))?;
             }

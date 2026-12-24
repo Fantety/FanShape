@@ -270,7 +270,7 @@ impl Backend for Isolated {
             self.start()?
         }
         let next = match &r {
-            Request::Build(s) => Some(Some(s.clone())),
+            Request::Build(s) | Request::ProfileBuild(s) => Some(Some(s.clone())),
             Request::Clear => Some(None),
             _ => None,
         };

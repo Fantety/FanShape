@@ -8,7 +8,7 @@
 |---|---|---|
 | 创建基本实体、组合或切除材料 | `core` | 用摘要比对尺寸和体积，用 `section` 检查截面 |
 | 确定主导约束、处理估算、选择验证与改参复查方式 | `design` | 依照[设计方法与完整案例](Design.md)比对关键要求、实测结果和未验证项 |
-| 保留尺寸关系、迭代改参和恢复版本 | `parameters` | 检查 `changed`、`rebuilt` 和修订号，详见[增量求解](#关联改参与增量求解) |
+| 保留尺寸关系、迭代改参和恢复版本 | `parameters` | 检查 `changed`、`rebuilt` 和修订号，详见[增量求解](#关联改参与增量求解)与[可选计时](#性能统计与增量复用) |
 | 拉伸、旋转、带孔放样、导轨扭转或变截面扫掠 | `profiles` | 检查端面和中间截面，见[扫掠选型](#扫掠选型和复核) |
 | 约束草图、椭圆、引用投影、刚性组和多区域 | `sketches` | 草稿查 `ready` 和自由度；活动设计指定 `instance` 读取[求解后的草图点](#求解后的草图点) |
 | 孔、槽、型腔、抽壳、圆角和倒角 | `features` | 用 `faces`、`edges` 和 `features` 查询实际形状 |
@@ -24,7 +24,8 @@
 | 读取混合拓扑、对齐外部成员、跨文件或与当前模型测距 | `reference` | 用参考编号和摘要锁定成员，核对[检查对象、坐标和未决结果](#跨模型空间检查) |
 | 识别同轴段、孔系、对称与重复结构，设计配套件 | `structure` | 先查 `structure`，再用 `relations` 追查证据、`thickness` 复测局部壁厚 |
 | 检查拓扑、自交、误差和固定姿态间隙 | `validation` | 单独运行 `lint`；活动模型中用 `distance` 测距、`interference` 区分接触与穿透 |
-| 交付可编辑源、精确实体、网格和预览 | `export` | 查看 `exports`、`failures`、`stale`，按用途保存不同格式 |
+| 对比方案、观察内部、向渲染器交接 | `views` | [同视角关键帧、剖切与场景](#工程视图与场景交接)；视觉辅助不能替代测量 |
+| 交付可编辑源、精确实体、网格和预览 | `export` | 查看 `exports`、`failures`、`stale`，[独立回读文件](#导出与交付验证) |
 
 `topic` 查说明，`query.kind` 查数据。例如 `{"topic":"features"}` 解释怎样加工孔槽，`{"part":"plate","query":{"kind":"features","type":"hole"}}` 则识别已有孔。查询字段示意中的 `?`、`|` 不是 JSON 语法。CLI 只把 `query` 内的对象传给 `--query`，其余选项如 `--part`、`--member` 单独传入。
 
@@ -371,6 +372,73 @@ fanshape inspect examples/sketch-sector.iforge --query '{"kind":"sketch","name":
 - 使用 `rigid([arm,bore])` 时，`rigid_groups` 列出成员、源行、首个标量方程索引和方程数。用 `id` 对照 `equations[].constraint`。自由组通常需再固定一点和一个方向。尺寸冲突时检查[组内初始形状](ForgeScript.md#弧长与刚性组)，不要反复添加相同尺寸。MCP 文本只列状态、自由度、诊断及前四条圆弧、椭圆或椭圆弧的尺寸，精确坐标和完整方程读 `structuredContent`。
 - `equations` 的行号从 1 开始，标量方程索引从 0 开始。`dependent` 列出当前局部线性相关的方程，`redundant` 仅在收敛且未判奇异时标记局部冗余，`conflict` 列出发现的第一组矛盾所涉及的方程，可能包含辅助方程。`max_residual_mm` 和 `max_residual_rad` 分别报告两种单位的最大绝对残差。
 - 成功分析未完成的草图也会返回检查结果。请读取 `ready` 和 `diagnostic`。语法错误、未知图元、无法计算导数的初值和超限输入会直接产生 `error`。正式建模失败时检查 `E_SKETCH_DOF`、`E_SKETCH_CONFLICT`、`E_SKETCH_SINGULAR`、`E_SKETCH_CONVERGENCE`、`E_SKETCH_OPEN`、`E_SKETCH_REGION`、`E_SKETCH_DEGENERATE` 和 `E_SKETCH`，必要时携带失败的完整源文本重做只读查询。
+
+## 工程视图与场景交接
+
+`eval.out` 或 `export.paths` 包含 PNG 时可传 `preview`，CLI 用 `--preview '<JSON 对象>'`。仅改变 PNG 派生网格的显示，既不更改实体或约束，也不改变同次导出的 STEP、STL、`.fscene` 或源文件。无需自定义时沿用原 `view` 和自动取景。
+
+- `direction` 从场景指向观察者（例如 `[0,-1,0]` 为正视），使用单幅正投影，省略命名视图。可选 `up` 不能平行，默认取世界 Z，近竖直视向改用 Y。`center` 和 `span` 必须成对给出，分别为世界中心点和图幅全宽（mm，10⁻⁶–10⁹）。固定两者、方向和像素尺寸可避免比较时各自缩放；超出画面的内容会被裁去。
+- 先应用 `part`，再按当前可见名指定 `hide` 或 `isolate` 数组，两者互斥。`colors` 为对象名到 `[R,G,B]`（0–255）的映射，表面仍有明暗。`ghost` 数组指定半透明对象，每个像素只叠加最近且未被遮挡的半透明表面，权重 40%，不模拟光学透射。`offsets` 按对象给出世界平移量（mm），只用于分离图。
+- `clip` 保留 `单位化法向 · 显示点 ≤ offset` 一侧，不封口。用 `section` 查询精确截面。`markers` 最多 64 个世界点，显示为红色十字，可填入同修订最近点或异常位置；遮挡时仍显示，不自动跟随分离偏移。颜色、标记和裁切不是碰撞或尺寸证据。引用未知对象或画面为空会导致该 PNG 输出失败，按 `E_EXPORT` 核对其他目标。
+
+以下在同一 MCP 会话按实际参数生成两个关键帧，并另做分离剖视图；检查 `pin_b` 的求解高度只变了 6 mm，不能把分离示意的额外 14 mm 计入。`motion`/`reach` 查询不会提交姿态，需用实际可编辑参数重建要输出的关键帧。
+
+<!-- view-checks -->
+```jsonl
+{"name":"eval","arguments":{"file":"examples/fixture.iforge","out":["pose-a.png"],"size":512,"preview":{"direction":[1,-2,1.2],"center":[0,0,3],"span":106}}}
+{"name":"eval","arguments":{"set":{"lift":6},"out":["pose-b.png"],"size":512,"preview":{"direction":[1,-2,1.2],"center":[0,0,3],"span":106}}}
+{"name":"export","arguments":{"paths":["cutaway.png","handoff.fscene"],"size":512,"preview":{"direction":[1,-2,1.2],"center":[0,0,3],"span":106,"ghost":["base"],"colors":{"pin_b":[228,110,30]},"offsets":{"pin_b":[0,0,14]},"clip":{"normal":[0,-1,0],"offset":2},"markers":[[24,0,20]]}}}
+{"name":"inspect","arguments":{"query":{"kind":"assembly"}}}
+```
+
+**外部渲染接口**：`.fscene` 是 UTF-8 JSON，`schema=fanshape.render_scene.v1`，右手系、Z 向上，单位 mm。`objects[]` 按可见名排列，每项含 `name`、`definition`、`color_rgb`、`object_to_world`、精确实体摘要 `summary`，以及独立三角化的 `triangles`（每个三角形为三个 XYZ 点，合计最多 1,000,000 个）。顶点已经在世界坐标系，**不要再次应用位姿**。`relationships` 只保留端点均在导出范围的已声明装配关系，不推断接触。`mesh_tolerance_mm` 是离散化设置，不是实测误差上限。只用于下游表达，不可作为设计源、导入实体或交付合格证明。
+
+**可选批量脚本**：包根目录下运行，源码树中脚本在 `skills/fanshape/scripts`，需另传 `-Cli` 给发布脚本。目标目录必须是新路径。不依赖 Python、Blender 或联网服务。
+
+```powershell
+./scripts/Publish-Design.ps1 -Source examples/plate.iforge,examples/fixture.iforge -Destination reviews -EnvelopeMm 110,100,100
+./scripts/Convert-SceneToObj.ps1 -Scene reviews/design-002/model.fscene -Destination for-renderer
+```
+
+第一条逐源生成可重开文件、STEP、STL、四视图、场景、`Review.md` 和 `checks.json`。检查每行的 `step`、`stl` 和 `world_size_check`，脚本运行成功不代表所有文件通过。`-EnvelopeMm` 是可选的用户指定世界轴尺寸上限，只有 STEP 对照通过才判 `within` 或 `exceeds`，否则为 `unchecked`；不考虑转向、装夹、余量或工艺能力。第二条是外部适配示例（输入上限 32 MiB），输出 OBJ 和 MTL，保留对象分组、三角形和颜色，不传递约束；在渲染器中按 mm、Z 向上解释。
+
+## 导出与交付验证
+
+`exports` 说明写入成功，不代表文件合格。用只读 `inspect` 检查**已写出的文件**，不改修订、撤销历史、源或导出跟踪。CLI 示例：
+
+```powershell
+fanshape inspect body.stl --query '{"kind":"export"}' --json
+fanshape inspect scene.step --against scene.iforge --json
+fanshape inspect pin.brep --against scene.iforge --part pin_b --json
+```
+
+`--against` 先构建指定源再对照，隐含 `kind=export` 与 `compare`。MCP 用 `compare:{}` 对照当前全部可见零件或实例，`compare:{"part":"pin_b"}` 仅对照指定对象。省略 `compare` 时只查文件本身。可传顶层 `sha256` 固定文件版本；`query.format` 可省略，或与扩展名相符（`stl`、`step`/`stp`、`brep`）。单文件快照上限 64 MiB。检查 `asset.sha256`、`asset.bytes` 和 `schema=fanshape.export_check.v1`。
+
+- **二进制 STL**（最多 1,000,000 个三角形，假定 mm）：核对记录数与文件长度、坐标有限性、零面积、存储法向及绕向。按实际 float32 端点匹配共享边，只归一正负零，不焊接、不按距离合并。报告单次边、多用边、方向冲突和按边连通的分量；仅对单个闭合且边方向一致的分量检查有符号体积。拼缝、空腔和多件装配都可能产生告警，可分别导出单个对象定位。不能用 `compare`，不检查自交或顶点邻域，不证明 B-Rep 有错或制造合格。
+- **STEP/BREP**（最多 256 个出现项）：检查读入、根转换和逐实体深检，STEP 还检查导出结束标记。`compare` 按几何摘要一对一配对，不依赖名称或顺序。实体数须一致；尺寸、世界包围盒与质心各分量绝对差 ≤ 0.001 mm，体积相对差 ≤ 10⁻⁶。检查 `comparison.pairs`、`unmatched` 和 `extra_members`。这些是交换回归阈值，不是配合公差；相符不证明形状、特征树或下游兼容性完全一致。
+- **结果**：读取 `verified` 和 `status`，不能只看 CLI 退出码或 MCP `isError`。`verified` 只涵盖实际执行的检查；`warning` 需复核，`failed` 表示检查失败（含源不匹配），`unchecked` 表示分析预算等限制导致检查未完成，后三者均不算通过。查看 `reason`、`checks`（`null` 为未查）及 `limitations`。请求错误、摘要不符、文件不可访问或超过快照上限等返回工具 `error`。不自动修复，不反写源或实体。
+
+同一 MCP 会话中，先核验，再改孔径、复测旧文件，最后另存复验。旧 STEP 仍可读，但应 `source_match=false`；只有重新导出的文件匹配新修订。这里采用新文件名，避免覆盖输入或历史结果。
+
+<!-- delivery-checks -->
+```jsonl
+{"name":"eval","arguments":{"file":"examples/plate.iforge","profile":true,"out":["delivery.step","delivery.stl"]}}
+{"name":"inspect","arguments":{"file":"delivery.stl","query":{"kind":"export"}}}
+{"name":"inspect","arguments":{"file":"delivery.step","query":{"kind":"export","compare":{}}}}
+{"name":"eval","arguments":{"set":{"hole_d":7},"profile":true}}
+{"name":"inspect","arguments":{"file":"delivery.step","query":{"kind":"export","compare":{}}}}
+{"name":"export","arguments":{"paths":["delivery-v2.iforge","delivery-v2.brep"],"profile":true}}
+{"name":"inspect","arguments":{"file":"delivery-v2.brep","query":{"kind":"export","compare":{"part":"plate"}}}}
+```
+
+## 性能统计与增量复用
+
+仅排查耗时或做配对基准时启用：MCP `eval`、`export` 设置 `profile:true`，或 CLI `fanshape eval examples/projected-cover.iforge --profile --json`、`fanshape export examples/plate.iforge --out plate.stl --profile --json`。默认不计时；统计只随本次回复返回，不影响缓存键、修订、回滚和重放。使用上面的连续请求观察同一会话改参；CLI 每次都是新会话。
+
+- `profile.build_ms` 为工作进程内本次构建耗时，不含启动、通信和导出。`compile_ms`、`geometry_ms`、`sketch_solve_ms`、`assembly_solve_ms`、`placement_ms`、`validation_ms` 分列编译、几何、草图求解、装配求解、放置和最终深检；几何不重复计草图求解，但含特征内部检查。总耗时另含依赖处理等开销。
+- `profile.definitions` 按定义而非实例报告 `elapsed_ms` 和 `reason`：新增 `new_definition`、基准绑定变化 `bindings_changed`、求值后表达式变化 `expression_changed`、整件复用 `unchanged`。比较重建定义的 `reused_features/feature_count`，整件复用和仅位姿改变不计入重建复用率。
+- `features.rows` 记录本次调用的 `op`、`line`、`subtree`、`reused`。缓存命中一棵子树只记一次调用。`inclusive_ms` 含子调用，`self_ms` 扣除子特征但仍可含求解，勿把两者相加。全次构建最多 256 行，查看各定义 `features.omitted` 和总 `omitted_feature_calls`，截断不影响统计总数或验证。
+- `profile.outputs` 按目标给出 `written`、`elapsed_ms`、`triangulation_ms` 及剩余 `export_ms`（含通信、渲染、编码和落盘，不是纯 I/O）。无需三角化的成功目标该项为 0，失败目标的分项为 `null`。MCP 单独 `export` 不重建。`E_EXPORT` 时仍须核对提交状态和每个目标。
 
 ## CLI
 

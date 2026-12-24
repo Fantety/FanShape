@@ -31,6 +31,7 @@ fn receipt(t: f64) -> BuildReport {
         warnings: vec![],
     };
     BuildReport {
+        profile: None,
         datum_warnings: vec![],
         valid: true,
         assembly: None,
@@ -158,4 +159,17 @@ fn assembly_receipts_separate_rebuilt_definitions_and_changed_instances() {
     report.assembly.as_mut().unwrap().changed_instances.clear();
     report.assembly.as_mut().unwrap().definitions = vec!["other".into()];
     assert!(!check(&report));
+}
+
+#[test]
+fn worker_must_echo_the_profile_mode_before_publishing_a_build() {
+    let timed = Request::ProfileBuild(String::new());
+    let normal = Request::Build(String::new());
+    assert!(timed.check_response(Response::Built(receipt(1.))).is_err());
+    let mut r = receipt(1.);
+    r.profile = Some(json!(false));
+    assert!(timed.check_response(Response::Built(r)).is_err());
+    let mut r = receipt(1.);
+    r.profile = Some(json!({"build_ms":1.}));
+    assert!(normal.check_response(Response::Built(r)).is_err());
 }

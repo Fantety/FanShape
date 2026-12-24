@@ -11,7 +11,9 @@
 - `fullBuild` 在会话重置后计时。`edit` 仅修改底板宽度并检查返回零件集。`warmEdit` 连续 32 次交替修改宽度。每轮另用负宽度检查一次自动回滚。
 - `stepExport` 包含文件落盘。`pngQuadInline` 包含独立三角化、1024 像素四视图、写盘、Base64 内联与响应读取。`booleanModel`、`filletModel`、`arrayModel` 包含完整单零件请求，分别测一次圆柱差集、四边圆角和 12 个孔的矩形阵列。
 - `feature_reuse` 将固定改参各轮的 `reused_features` 除以同批重建定义的 `validation.feature_count` 总和，按 `edit`、`coverEdit`、`coverMove`、`apertureEdit`、`sweepEdit` 分开记录。整件未重建不计入分母，空分母为 `null`。与对应的 `ms` 一起读，这不是逐特征计时。包内 `verify.ps1` 另报实际 STEP/BREP 文件回读数与预期数，实体数或体积超差直接失败。
-- `ms` 是从写请求至读完单行响应的本机耗时。按最近秩法给出中位数和 P95，小样本 P95 接近最大值。`working_set_bytes` 为 Windows 进程工作集，含共享页，主进程和几何进程各自记录峰值。
+- `profileBuild`、`profileEdit` 在原工作集采样之后单独计时：同一会话重置后用 35 个分离圆柱切削同一毛坯，改半径并核对解析体积和复用数。`worker.cold.*`、`worker.edit.*` 为对应构建、几何、深检和 `cut` 自身时间；`worker.stl.triangulation` 来自交付样本。比较优化前后时用相同 Release 配置、硬件、输入和校验，预热后交替运行，报告样本数和中位数，不将单个场景推广为整体加速。
+- `exportCheckStl`、`exportCheckExact` 分别独立读取实际导出的底板 STL 与 STEP（对照当前源）。`delivery_verified` 记录每种格式的通过数和分母，非通过即中止本固定样本。打包验收另对全部示例按格式统计 `verified/实际导出数`，STL `warning` 单列、不算通过，失败和未完成阻止打包；不扩大 Agent 题组的文件权限。
+- 除 `worker.*` 为内部计时，`ms` 是从写请求至读完单行响应的本机耗时。按最近秩法给出中位数和 P95，小样本 P95 接近最大值。`working_set_bytes` 为 Windows 进程工作集，含共享页，主进程和几何进程各自记录峰值。
 - `requests` 包含协议握手和工具清单，不含无响应通知。只统计预期的失败改参，出现其他错误时脚本直接失败。`tools` 统计紧凑序列化的四工具数组，回复统计 `content[0].text`。完整 JSON-RPC 消息还包含高精度结构化数据和可能的内联图像。SDK 字节数排除嵌套 ZIP。
 - 在 `arrayModel` 上分别测量首次 `featuresCold`、同修订重复 `featuresWarm` 和单孔壁面 `adjacency`。再独立导出 STEP，用一次 `externalFeatures` 只读调用识别矩形孔组并校验数量、修订。前三者不读文件，最后一项包含读取、校验及识别。`structured_utf8_bytes` 为首次采样的 `structuredContent` 紧凑重序列化大小，不包含 MCP 外层。对比文本大小、Token、耗时和工作集时须使用相同模型与过滤器。
 - 同一 STEP 再测 `referencePage`（单项目录，`verify:false`）和 `comparePinned`（按摘要重读并深检，临时沿 Z 移动 12 mm，与活动原件比较）。校验两次修订不变、实测间隙 2 mm，虽分离但不满足 3 mm 要求。两项均含文件读取，不计导出；只在固定动作脚本中访问文件，不开放 Agent 评测权限。

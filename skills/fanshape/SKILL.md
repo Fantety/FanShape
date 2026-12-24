@@ -1,6 +1,6 @@
 ---
 name: fanshape
-description: Create, inspect or revise parametric mechanical CAD in FanShape ForgeScript (.iforge). Use for constrained sketches, sweeps and lofts, machined parts, datum alignment, face and axis references, assembly poses, joint motion, interference checks, STEP/BREP or STL export and PNG previews. Inspect external STEP/STP/BREP read-only to measure parts and design mating geometry.
+description: Create, inspect or revise parametric mechanical CAD in FanShape ForgeScript (.iforge). Use for constrained sketches, sweeps and lofts, machined parts, datum alignment, face and axis references, assembly poses, joint motion, interference checks, STEP/BREP or STL export and PNG previews. Inspect external STEP/STP/BREP read-only to measure parts, design mating geometry and verify written export files.
 ---
 
 # FanShape
@@ -17,7 +17,7 @@ Start with the constraint that drives the design, not a fixed modeling order. Se
 |---|---|---|
 | `core` | Centered primitives, unions, cuts, intersections and the capability index | [Bracket](examples/bracket.iforge) |
 | `design` | Decide what to model first, verify requirements and preserve intent across changes | [Design guide](docs/Design.md), [travel window](examples/travel-window.iforge) |
-| `parameters` | Editable dimensions, derived expressions, dependencies, incremental rebuilds and checkpoints | [Plate](examples/plate.iforge) |
+| `parameters` | Editable dimensions, derived expressions, dependencies, incremental rebuilds, opt-in `profile` timings and checkpoints | [Plate](examples/plate.iforge) |
 | `profiles` | Define and align datums, bind planes and axes; extrude, revolve, loft and sweep | [Bound interfaces](examples/bound_interfaces.iforge), [rotor](examples/guided-rotor.iforge), [elbow](examples/tapered-elbow.iforge), [loft](examples/twin-reducer.iforge) |
 | `sketches` | Constraints, dimensions, arcs, ellipses, projected references, rigid groups, regions, draft diagnostics and solved points | [Projection](examples/elliptic-aperture.iforge), [sector](examples/sketch-sector.iforge) |
 | `features` | Machine holes, counterbores, countersinks, slots and pockets; shell, fillet or chamfer | [Insert](examples/machined-insert.iforge), [tray](examples/shell-tray.iforge) |
@@ -27,11 +27,12 @@ Start with the constraint that drives the design, not a fixed modeling order. Se
 | `assembly` | Reuse definitions, place instances, ground and mate, check poses, free motion and redundancy | [Fixture](examples/fixture.iforge) |
 | `motion` | Revolute, prismatic, cylindrical, spherical and planar joints, limits, synchronized drives and sampled interference | [Lever](examples/indexing-lever.iforge), [stage](examples/linear-stage.iforge) |
 | `paths` | Check prescribed movement without mates (`reach`), or bend radius, section frames and sweep clearance (`path`) | [Clearance route](examples/clearance-route.iforge) |
-| `inspection` | Read active or external geometry; recognize features, inspect adjacency, faces, edges and sections; measure active pairs | [Mating plate](examples/mating-plate.iforge) |
+| `inspection` | Read active or external geometry; recognize features, inspect adjacency, faces, edges and sections; measure active pairs and check written exports | [Mating plate](examples/mating-plate.iforge) |
 | `reference` | Page mixed STEP/BREP occurrences; align and compare digest-pinned solids with parts, instances or other files | [Cross-model checks](docs/Agent.md#跨模型空间检查) |
 | `structure` | Find datums, coaxial segments, hole systems, symmetries, repetitions and local wall thickness | [Mixed mount](examples/mixed-mount.iforge), [shaft](examples/shaft.iforge) |
 | `validation` | Check topology, self-intersection, measurement error, warnings, clearance and fixed-pose interference | [Agent reference](docs/Agent.md) |
-| `export` | Save editable source, exact STEP/BREP, STL mesh or PNG views of a scene or named solid | [ForgeScript](docs/ForgeScript.md) |
+| `views` | Review keyframes, isolation, clipping, markers and .fscene renderer handoff | [View controls](docs/Agent.md#工程视图与场景交接) |
+| `export` | Save editable source, exact STEP/BREP, STL mesh or PNG views of a scene or named solid; independently verify written files | [ForgeScript](docs/ForgeScript.md), [export checks](docs/Agent.md#导出与交付验证) |
 
 ## Choose the workflow
 
@@ -48,6 +49,7 @@ part plate = box(width,50,8)
 - **Edit:** preserve the user's `.iforge`, names and comments. Numeric `set` replaces the entire selected `param` expression. For other edits send the complete revised design, not a patch. `grid` takes total spans, not pitches. Use `cut` for openings that cross a boundary. Prefer `vertical`, `top_outer` or `edges(from=mounts)` over revision-local IDs.
 - **Diagnose a sketch:** `inspect` with `{"query":{"kind":"sketch","name":"s","file":"draft.iforge"}}` checks a named sketch without committing. Omit the nested file for an active sketch. Check `ready`, `dof`, `movable`, `equations`, `regions` and `profile_error` even on success.
 - **External CAD:** `inspect {"file":"input.step"}` first. Select a 1-based `member`, pin `asset.sha256` as `sha256` on repeat reads. Use `query.kind=structure` for layout or `features` for geometry (`topic=features` teaches machining). Follow `next_offset`; IDs are local to digest/member or revision/part.
+- **Delivery:** inspect written STL/STEP/BREP with `query.kind=export`; use `compare` for exact files against the active design. Check `verified`, not just tool success. See `topic=export`.
 - **Mating design:** use `relations` with `detail:true`, `adjacency` and local `thickness`. Check `partial`, `limitations`, `solid_check`. External reads are read-only; use verified interfaces and explicit clearance in an independent design. Do not infer history, fit or global minima.
 - **Assembly:** any `instance` makes all parts definitions. Use instance names. Check `assembly` poses, DOF, drift, redundancy and joint coordinates, then `interference` for static pairs. For `motion` specify `pairs` (otherwise unchecked); inspect `first_issue` and `failed_ranges`. Samples never commit or prove continuous clearance. Rebuild a desired pose before export.
 

@@ -17,6 +17,19 @@ impl<K: Kernel> Builder<'_, K> {
         b: Boolean,
         tag: u32,
     ) -> Result<K::Shape> {
+        self.checked_boolean(s, t, b, tag)
+            .map(|(result, _, _)| result)
+    }
+
+    /// Return the effect check's summaries with their result, never via a
+    /// cache that could outlive a stock change or a failed transaction.
+    fn checked_boolean(
+        &self,
+        s: &K::Shape,
+        t: &K::Shape,
+        b: Boolean,
+        tag: u32,
+    ) -> Result<(K::Shape, k::ShapeSummary, k::ShapeSummary)> {
         let fail = |s| classified("E_BOOLEAN_FAILED", s);
         self.charge(2)?;
         let result = self
@@ -32,7 +45,7 @@ impl<K: Kernel> Builder<'_, K> {
                 "boolean volume change is below measurement uncertainty",
             ));
         }
-        Ok(result)
+        Ok((result, before, after))
     }
 }
 
@@ -108,7 +121,6 @@ impl<K: Kernel> Builder<'_, K> {
             if separated(&candidates) {
                 for chunk in placed.chunks(32) {
                     let mut expected = 0.;
-                    let before = self.info(&s)?;
                     for tool in chunk {
                         let overlap = self.op(Op::Boolean(Boolean::Intersect), &[&s, tool], 0)?;
                         let amount = self.info(&overlap).map_err(|e| {
@@ -120,8 +132,13 @@ impl<K: Kernel> Builder<'_, K> {
                         expected += amount.volume;
                     }
                     let tools = self.op(Op::Compound, &chunk.iter().collect::<Vec<_>>(), 0)?;
-                    s = self.boolean(&s, &tools, b, tag)?;
-                    let removed = before.volume - self.info(&s)?.volume;
+                    let (result, before, after) = self.checked_boolean(&s, &tools, b, tag)?;
+                    // Keep the logical cost of the batch conservation check,
+                    // without integrating either unchanged shape a second time.
+                    self.charge_measurement(&before)?;
+                    self.charge_measurement(&after)?;
+                    s = result;
+                    let removed = before.volume - after.volume;
                     if (removed - expected).abs()
                         > k::TOL.volume
                             + k::TOL.relative * expected

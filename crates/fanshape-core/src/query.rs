@@ -179,6 +179,31 @@ pub struct Reach {
     pub clearance: f64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ExportFormat {
+    Stl,
+    #[serde(alias = "stp")]
+    Step,
+    Brep,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExportCheck {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub format: Option<ExportFormat>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub compare: Option<ExportComparison>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExportComparison {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub part: Option<String>,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PathQuery {
@@ -203,6 +228,7 @@ pub enum Query {
     Compare(Compare),
     Reach(Reach),
     Path(PathQuery),
+    Export(ExportCheck),
     Faces(FaceQuery),
     Adjacency {
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -748,6 +774,8 @@ mod tests {
             json!({"kind":"compare","objects":[{"id":"a","part":"body","to":{"origin":[1,2,3]}}]}),
             json!({"kind":"reach","objects":[],"moving":["body"],"trajectory":{"type":"poses","poses":[{"origin":[0,0,0]}]}}),
             json!({"kind":"path","name":"route","min_radius":5}),
+            json!({"kind":"export","format":"stl"}),
+            json!({"kind":"export","format":"stp","compare":{"part":"body"}}),
             json!("edges"),
             json!({"kind":"assembly"}),
             json!({"kind":"scene"}),
@@ -781,6 +809,8 @@ mod tests {
         }
         for q in [
             json!({"kind":"motion","steps":2,"duration":1,"drives":[{"joint":"j","coordinate":"travel","from":0,"to":1,"rate":null}]}),
+            json!({"kind":"export","format":"png"}),
+            json!({"kind":"export","compare":{"file":"x"}}),
             json!({"kind":"path","name":"route","samples":null}),
             json!({"kind":"path","name":"route","file":"x"}),
             json!({"kind":"reach","objects":[],"moving":[],"trajectory":{"type":"poses","poses":[],"steps":2}}),

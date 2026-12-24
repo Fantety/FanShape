@@ -1,4 +1,5 @@
 //! External files are inspection inputs only, never active design dependencies.
+mod delivery;
 use crate::{ValidatedSolid, query};
 use fanshape_kernel::{
     Format, Kernel, Op, ReferenceFile, ReferenceMember, ShapeSummary, ValidationReport,
@@ -47,8 +48,8 @@ fn snapshot(path: &Path, copy: &Path, limit: u64) -> Result<(String, u64)> {
         hash.update(&buf[..n]);
         output.write_all(&buf[..n]).map_err(asset_error)?;
     }
-    if bytes == 0 || bytes != metadata.len() {
-        return Err(asset_error("empty or changing CAD file"));
+    if bytes != metadata.len() {
+        return Err(asset_error("changing CAD file"));
     }
     Ok((format!("{:x}", hash.finalize()), bytes))
 }
@@ -81,9 +82,8 @@ struct Snapshot {
     digest: String,
     bytes: u64,
     ext: &'static str,
-    format: Format,
 }
-fn open(path: &Path, expected: Option<&str>, limit: u64) -> Result<Snapshot> {
+fn open(path: &Path, expected: Option<&str>, limit: u64) -> Result<(Snapshot, Format)> {
     let (format, ext) = match path
         .extension()
         .and_then(|s| s.to_str())
@@ -99,6 +99,19 @@ fn open(path: &Path, expected: Option<&str>, limit: u64) -> Result<Snapshot> {
             ),
         ),
     };
+    let file = pinned_copy(path, expected, limit, ext)?;
+    if file.bytes == 0 {
+        return Err(asset_error("empty CAD file"));
+    }
+    Ok((file, format))
+}
+
+fn pinned_copy(
+    path: &Path,
+    expected: Option<&str>,
+    limit: u64,
+    ext: &'static str,
+) -> Result<Snapshot> {
     if expected.is_some_and(|s| s.len() != 64 || !s.bytes().all(|b| b.is_ascii_hexdigit())) {
         return Err(invalid("expected 64 hex digits for sha256"));
     }
@@ -117,17 +130,23 @@ fn open(path: &Path, expected: Option<&str>, limit: u64) -> Result<Snapshot> {
         digest,
         bytes,
         ext,
-        format,
     })
 }
 
 pub(super) fn inspect<K: Kernel>(
-    k: &K,
+    engine: &crate::Engine<K>,
     path: &Path,
     expected: Option<&str>,
     member: Option<u32>,
     mut q: Option<query::Query>,
 ) -> Result<Json> {
+    if let Some(query::Query::Export(request)) = q {
+        if member.is_some() {
+            return Err(invalid("export checks do not use the strict member filter"));
+        }
+        return delivery::check(engine, path, expected, request);
+    }
+    let k = &engine.kernel;
     if let Some(query::Query::Reference(request)) = q {
         if member.is_some() {
             return Err(invalid(
@@ -136,8 +155,8 @@ pub(super) fn inspect<K: Kernel>(
         }
         return page(k, path, expected, request);
     }
-    let file = open(path, expected, 64 * MIB)?;
-    let shape = k.read(&file.copy, file.format).map_err(asset_error)?;
+    let (file, format) = open(path, expected, 64 * MIB)?;
+    let shape = k.read(&file.copy, format).map_err(asset_error)?;
     // Validate the aggregate topology first (no stray shells), but perform
     // deep checks per solid: separate members are allowed to touch.
     let count = k.analyze(&shape, false).map_err(asset_error)?.solids;
@@ -221,10 +240,8 @@ impl<S: Clone> Catalog<S> {
         expected: Option<&str>,
         remaining: u64,
     ) -> Result<Self> {
-        let src = open(path, expected, remaining.min(128 * MIB))?;
-        let file = k
-            .read_reference(&src.copy, src.format)
-            .map_err(asset_error)?;
+        let (src, format) = open(path, expected, remaining.min(128 * MIB))?;
+        let file = k.read_reference(&src.copy, format).map_err(asset_error)?;
         Ok(Self {
             file,
             verified: BTreeMap::new(),

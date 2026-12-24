@@ -95,6 +95,7 @@ impl<B: Backend> Session<B> {
             .and_then(|a| self.eval(a)),
             "inspect" => {
                 let hint = match arguments["query"]["kind"].as_str() {
+                    Some("export") => "supply file and query.kind=export; see topic=export",
                     Some("reach" | "path") => {
                         "check trajectory, path and clearance fields; see topic=paths"
                     }

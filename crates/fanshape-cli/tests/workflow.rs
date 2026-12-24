@@ -12,8 +12,14 @@ use std::{
     process::{Child, ChildStdout, Command, Stdio},
 };
 const EXE: &str = env!("CARGO_BIN_EXE_fanshape");
+#[path = "workflow/export.rs"]
+mod export;
 #[path = "workflow/paths.rs"]
 mod paths;
+#[path = "workflow/presentation.rs"]
+mod presentation;
+#[path = "workflow/profile.rs"]
+mod profile;
 #[path = "workflow/reference.rs"]
 mod reference;
 const SOURCE: &str = "# 参数保留\r\nparam t = 2*3 # mm\r\nlet h=t+1\r\npart a=box(32,20,h) | hole(d=5)\r\npart b=cyl(4,5,at=(50,0,0))\r\n";

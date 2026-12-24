@@ -54,7 +54,7 @@ function Invoke-Protocol([string]$Method, [hashtable]$Parameters, [string]$Label
     }
     # Only rebuilt definitions contribute: unchanged parts/pose-only changes
     # are not zero-cost feature replays and must not inflate this denominator.
-    if ($Label -in 'edit','coverEdit','coverMove','apertureEdit','sweepEdit') {
+    if ($Label -in 'edit','coverEdit','coverMove','apertureEdit','sweepEdit','profileEdit') {
         $d = $data.result.structuredContent
         if (!$reuse.Contains($Label)) { $reuse[$Label] = [ordered]@{reused=0; total=0; rate=$null} }
         $row = $reuse[$Label]
@@ -197,6 +197,35 @@ try {
     $client.Refresh()
     $worker.Refresh()
     $memory = [ordered]@{workerInitial=$initialMemory; workerEnd=$worker.WorkingSet64; workerPeak=$worker.PeakWorkingSet64; serverPeak=$client.PeakWorkingSet64}
+    # Opt-in diagnostics are separate from the original timing, byte and memory samples.
+    $delivery = [ordered]@{stl=0;step=0;checks_per_format=$Samples}
+    $batch = 'param radius=2;part p=box(120,100,10)|cut(cyl(radius,12),at=grid(7,5,100,80))'
+    for ($i=0; $i -lt $Samples; $i++) {
+        $null = Invoke-Tool tx @{action='reset'} ''
+        $cold = Invoke-Tool eval @{code=$batch;profile=$true} profileBuild
+        $hot = Invoke-Tool eval @{set=@{radius=3};profile=$true} profileEdit
+        foreach ($item in @(@{label='cold';data=$cold;radius=2},@{label='edit';data=$hot;radius=3})) {
+            $p = $item.data.profile
+            $cut = @($p.definitions.p.features.rows | Where-Object op -eq 'cut')
+            $expected = 120000 - 350 * [math]::PI * $item.radius * $item.radius
+            if ($cut.Count -ne 1 -or $p.omitted_feature_calls -ne 0 -or
+                [math]::Abs($item.data.parts.p.volume/$expected-1) -gt 1e-6) { throw 'Batch cut profile mismatch' }
+            Add-Timing "worker.$($item.label).cut_self" $cut[0].self_ms
+            foreach ($field in 'build_ms','geometry_ms','validation_ms') {
+                if ($null -eq $p[$field]) { throw "Missing phase: $field" }
+                Add-Timing "worker.$($item.label).$field" $p[$field]
+            }
+        }
+        if ($hot.profile.definitions.p.reused_features -ne 1) { throw 'Batch stock not reused' }
+        $written = Invoke-Tool eval @{code=$plate;out=@('delivery.step','delivery.stl');profile=$true} ''
+        Add-Timing 'worker.stl.triangulation' $written.profile.outputs[1].triangulation_ms
+        $mesh = Invoke-Tool inspect @{file='delivery.stl';query=@{kind='export'}} exportCheckStl
+        $exact = Invoke-Tool inspect @{file='delivery.step';query=@{kind='export';compare=@{}}} exportCheckExact
+        if (!$mesh.verified -or !$exact.verified -or !$exact.checks.source_match -or
+            $mesh.revision -ne $written.revision -or $exact.revision -ne $written.revision) { throw 'Delivery check mismatch' }
+        $delivery.stl++
+        $delivery.step++
+    }
     # Score a fixed corpus outside the timing and working-set samples.
     $timedRequests = $stats.id
     $quality = Measure-Recognition
@@ -235,6 +264,7 @@ $report = [ordered]@{
     bytes=[ordered]@{sdk=$bytes; zip=$archive.Length;unpacked=$unpacked}; working_set_bytes=$memory
     cover_components=[ordered]@{build=$built.sketch_solve.cover;edit=$edited.sketch_solve.cover;move=$moved.sketch_solve.cover}
     structure=[ordered]@{synthetic=$synthetic;independent=$independent}
+    delivery_verified=$delivery
     ms=$metrics; feature_reuse=$reuse; messages_utf8_bytes=$lengths; messages_o200k_base=$tokens; structured_utf8_bytes=$structuredBytes
     requests=$stats.id;expected_rejections=$stats.expectedFailures;unexpected_errors=0;recognition=$quality
 }

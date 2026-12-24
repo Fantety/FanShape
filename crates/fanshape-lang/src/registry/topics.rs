@@ -21,14 +21,15 @@ const TOPICS: &[Topic] = &[
         details: "Start with the outcome. Separate required limits and interfaces from preferences. Record the unit, frame and source of critical dimensions. A measured feature is not a specified fit; keep estimates adjustable and ask if an unknown blocks a decision.\n\
             Model the controlling constraint first (function, interface, shape or available space). Use param for inputs, let or projected references for relationships. Allow for required access and intermediate states, not just occupied volume.\n\
             Use the smallest relevant check: compare summary dimensions and validation to the requirement; for local shape inspect faces or section. Check world poses and interference, including distance vs required gap. Use motion with explicit pairs for joints, reach for prescribed poses or path for bend and sweep geometry (topic=paths). Unchecked is not clear; samples do not prove continuous safety.\n\
-            After an edit trace affected dependencies, exercise a representative parameter change on a copy, recheck preserved constraints and regenerate stale outputs. Report key results, assumptions and unverified limits separately. Export success is not file validation. See docs/Design.md for worked changes.",
+            After an edit trace affected dependencies, exercise a representative parameter change on a copy, recheck preserved constraints and regenerate stale outputs. Report key results, assumptions and unverified limits separately. Export success is not file validation. See docs/Design.md for worked changes, styling and process assumptions; topic=views for visual review.",
     },
     Topic {
         name: "parameters",
-        summary: "Expressions, dependencies, incremental edits, checkpoints and undo.",
+        summary: "Expressions, dependencies, incremental edits, rebuild profiling, checkpoints and undo.",
         details: "param width=80; let span=width-20; part p=box(width,40,6). # comments. Forward references OK; no cycles. + - * / ^ pi sqrt sin cos tan abs min max; trig takes degrees.\n\
             eval code OR .iforge file replaces the whole design. Optional set replaces each named param expression with a numeric literal; keep derived formulas in let. CLI: eval p.iforge --set width=90 --save v2.iforge --json. Each call starts fresh.\n\
-            MCP: set alone edits the current revision. Returned parts are rebuilt parts or changed instances only; inspect {} for all. tx checkpoint/rollback require tag; undo/reset omit tag. Reset clears design, history and output tracking, not files. Save .iforge before disconnecting (topic=export).",
+            MCP: set alone edits the current revision. Returned parts are rebuilt parts or changed instances only; inspect {} for all. tx checkpoint/rollback require tag; undo/reset omit tag. Reset clears design, history and output tracking, not files. Save .iforge before disconnecting (topic=export).\n\
+            To diagnose slow builds only: eval with profile=true or CLI --profile --json. See profile.definitions for rebuild reason, feature_count, reused_features, features.rows (self_ms excludes nested feature calls; inclusive_ms includes them). Up to 256 rows per build; check omitted_feature_calls. Worker time excludes startup, transport and export. This does not change validation or revision semantics.",
     },
     Topic {
         name: "profiles",
@@ -99,12 +100,13 @@ Or {"query":{"kind":"path","name":"route"}} for source centerline only. For a si
     },
     Topic {
         name: "inspection",
-        summary: "Read active or external STEP/STP/BREP: features, adjacency, faces, edges, section. Active pairs: distance and interference.",
+        summary: "Read active or external STEP/STP/BREP: features, adjacency, faces, edges, section and independent export checks. Active pairs: distance and interference.",
         details: "MCP: inspect {} for the active summary. To load .iforge use eval file; inspect file is external CAD only (strict default: 64 MiB, 1..256 solids). CLI: inspect SOURCE --json accepts either. External files are read-only, never active. List members without query, then pass a 1-based member for multiple solids and optionally pin asset.sha256 as sha256. Do not combine external file with part, topic or lint. For mixed topology, larger files or cross-model checks see topic=reference (kind:reference and kind:compare).\n\
             Query forms below are shorthand; send a JSON object, omit unused fields, never null. On one active part/instance or external member: structure, relations and thickness (topic=structure), features and adjacency. IDs scoped to revision/part or digest/member. Pages: offset 0, limit 1..128 (default 32); follow next_offset until null.\n\
             {kind:features,type?,subtype?,detail?,unique?,offset?,limit?} recognizes geometry, unlike machining topic=features. Subtype matches kind within type: hole(through|blind|counterbore|countersink), slot(obround|rectangular), pocket(polygonal|profile), step(linear|shoulder), pattern(linear|rectangular|circular); or type=plane|cylinder|boss. Counts cover the solid. Compound hole: diameter=small, depth=total, recess_diameter/depth, angle_deg=included, termination=through|blind. Axis from start to end in mm. Pattern members match hole IDs. Slot length includes caps. Linear step height is shorter leg; shoulder height is radial. Plane datum=(origin,u,v); centroid need not lie inside. detail=true gives evidence for uncertain cylinders and world contour for closed cuts.\n\
             {kind:adjacency,face?,offset?,limit?} returns neighbors and shared edges. Negative loop edge IDs mean reversed. Elliptic edges give major_radius, minor_radius, major_direction, start_param_deg and sweep_param_deg. Also on active geometry or an external member: {kind:faces,type?,normal?|axis?,radius?,x?,y?,z?,area?,wires?,unique?} (x/y/z filter centroid), {kind:edges}, {kind:section,axis?,offset?} (default Z, 0 mm).\n\
-            Active only: {kind:interfaces,definition,mode?,type?,normal?|axis?,radius?,area?,wires?,x?,y?,z?,offset?,limit?} (mode=compact or full, default full), {kind:datums,name?,instance?} and {kind:dependencies,name} (topic=scene); {kind:scene} returns stable world/object frames, semantic anchors and assembly relationships for Agent spatial reasoning; {kind:distance,a,b} or {kind:interference,a,b} (topic=validation), {kind:assembly} (topic=assembly), {kind:motion,...} (topic=motion). Active: {kind:sketch,name,instance?}; draft: {kind:sketch,name,code?|file?} (topic=sketches).",
+            Active only: {kind:interfaces,definition,mode?,type?,normal?|axis?,radius?,area?,wires?,x?,y?,z?,offset?,limit?} (mode=compact or full, default full), {kind:datums,name?,instance?} and {kind:dependencies,name} (topic=scene); {kind:scene} returns stable world/object frames, semantic anchors and assembly relationships for Agent spatial reasoning; {kind:distance,a,b} or {kind:interference,a,b} (topic=validation), {kind:assembly} (topic=assembly), {kind:motion,...} (topic=motion). Active: {kind:sketch,name,instance?}; draft: {kind:sketch,name,code?|file?} (topic=sketches).\n\
+            For read-only verification of written STL/STEP/BREP files, see query.kind=export (topic=export).",
     },
     Topic {
         name: "reference",
@@ -128,11 +130,22 @@ Omit pairs for all; max 64. Check state, distance, closest (one witness pair, no
             Use two active names a,b without part: distance gives minimum distance; interference distinguishes separated, contact, penetrating and uncertain at one pose using distance (mm), common_volume and volume_error (mm³). Contact is tolerance-limited; zero distance alone does not rule out overlap. For joint samples see topic=motion. Failed builds do not commit; export failures are independent (topic=export).",
     },
     Topic {
+        name: "views",
+        summary: "PNG camera, isolation, cutaways, markers and fixed-scale comparisons; .fscene handoff.",
+        details: r#"MCP eval or export: add preview to a request with a PNG target. CLI: --preview '<object>'. PNG only; part selects first. Example: {"paths":["review.png"],"preview":{"direction":[1,-2,1],"center":[0,0,0],"span":120,"ghost":["base"],"colors":{"pin":[220,80,40]},"markers":[[12,0,2]]}}.
+Orthographic direction points TOWARD the viewer. Optional up, not parallel; omit named view. For comparable keyframes use the same center (world mm), span (full image width in mm), direction and size. Otherwise fits each image. Use actual parameter edits for solved poses; offsets are visual translations only.
+Use hide OR isolate with arrays of visible names. ghost blends only the nearest ghost surface. colors maps names to RGB bytes; offsets maps names to xyz mm. clip:{"normal":[0,1,0],"offset":0} keeps dot(unit(normal),p)<=offset, no caps. markers: up to 64 world points overlaid even if occluded. Use section, distance or interference for actual evidence.
+.fscene is a derived JSON scene: world-space triangles, RGB, object-to-world frames and declared relationships. Do NOT reapply transforms. Not editable or validated B-Rep. See docs/Agent.md for external adapters; topic=export for file checks."#,
+    },
+    Topic {
         name: "export",
-        summary: "Save editable .iforge, exact STEP/BREP, STL mesh and PNG previews.",
-        details: "Use eval out, MCP export paths or CLI export SOURCE --out PATH. Up to 16 outputs; create directories first. Use new names: existing targets may be replaced, but not the loaded input. .iforge always saves the full source. part filters only geometry and previews by visible part/instance (topic=assembly).\n\
-            .step/.stp and .brep exact, .stl mesh, .png quad (default)/front/back/left/right/top/iso, size 128..2048 (default 1024). PNG and STEP color by sorted visible name before filtering; BREP/STL omit styles.\n\
-            Check exports and failures separately. E_EXPORT can follow a commit; check revision and state_changed. Retry failed paths only: use export in the same MCP session, or reopen the saved revision/repeat inputs and overrides on CLI. Regenerate stale outputs after edits or rollback.",
+        summary: "Save source, exact CAD, meshes, .fscene and previews; verify written STL/STEP/BREP.",
+        details: r#"Use eval out, MCP export paths or CLI export SOURCE --out PATH. Up to 16 outputs; create directories first. Use new names: existing targets may be replaced, but not the loaded input. .iforge always saves the full source. part filters only geometry and previews by visible part/instance (topic=assembly).
+.step/.stp and .brep exact, .stl mesh, .png quad (default)/front/back/left/right/top/iso, size 128..2048 (default 1024). PNG and STEP color by sorted visible name before filtering; BREP/STL omit styles. See topic=views for PNG-only preview controls and .fscene JSON. Optional profile=true (CLI --profile --json) reports profile.outputs: elapsed_ms, triangulation_ms and remaining export_ms. Failed paths have null phase times.
+Check exports and failures separately. E_EXPORT can follow a commit; check revision and state_changed. Retry failed paths only: use export in the same MCP session, or reopen the saved revision/repeat inputs and overrides on CLI. Regenerate stale outputs after edits or rollback.
+Read-only inspect {"file":"part.stl","query":{"kind":"export"}} checks actual binary bytes, triangles, normals, edge counts and components (exact float32; no welding). STEP/BREP checks transfer and individual solids. Optional top-level sha256 pins the file. Limits: 64 MiB, 1,000,000 triangles or 256 occurrences.
+Compare exact files to the active design: {"file":"scene.step","query":{"kind":"export","compare":{}}}; set compare.part for a single visible object. CLI: inspect scene.step --against scene.iforge [--part NAME] --json. Checks count, dimensions, position and volume, not shape identity.
+Check verified and status=verified|warning|failed|unchecked even on successful calls. Read reason, checks and limitations. No repair, self-intersection proof for meshes or manufacturing certification."#,
     },
 ];
 

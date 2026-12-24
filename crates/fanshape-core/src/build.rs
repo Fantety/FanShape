@@ -69,9 +69,12 @@ impl<K: Kernel> Builder<'_, K> {
             .kernel
             .measure(s, false)
             .map_err(|s| classified("E_INVALID_SOLID", s))?;
-        self.charge(1 + (a.faces as usize + a.edges as usize) / 128)?;
+        self.charge_measurement(&a)?;
         inspect::check_measurement(&a, &m).map_err(|s| classified("E_MEASUREMENT", s))?;
         Ok((a, m))
+    }
+    fn charge_measurement(&self, a: &k::ShapeSummary) -> Result<()> {
+        self.charge(1 + (a.faces as usize + a.edges as usize) / 128)
     }
     fn execute(&mut self, c: &Call) -> Result<K::Shape> {
         let name = c.name.as_str();

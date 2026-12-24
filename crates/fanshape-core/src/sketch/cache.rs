@@ -63,6 +63,7 @@ pub(crate) struct Entries {
 pub(crate) struct Cache {
     entries: RefCell<Entries>,
     stats: RefCell<Stats>,
+    pub solve_ms: Option<std::cell::Cell<f64>>,
 }
 impl Cache {
     pub fn from_previous(old: Option<&Entries>) -> Self {

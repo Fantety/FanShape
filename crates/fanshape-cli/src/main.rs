@@ -43,7 +43,7 @@ enum Command {
         /// Replace a param expression with NAME=NUMBER; repeat for multiple parameters.
         #[arg(long="set",value_parser=parse_set)]
         set: Vec<(String, f64)>,
-        /// Write .iforge, .step/.stp, .brep, .stl or .png; repeat up to 16 including --save.
+        /// Write .iforge, .step/.stp, .brep, .stl, .fscene or .png; repeat up to 16 including --save.
         #[arg(long = "out")]
         out: Vec<PathBuf>,
         /// Save full edited .iforge to a new path. CLI calls do not share a session.
@@ -52,20 +52,29 @@ enum Command {
         /// PNG view: quad, front, back, left, right, top or iso.
         #[arg(long, default_value = "quad")]
         view: String,
+        /// PNG-only JSON controls: camera, visibility, clipping and markers. See spec --topic views.
+        #[arg(long,value_parser=parse_preview)]
+        preview: Option<Value>,
         /// PNG size in pixels (128..2048).
         #[arg(long, default_value_t = 1024)]
         size: usize,
         /// Export one part or instance; never restricts validation or .iforge source.
         #[arg(long)]
         part: Option<String>,
+        /// Include build, feature and output timings in JSON.
+        #[arg(long, requires = "json")]
+        profile: bool,
         /// Print full-precision JSON including validation, exports and any failures.
         #[arg(long)]
         json: bool,
     },
-    /// Measure a design or inspect external STEP/BREP geometry read-only.
+    /// Measure a design, inspect external CAD or verify a written STL/STEP/BREP.
     Inspect {
-        /// .iforge or .step/.stp/.brep. Omit only for file-to-file compare or reach.
+        /// .iforge, .step/.stp/.brep or binary .stl (kind=export). Omit only for file-to-file compare or reach.
         source: Option<PathBuf>,
+        /// Check a STEP/BREP against this .iforge (optionally --part), implies kind=export.
+        #[arg(long)]
+        against: Option<PathBuf>,
         /// Strict mode only: select one external solid (1-based). Reference uses query.member.
         #[arg(long)]
         member: Option<u32>,
@@ -97,7 +106,7 @@ enum Command {
     Export {
         /// UTF-8 .iforge design, not an external CAD file.
         source: PathBuf,
-        /// Write .iforge, .step/.stp, .brep, .stl or .png. Repeat up to 16; parent must exist.
+        /// Write .iforge, .step/.stp, .brep, .stl, .fscene or .png. Repeat up to 16; parent must exist.
         #[arg(long = "out", required = true)]
         out: Vec<PathBuf>,
         /// Export one part or instance; .iforge always saves the whole design.
@@ -106,9 +115,15 @@ enum Command {
         /// PNG view: quad, front, back, left, right, top or iso.
         #[arg(long, default_value = "quad")]
         view: String,
+        /// PNG-only JSON controls: camera, visibility, clipping and markers. See spec --topic views.
+        #[arg(long,value_parser=parse_preview)]
+        preview: Option<Value>,
         /// PNG size in pixels (128..2048).
         #[arg(long, default_value_t = 1024)]
         size: usize,
+        /// Include build, feature and output timings in JSON.
+        #[arg(long, requires = "json")]
+        profile: bool,
         /// Print JSON; check exports and failures separately if any output fails.
         #[arg(long)]
         json: bool,
@@ -117,6 +132,17 @@ enum Command {
     Mcp,
     #[command(hide = true, name = "__worker")]
     Worker,
+}
+fn parse_preview(s: &str) -> Result<Value, String> {
+    serde_json::from_str::<Value>(s)
+        .map_err(|e| e.to_string())
+        .and_then(|v| {
+            if v.is_object() {
+                Ok(v)
+            } else {
+                Err("expected a preview JSON object".into())
+            }
+        })
 }
 fn parse_set(s: &str) -> Result<(String, f64), String> {
     let (k, v) = s.split_once('=').ok_or("expected name=value")?;
@@ -178,7 +204,9 @@ fn run(cmd: Command) -> Result<Option<(Value, bool)>, String> {
             mut out,
             save,
             view,
+            preview,
             size,
+            profile,
             part,
             json,
         } => {
@@ -208,10 +236,11 @@ fn run(cmd: Command) -> Result<Option<(Value, bool)>, String> {
                 out.push(p);
             }
             let changes: Params = set.into_iter().collect();
-            (session.call("eval",json!({"file":source,"code":code,"set":changes,"out":out,"view":view,"size":size,"part":part})),json)
+            (session.call("eval",json!({"file":source,"code":code,"set":changes,"out":out,"profile":profile,"view":view,"preview":preview,"size":size,"part":part})),json)
         }
         Command::Inspect {
             source,
+            against,
             member,
             sha256,
             part,
@@ -224,6 +253,32 @@ fn run(cmd: Command) -> Result<Option<(Value, bool)>, String> {
                 .map_err(|e| {
                     format!("invalid --query JSON: {e}; see `fanshape spec --topic inspection`")
                 })?;
+            if let Some(against) = against {
+                let Some(file) = source.filter(|p| {
+                    p.extension().is_some_and(|ext| {
+                        ["step", "stp", "brep"]
+                            .iter()
+                            .any(|x| ext.eq_ignore_ascii_case(x))
+                    })
+                }) else {
+                    return Err("--against needs a STEP/STP/BREP input".into());
+                };
+                let q = query.get_or_insert_with(|| json!({"kind":"export"}));
+                if member.is_some() || q["kind"] != "export" || q.get("compare").is_some() {
+                    return Err(
+                        "--against sets export.compare; omit --member and query.compare".into(),
+                    );
+                }
+                q["compare"] = part.map_or_else(|| json!({}), |name| json!({"part":name}));
+                let built = session.call("eval", json!({"file":against}));
+                if built.get("error").is_some() {
+                    return Ok(Some((built, json)));
+                }
+                return Ok(Some((
+                    session.call("inspect", json!({"file":file,"sha256":sha256,"query":q})),
+                    json,
+                )));
+            }
             let Some(source) = source else {
                 if member.is_some()
                     || sha256.is_some()
@@ -287,12 +342,14 @@ fn run(cmd: Command) -> Result<Option<(Value, bool)>, String> {
             out,
             part,
             view,
+            preview,
             size,
+            profile,
             json,
         } => (
             session.call(
                 "eval",
-                json!({"file":source,"part":part,"out":out,"view":view,"size":size}),
+                json!({"file":source,"part":part,"out":out,"profile":profile,"view":view,"preview":preview,"size":size}),
             ),
             json,
         ),

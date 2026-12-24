@@ -294,6 +294,8 @@ impl Sketch {
         sources
             .builder
             .charge(8 + model.points.len().pow(2) + model.entities.len())?;
+        let elapsed = &sources.builder.sketches.solve_ms;
+        let timer = crate::profile::Timer::start(elapsed.is_some());
         let solution = solver::solve(
             std::mem::take(&mut model.seed),
             &model.eqs,
@@ -301,6 +303,9 @@ impl Sketch {
             &model.locked,
             sources.builder.sketches,
         )?;
+        if let Some(ms) = elapsed {
+            ms.set(ms.get() + timer.ms());
+        }
         Ok(Self {
             model,
             solution,

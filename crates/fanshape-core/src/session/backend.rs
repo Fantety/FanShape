@@ -8,6 +8,8 @@ use std::{collections::BTreeMap, path::PathBuf};
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct BuildReport {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<Json>,
     pub valid: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub datum_warnings: Vec<Json>,
@@ -26,7 +28,7 @@ pub struct BuildReport {
 pub enum Response {
     Built(BuildReport),
     Cleared,
-    Exported,
+    Exported(Option<f64>),
     // Read-only presentation payloads are never used to recover model state.
     Report(Json),
 }
@@ -86,9 +88,9 @@ impl Response {
             _ => Err(Self::mismatch()),
         }
     }
-    pub(super) fn exported(self) -> Result<()> {
+    pub(super) fn exported(self) -> Result<Option<f64>> {
         match self {
-            Self::Exported => Ok(()),
+            Self::Exported(ms) => Ok(ms),
             _ => Err(Self::mismatch()),
         }
     }
@@ -98,6 +100,7 @@ impl Response {
 pub enum Request {
     Probe,
     Build(String),
+    ProfileBuild(String),
     Sketch {
         source: String,
         name: String,
@@ -118,15 +121,27 @@ pub enum Request {
         path: PathBuf,
         part: Option<String>,
         view: String,
+        #[serde(default)]
+        preview: Option<Box<crate::Preview>>,
         size: usize,
+        #[serde(default)]
+        profile: bool,
     },
 }
 impl Request {
     /// Verify the receipt before the supervisor updates its replay source.
     pub fn check_response(&self, response: Response) -> Result<Response> {
         let valid = match (self, &response) {
-            (Self::Build(_), Response::Built(report)) => report.complete(),
-            (Self::Clear, Response::Cleared) | (Self::Export { .. }, Response::Exported) => true,
+            (Self::Build(_), Response::Built(report)) => {
+                report.complete() && report.profile.is_none()
+            }
+            (Self::ProfileBuild(_), Response::Built(report)) => {
+                report.complete() && report.profile.as_ref().is_some_and(Json::is_object)
+            }
+            (Self::Clear, Response::Cleared) => true,
+            (Self::Export { profile, .. }, Response::Exported(ms)) => {
+                *profile == ms.is_some() && ms.is_none_or(|x| x.is_finite() && x >= 0.)
+            }
             (
                 Self::Probe | Self::Inspect { .. } | Self::External { .. } | Self::Sketch { .. },
                 Response::Report(data),
@@ -147,7 +162,8 @@ impl<K: Kernel> Backend for Engine<K> {
     fn request(&mut self, r: Request) -> Result<Response> {
         match r {
             Request::Probe => self.probe().map(Response::Report),
-            Request::Build(s) => self.build(s).map(Response::Built),
+            Request::Build(s) => self.build(s, false).map(Response::Built),
+            Request::ProfileBuild(s) => self.build(s, true).map(Response::Built),
             Request::Sketch { source, name } => {
                 crate::sketch::inspect(&self.kernel, &source, &name).map(Response::Report)
             }
@@ -156,7 +172,7 @@ impl<K: Kernel> Backend for Engine<K> {
                 sha256,
                 member,
                 query,
-            } => crate::external::inspect(&self.kernel, &path, sha256.as_deref(), member, query)
+            } => crate::external::inspect(self, &path, sha256.as_deref(), member, query)
                 .map(Response::Report),
             Request::Clear => {
                 self.parts.clear();
@@ -176,10 +192,21 @@ impl<K: Kernel> Backend for Engine<K> {
                 path,
                 part,
                 view,
+                preview,
                 size,
-            } => self
-                .export(&path, part.as_deref(), &view, size)
-                .map(|_| Response::Exported),
+                profile,
+            } => {
+                let mut mesh = profile.then_some(0.);
+                self.export_timed(
+                    &path,
+                    part.as_deref(),
+                    &view,
+                    size,
+                    preview.as_deref(),
+                    mesh.as_mut(),
+                )?;
+                Ok(Response::Exported(mesh))
+            }
         }
     }
 }

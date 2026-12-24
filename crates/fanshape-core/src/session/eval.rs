@@ -4,6 +4,8 @@ use fanshape_lang::{Params, set};
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Eval {
+    #[serde(default)]
+    profile: bool,
     code: Option<String>,
     file: Option<PathBuf>,
     set: Option<Params>,
@@ -11,6 +13,7 @@ pub(super) struct Eval {
     out: Vec<PathBuf>,
     part: Option<String>,
     view: Option<String>,
+    preview: Option<Box<crate::Preview>>,
     size: Option<usize>,
 }
 impl BuildReport {
@@ -60,7 +63,14 @@ impl BuildReport {
 }
 impl<B: Backend> Session<B> {
     pub(super) fn eval(&mut self, args: Eval) -> Result<Json> {
-        let options = export::Options::new(args.part, args.view, args.size, args.out.len())?;
+        let options = export::Options::new(
+            args.part,
+            args.view,
+            args.preview,
+            args.size,
+            &args.out,
+            args.profile,
+        )?;
         let changes = args.set.filter(|m| !m.is_empty());
         let (mut source, origin, previous) = match (args.code, args.file) {
             (Some(_), Some(_)) => return Err(invalid("code and file are mutually exclusive")),
@@ -86,14 +96,20 @@ impl<B: Backend> Session<B> {
             source = set(&source, &changes)?;
             check_source(&source)?;
         }
-        let report = self
-            .backend
-            .request(Request::Build(source.clone()))?
-            .built()?;
+        let request = if args.profile {
+            Request::ProfileBuild(source.clone())
+        } else {
+            Request::Build(source.clone())
+        };
+        let mut report = self.backend.request(request)?.built()?;
+        let profile = report.profile.take();
         let mut reply = match previous {
             Some(old) => report.changes(old),
             None => json!(report),
         };
+        if let Some(timing) = profile {
+            reply["profile"] = timing;
+        }
         self.remember();
         self.current = Some(Active {
             snapshot: Snapshot {

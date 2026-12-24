@@ -15,10 +15,10 @@ fn tools() -> Value {
     let size = json!({"type":"integer","minimum":128,"maximum":2048});
     let tool = |name: &str, description: &str, properties: Value, required: &[&str]| json!({"name":name,"description":description,"inputSchema":{"type":"object","properties":properties,"required":required,"additionalProperties":false}});
     json!({"tools":[
-    tool("eval","Build parts/assemblies: full ForgeScript code OR .iforge file. set alone edits params; out exports. mm/deg, Z up. Help: inspect topic=core.",json!({"code":string,"file":string,"set":{"type":"object","minProperties":1,"additionalProperties":{"type":"number"}},"out":paths,"view":view,"size":size,"part":string}),&[]),
-    tool("inspect","Read-only summary/lint or query.kind: datums|dependencies|interfaces|scene|assembly|motion|path|distance|interference|sketch. Also STEP/STP/BREP: structure|relations|thickness|features|adjacency|faces|edges|section. reference|compare|reach. Index: topic=core. See structuredContent.",json!({"file":string,"sha256":{"type":"string","pattern":"^[a-fA-F0-9]{64}$"},"member":{"type":"integer","minimum":1,"maximum":256},"part":string,"lint":{"type":"boolean"},"query":{"type":"object"},"topic":string}),&[]),
-    tool("tx","Session checkpoint/rollback require tag; undo/reset omit tag.",json!({"action":{"enum":["checkpoint","rollback","undo","reset"]},"tag":string}),&["action"]),
-    tool("export","Save full .iforge; exact STEP/BREP, STL mesh or inline PNG for all or one part/instance.",json!({"paths":paths,"part":string,"view":view,"size":size}),&["paths"])
+    tool("eval","ForgeScript code OR .iforge file; set alone edits params; out exports. mm/deg Z up. inspect topic=core.",json!({"code":string,"file":string,"set":{"type":"object","minProperties":1,"additionalProperties":{"type":"number"}},"out":paths,"profile":{"type":"boolean"},"view":view,"preview":{"type":"object"},"size":size,"part":string}),&[]),
+    tool("inspect","Read-only query.kind: datums|dependencies|interfaces|scene|assembly|motion|path|distance|interference|sketch|structure|relations|thickness|features|adjacency|faces|edges|section|reference|compare|reach|export. Help: topic=core.",json!({"file":string,"sha256":{"type":"string","pattern":"^[a-fA-F0-9]{64}$"},"member":{"type":"integer","minimum":1,"maximum":256},"part":string,"lint":{"type":"boolean"},"query":{"type":"object"},"topic":string}),&[]),
+    tool("tx","checkpoint/rollback need tag; undo/reset omit it.",json!({"action":{"enum":["checkpoint","rollback","undo","reset"]},"tag":string}),&["action"]),
+    tool("export","Save .iforge, STEP/BREP, STL, .fscene or inline PNG. See topic=export.",json!({"paths":paths,"part":string,"profile":{"type":"boolean"},"view":view,"preview":{"type":"object"},"size":size}),&["paths"])
     ]})
 }
 // Keep full precision in structuredContent. Only the agent-facing text is rounded.

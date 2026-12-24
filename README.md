@@ -16,6 +16,8 @@ FanShape is a headless parametric CAD tool for AI agents. Create, inspect, and e
 - **Inspection:** Measure dimensions, area, and volume. Check geometry validity and [inspect](docs/Agent.md) coaxial segments, hole layouts, symmetry, repeated geometry, and local wall thickness on active parts or read-only STEP/BREP files.
 - **Cross-model checks:** Page mixed STEP/BREP files, align verified occurrences with parts or instances, and check pairs for interference and required clearance without importing them. See `fanshape spec --topic reference`.
 - **Path analysis:** Sample temporary rigid motion without mates, inspect analytic bends and section frames, and measure a swept body's clearance to its neighbors. See `fanshape spec --topic paths`.
+- **[Delivery checks](docs/Agent.md#导出与交付验证):** Verify binary STL files or compare STEP/BREP to an editable source with `inspect file.step --against design.iforge --json`. Use `eval --profile --json` to diagnose rebuild and export costs.
+- **[Engineering views](docs/Agent.md#工程视图与场景交接):** Compare poses at fixed scale, clip or isolate objects, and hand off colored world meshes via `.fscene`. See `fanshape spec --topic views`.
 - **Editing and export:** Change parameters in an `.iforge` source file, rebuild the model, and export STEP/BREP solids, STL meshes, or PNG previews.
 
 **New in 0.2.1:** [Find a collision between two clear end poses](examples/clearance-route.iforge) with `reach`, then check the bend radius and swept solid with `path`. For motion governed by a joint, try the [travel window example](examples/travel-window.iforge).

@@ -9,7 +9,7 @@ $required = @('LICENSE','licenses/LICENSE_LGPL_21.txt','SKILL.md','README.md','R
               'examples/relative_datums.iforge','examples/bound_interfaces.iforge',
               'examples/guided-rotor.iforge','examples/tapered-elbow.iforge','examples/clearance-route.iforge',
               'docs/ForgeScript.md','docs/Agent.md','docs/Design.md',
-              'docs/Build.md','grammar/ForgeScript.ebnf','licenses/cargo.json','licenses/OCCT_LGPL_EXCEPTION.txt','mcp-config.example.json')
+              'scripts/Publish-Design.ps1','scripts/Convert-SceneToObj.ps1','docs/Build.md','grammar/ForgeScript.ebnf','licenses/cargo.json','licenses/OCCT_LGPL_EXCEPTION.txt','mcp-config.example.json')
 switch ($manifest.kind) {
     'portable' { $prefix = '' }
     'skill' {
@@ -112,6 +112,7 @@ try {
         $topic = $entry.Groups[1].Value
         if (!($spec -clike "${topic}: *")) { throw "Missing topic in core: $topic" }
         $guide = & $exe spec --topic $topic
+        if ($topic -eq 'views') { $viewsGuide = $guide -join "`n" }
         if ($topic -eq 'design') { $designGuide = $guide -join "`n" }
         if ($topic -eq 'reference') { $referenceGuide = $guide -join "`n" }
         if ($topic -eq 'paths') { $pathsGuide = $guide -join "`n" }
@@ -122,6 +123,13 @@ try {
     $examples = @(Get-ChildItem -LiteralPath "$Package/examples" -File -Filter '*.iforge')
     if ($examples.Count -ne @($manifest.files.path -like 'examples/*.iforge').Count) { throw 'Unexpected example set' }
     $exchangeChecks = 0
+    $verifiedMeshes = 0
+    $meshWarnings = @()
+    $meshQuery = '{"kind":"export","format":"stl"}'
+    # Windows PowerShell and legacy native argument passing strip inner quotes.
+    if ($windows -and ($PSVersionTable.PSVersion -lt [version]'7.3' -or $PSNativeCommandArgumentPassing -eq 'Legacy')) {
+        $meshQuery = $meshQuery.Replace('"','\"')
+    }
     foreach ($example in $examples) {
         $lint = Invoke-ForgeCheck @('lint', $example.FullName)
         if (!$lint.lint) { throw "Lint failed for $example" }
@@ -154,8 +162,21 @@ try {
             for ($j=0; $j -lt $volumes.Count; ++$j) {
                 if ([math]::Abs($actualVolumes[$j]/$volumes[$j]-1) -gt 1e-6) { throw "Volume changed: $base.$format solid $j" }
             }
+            $exact = Invoke-ForgeCheck @('inspect',"$base.$format",'--against',"$base.iforge")
+            if (!$exact.verified -or !$exact.checks.source_match -or $exact.comparison.pairs.Count -ne $volumes.Count) {
+                throw "Source comparison failed: $base.$format $($exact.reason)"
+            }
             $exchangeChecks++
         }
+        $mesh = Invoke-ForgeCheck @('inspect',"$base.stl",'--query',$meshQuery)
+        if ($mesh.asset.format -ne 'stl' -or !$mesh.checks.triangle_data -or !$mesh.checks.finite_coordinates -or
+            !$mesh.checks.nondegenerate -or !$mesh.checks.normals) { throw "Invalid mesh data: $base $($mesh.reason)" }
+        if ($mesh.status -eq 'verified' -and $mesh.verified) {
+            $verifiedMeshes++
+        } elseif ($mesh.status -eq 'warning' -and $mesh.verified -eq $false -and $base -ne 'plate') {
+            $meshWarnings += $base
+            Write-Host "REVIEW $base.stl boundary=$($mesh.boundary_edges) nonmanifold=$($mesh.nonmanifold_edges) conflicts=$($mesh.orientation_conflicts) components=$($mesh.connected_components)"
+        } else { throw "STL check failed: $base $($mesh.reason)" }
         Write-Host "PASS $base"
     }
     $update = Invoke-ForgeCheck @('eval','plate.iforge','--set','width=160','--save','plate-v2.iforge','--out','plate-v2.step')
@@ -257,6 +278,37 @@ try {
         $messages += '{"jsonrpc":"2.0","id":' + $id + ',"method":"tools/call","params":' + $line.Replace('"examples/','"') + '}'
     }
     if ($id -ne 69) { throw 'Incomplete path example' }
+    $delivery = [regex]::Match($agentDoc, '(?ms)^<!-- delivery-checks -->\r?\n```jsonl\r?\n(.*?)^```')
+    if (!$delivery.Success) { throw 'Missing delivery walkthrough' }
+    foreach ($line in ($delivery.Groups[1].Value.Trim() -split '\r?\n')) {
+        $call = $line | ConvertFrom-Json
+        $a = $call.arguments
+        if ($call.name -notin 'eval','inspect','export' -or $a.code -or
+            ($a.file -and $a.file -notin 'examples/plate.iforge','delivery.stl','delivery.step','delivery-v2.brep') -or
+            ($call.name -eq 'inspect' -and $a.query.kind -ne 'export')) { throw 'Unexpected delivery walkthrough request' }
+        foreach ($path in (@($a.out) + @($a.paths))) {
+            if ($path -and $path -notin 'delivery.stl','delivery.step','delivery-v2.iforge','delivery-v2.brep') { throw 'Unexpected delivery output' }
+        }
+        $id++
+        $messages += '{"jsonrpc":"2.0","id":' + $id + ',"method":"tools/call","params":' + $line.Replace('"examples/','"') + '}'
+    }
+    if ($id -ne 76) { throw 'Incomplete delivery example' }
+    $viewCase = [regex]::Match($agentDoc, '(?ms)^<!-- view-checks -->\r?\n```jsonl\r?\n(.*?)^```')
+    if (!$viewsGuide -or !$viewCase.Success) { throw 'Missing view walkthrough' }
+    $messages += '{"jsonrpc":"2.0","id":77,"method":"tools/call","params":{"name":"inspect","arguments":{"topic":"views"}}}'
+    $id = 77
+    foreach ($line in ($viewCase.Groups[1].Value.Trim() -split '\r?\n')) {
+        $call = $line | ConvertFrom-Json
+        $a = $call.arguments
+        if ($call.name -notin 'eval','inspect','export' -or $a.code -or ($a.file -and $a.file -ne 'examples/fixture.iforge') -or
+            ($call.name -eq 'inspect' -and $a.query.kind -ne 'assembly')) { throw 'Unexpected preview request' }
+        foreach ($path in (@($a.out) + @($a.paths))) {
+            if ($path -and $path -notin 'pose-a.png','pose-b.png','cutaway.png','handoff.fscene') { throw 'Unexpected preview output' }
+        }
+        $id++
+        $messages += '{"jsonrpc":"2.0","id":' + $id + ',"method":"tools/call","params":' + $line.Replace('"examples/','"') + '}'
+    }
+    if ($id -ne 81) { throw 'Incomplete view example' }
     $replies = @($messages | & $exe mcp | ForEach-Object { $_ | ConvertFrom-Json })
     # notifications/initialized has no id and must not produce a reply.
     $expected = @($messages | Where-Object { $null -ne ($_ | ConvertFrom-Json).id }).Count
@@ -423,6 +475,37 @@ try {
             $travel.failed -ne 0 -or [math]::Abs($travel.min_measured_clearance-2) -gt 1e-6) { throw 'Path edit recheck failed' }
     }
     Write-Host 'PASS analytic bends, sweep clearance and temporary motion before/after edits'
+    $built, $mesh, $exact, $edit, $old, $saved, $fresh = 69..75 | ForEach-Object { $replies[$_].result.structuredContent }
+    if (!$built.profile.definitions.plate -or $built.profile.outputs.Count -ne 2 -or
+        $null -eq $built.profile.outputs[1].triangulation_ms -or !$mesh.verified -or !$exact.checks.source_match -or
+        $mesh.revision -ne $built.revision -or $exact.revision -ne $built.revision -or
+        $edit.profile.definitions.plate.reason -ne 'expression_changed' -or $edit.profile.definitions.plate.reused_features -lt 1 -or
+        $edit.revision -ne $built.revision+1 -or $old.revision -ne $edit.revision -or $old.status -ne 'failed' -or
+        $old.verified -ne $false -or $old.checks.source_match -ne $false -or !$old.checks.exact_geometry -or
+        $old.asset.sha256 -ne $exact.asset.sha256 -or $saved.revision -ne $edit.revision -or !$saved.profile.outputs[1].written -or
+        !$fresh.verified -or !$fresh.checks.source_match -or $fresh.revision -ne $edit.revision) { throw 'Delivery verification or profiling mismatch' }
+    Write-Host 'PASS profiled edit, stale exchange detection and re-export'
+    if ($replies[76].result.structuredContent.spec.Replace("`r`n","`n") -cne $viewsGuide) { throw 'View topic mismatch' }
+    $poseA, $poseB, $cutaway, $solved = 77..80 | ForEach-Object { $replies[$_].result.structuredContent }
+    $handoff = Get-Content -Raw -Encoding UTF8 -LiteralPath handoff.fscene | ConvertFrom-Json
+    $pin = $handoff.objects[2]
+    if ($poseB.revision -ne $poseA.revision+1 -or $cutaway.revision -ne $poseB.revision -or $solved.revision -ne $poseB.revision -or
+        $handoff.schema -cne 'fanshape.render_scene.v1' -or $handoff.geometry_space -ne 'world' -or $handoff.relationships.Count -ne 5 -or
+        $pin.name -ne 'pin_b' -or $pin.definition -ne 'dowel' -or !$pin.triangles.Count -or
+        [math]::Abs($pin.object_to_world.origin[2]-6) -gt 1e-6 -or [math]::Abs($solved.instances.pin_b.pose.origin[2]-6) -gt 1e-6 -or
+        @((Get-FileHash -LiteralPath 'pose-a.png','pose-b.png','cutaway.png').Hash | Sort-Object -Unique).Count -ne 3) { throw 'Keyframe or scene mismatch' }
+    $batchRoot = Join-Path $work ('review-' + [guid]::NewGuid().ToString('N'))
+    $batch = & "$Package/scripts/Publish-Design.ps1" -Source 'plate.iforge','fixture.iforge' -Destination $batchRoot -EnvelopeMm 110,100,100
+    if ($batch.Count -ne 2 -or $batch[0].step -ne 'verified' -or $batch[0].stl -ne 'verified' -or
+        $batch[0].world_size_check -ne 'exceeds' -or $batch[1].world_size_check -ne 'within' -or
+        !(Test-Path -LiteralPath "$batchRoot/design-002/Review.md")) { throw 'Batch delivery mismatch' }
+    & "$Package/scripts/Convert-SceneToObj.ps1" -Scene 'handoff.fscene' -Destination "$batchRoot/obj"
+    $faces = @(Get-Content -Encoding UTF8 -LiteralPath "$batchRoot/obj/scene.obj" | Where-Object { $_ -like 'f *' })
+    $colors = @(Get-Content -Encoding UTF8 -LiteralPath "$batchRoot/obj/scene.mtl" | Where-Object { $_ -like 'Kd *' })
+    if ($faces.Count -ne ($handoff.objects | ForEach-Object { $_.triangles.Count } | Measure-Object -Sum).Sum -or
+        $colors.Count -ne $handoff.objects.Count) { throw 'Renderer adapter mismatch' }
+    Write-Host 'PASS fixed-scale PNG keyframes, clip, scene, OBJ/MTL and batch delivery'
+    Write-Host "STL verified: $verifiedMeshes/$($examples.Count); review: $($meshWarnings.Count) ($($meshWarnings -join ', '))"
     Write-Host "PASS design examples and STEP/BREP readback: $exchangeChecks/$($examples.Count*2) files"
     Write-Host "PASS $($manifest.kind): $($manifest.files.Count) checksums, spec, doctor, $($examples.Count) examples, parameter replay, MCP. Output $work"
 } finally {

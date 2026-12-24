@@ -75,8 +75,29 @@ pub fn color(index: usize) -> [u8; 3] {
         _ => [225, 88, x],
     }
 }
-fn view(layers: &[Layer<'_>], label: &str, size: usize) -> io::Result<Vec<[u8; 3]>> {
+/// Presentation only. Camera direction points from the scene to the viewer.
+#[derive(Default)]
+pub struct Display<'a> {
+    pub camera: Option<(P, P)>,
+    pub framing: Option<(P, f64)>,
+    pub clip: Option<(P, f64)>,
+    pub markers: &'a [P],
+    pub ghost: Vec<bool>,
+}
+
+fn view(
+    layers: &[Layer<'_>],
+    label: &str,
+    size: usize,
+    display: &Display<'_>,
+) -> io::Result<Vec<[u8; 3]>> {
     let dir = unit(match label {
+        "custom" => {
+            display
+                .camera
+                .ok_or_else(|| io::Error::other("missing camera"))?
+                .0
+        }
         "front" => [0., -1., 0.],
         "back" => [0., 1., 0.],
         "left" => [-1., 0., 0.],
@@ -85,7 +106,9 @@ fn view(layers: &[Layer<'_>], label: &str, size: usize) -> io::Result<Vec<[u8; 3
         "iso" => [1., -1., 0.85],
         _ => return Err(io::Error::other("invalid view")),
     });
-    let right = if label == "top" {
+    let right = if let Some((_, up)) = display.camera {
+        unit(cross(up, dir))
+    } else if label == "top" {
         [1., 0., 0.]
     } else {
         unit(cross([0., 0., 1.], dir))
@@ -102,10 +125,22 @@ fn view(layers: &[Layer<'_>], label: &str, size: usize) -> io::Result<Vec<[u8; 3
         }
     }
     let w = size * 2;
-    let scale = w as f64 * 0.82 / (hi[0] - lo[0]).max(hi[1] - lo[1]);
+    let (center, span) = display.framing.map_or_else(
+        || {
+            (
+                std::array::from_fn(|i| (lo[i] + hi[i]) / 2.),
+                (hi[0] - lo[0]).max(hi[1] - lo[1]) / 0.82,
+            )
+        },
+        |(point, span)| (project(point), span),
+    );
+    if !span.is_finite() || span <= 0. {
+        return Err(io::Error::other("invalid projected span"));
+    }
+    let scale = w as f64 / span;
     let screen = |p: P| {
         let p = project(p);
-        std::array::from_fn(|i| (p[i] - (lo[i] + hi[i]) / 2.) * scale + size as f64)
+        std::array::from_fn(|i| (p[i] - center[i]) * scale + size as f64)
     };
     let mut buf = vec![
         Sample {
@@ -115,8 +150,22 @@ fn view(layers: &[Layer<'_>], label: &str, size: usize) -> io::Result<Vec<[u8; 3
         };
         w * w
     ];
+    // A separate nearest ghost surface avoids draw-order dependence. It is
+    // an inspection overlay, not multi-layer optical transparency.
+    let mut ghost = display.ghost.contains(&true).then(|| buf.clone());
     for (owner, (mesh, _)) in layers.iter().enumerate() {
+        let target = if display.ghost.get(owner) == Some(&true) {
+            ghost.as_mut().unwrap()
+        } else {
+            &mut buf
+        };
         for tri in *mesh {
+            let clip = display
+                .clip
+                .map(|(normal, d)| tri.map(|p| dot(normal, p) - d));
+            if clip.is_some_and(|dist| dist.iter().all(|v| *v > 0.)) {
+                continue;
+            }
             let [a, b, c] = tri.map(screen);
             let u = sub(b, a);
             let v = sub(c, a);
@@ -136,8 +185,11 @@ fn view(layers: &[Layer<'_>], label: &str, size: usize) -> io::Result<Vec<[u8; 3
                     let s = (dx * v[1] - dy * v[0]) / det;
                     let t = (dy * u[0] - dx * u[1]) / det;
                     if s >= -1e-9 && t >= -1e-9 && s + t <= 1. + 1e-9 {
+                        if clip.is_some_and(|[a, b, c]| a + s * (b - a) + t * (c - a) > 0.) {
+                            continue;
+                        }
                         let z = (a[2] + u[2] * s + v[2] * t) as f32;
-                        let dst = &mut buf[y * w + x];
+                        let dst = &mut target[y * w + x];
                         if z > dst.z {
                             *dst = Sample {
                                 z,
@@ -150,7 +202,16 @@ fn view(layers: &[Layer<'_>], label: &str, size: usize) -> io::Result<Vec<[u8; 3
             }
         }
     }
-    let pixel = |i: usize| {
+    if !buf.iter().any(|s| s.z.is_finite())
+        && !ghost
+            .as_ref()
+            .is_some_and(|g| g.iter().any(|s| s.z.is_finite()))
+    {
+        return Err(io::Error::other(
+            "empty preview: check clip, camera and framing",
+        ));
+    }
+    let shade = |buf: &[Sample], i: usize| {
         let p = buf[i];
         if !p.z.is_finite() {
             return PAPER;
@@ -172,6 +233,18 @@ fn view(layers: &[Layer<'_>], label: &str, size: usize) -> io::Result<Vec<[u8; 3
         let light = 0.51 + 0.46 * (-0.37 * x - 0.6 * y + 0.69 * z).max(0.) + 0.08 * y.abs();
         layers[p.owner as usize].1.map(|v| (v as f32 * light) as u8)
     };
+    let pixel = |i: usize| {
+        let base = shade(&buf, i);
+        if let Some(g) = &ghost
+            && g[i].z > buf[i].z
+        {
+            let overlay = shade(g, i);
+            return std::array::from_fn(|c| {
+                ((u16::from(base[c]) * 3 + u16::from(overlay[c]) * 2) / 5) as u8
+            });
+        }
+        base
+    };
     let mut img = vec![PAPER; size * size];
     for y in 0..size {
         for x in 0..size {
@@ -182,10 +255,34 @@ fn view(layers: &[Layer<'_>], label: &str, size: usize) -> io::Result<Vec<[u8; 3
             })
         }
     }
+    // Mark supplied world points above the depth image, including occluded ones.
+    for &point in display.markers {
+        let [x, y, _] = screen(point).map(|v| v / 2.);
+        if !(0.0..size as f64).contains(&x) || !(0.0..size as f64).contains(&y) {
+            continue;
+        }
+        let (x, y) = (x as i32, y as i32);
+        let radius = (size as i32 / 55).max(4);
+        for j in -radius..=radius {
+            for k in -radius..=radius {
+                let (a, b) = (x + j, y + k);
+                if !(0..size as i32).contains(&a) || !(0..size as i32).contains(&b) {
+                    continue;
+                }
+                let d = j.abs().min(k.abs());
+                if d <= 1 {
+                    img[b as usize * size + a as usize] =
+                        if d == 0 { [223, 32, 52] } else { [255; 3] };
+                }
+            }
+        }
+    }
     // Small built-in 5x7 lettering, no system fonts required.
     let k = (size / 300).clamp(1, 5);
     for (j, ch) in label.bytes().enumerate() {
         let bits = match ch {
+            b'u' => [63, 64, 64, 64, 63],
+            b'm' => [127, 2, 12, 2, 127],
             b'f' => [127, 9, 9, 9, 1],
             b'r' => [127, 9, 25, 41, 70],
             b'o' => [62, 65, 65, 65, 62],
@@ -217,6 +314,21 @@ pub fn png(path: &Path, mesh: &[Triangle], mode: &str, size: usize) -> io::Resul
     png_scene(path, &[(mesh, color(0))], mode, size)
 }
 pub fn png_scene(path: &Path, layers: &[Layer<'_>], mode: &str, size: usize) -> io::Result<()> {
+    png_display(path, layers, mode, size, &Display::default())
+}
+
+pub fn png_display(
+    path: &Path,
+    layers: &[Layer<'_>],
+    mode: &str,
+    size: usize,
+    display: &Display<'_>,
+) -> io::Result<()> {
+    let mode = if display.camera.is_some() {
+        "custom"
+    } else {
+        mode
+    };
     if !(128..=2048).contains(&size)
         || layers.is_empty()
         || layers.iter().any(|(mesh, _)| mesh.is_empty())
@@ -234,7 +346,7 @@ pub fn png_scene(path: &Path, layers: &[Layer<'_>], mode: &str, size: usize) -> 
     .into_iter()
     .enumerate()
     {
-        let cell = view(layers, label, side)?;
+        let cell = view(layers, label, side, display)?;
         for y in 0..side {
             let idx = (y + i / 2 * (size - side)) * size + i % 2 * (size - side);
             img[idx..idx + side].copy_from_slice(&cell[y * side..][..side]);
@@ -261,6 +373,28 @@ mod tests {
         [[a, b, c], [a, c, d]]
     }
     #[test]
+    fn clip_is_interpolated_and_ghosts_are_depth_ordered() {
+        let front = panel(-1., 1., 1.);
+        let back = panel(-1., 1., 0.);
+        let layers = [(&front[..], [255, 0, 0]), (&back[..], [0, 0, 255])];
+        let mut display = Display {
+            ghost: vec![true, false],
+            clip: Some(([1., 0., 0.], 0.)),
+            ..Default::default()
+        };
+        let img = view(&layers, "top", 160, &display).unwrap();
+        let px = img[80 * 160 + 40];
+        assert!(px[2] > px[0] && px[0] > 0 && px[1] == 0);
+        assert_eq!(img[80 * 160 + 120], PAPER);
+        display.ghost.reverse();
+        display.markers = &[[0., 0., 0.]];
+        let img = view(&layers, "top", 160, &display).unwrap();
+        assert_eq!(img[80 * 160 + 40][2], 0);
+        assert_eq!(img[80 * 160 + 80], [223, 32, 52]);
+        display.clip = Some(([0., 0., 1.], -1.));
+        assert!(view(&layers, "top", 160, &display).is_err());
+    }
+    #[test]
     fn distinct_colors_and_contact_outlines_share_one_depth_buffer() {
         let palette = (0..128)
             .map(color)
@@ -268,7 +402,13 @@ mod tests {
         assert_eq!(palette.len(), 128);
         let left = panel(-1., 0., 0.);
         let right = panel(0., 1., 0.);
-        let img = view(&[(&left, color(0)), (&right, color(1))], "top", 160).unwrap();
+        let img = view(
+            &[(&left, color(0)), (&right, color(1))],
+            "top",
+            160,
+            &Display::default(),
+        )
+        .unwrap();
         let row = &img[80 * 160..81 * 160];
         assert!(row[40][2] > row[40][0] && row[120][0] > row[120][2]);
         assert!(row[79][0] < row[40][0] && row[80][0] < row[120][0]);
@@ -278,7 +418,7 @@ mod tests {
             [(&front[..], color(2)), (&back[..], color(0))],
             [(&back[..], color(0)), (&front[..], color(2))],
         ] {
-            let img = view(&layers, "top", 160).unwrap();
+            let img = view(&layers, "top", 160, &Display::default()).unwrap();
             let center = img[80 * 160 + 80];
             assert!(center[1] > center[2] && center[2] > center[0]);
             assert_eq!(img[80 * 160 + 25], row[40]);

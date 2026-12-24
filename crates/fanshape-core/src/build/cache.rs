@@ -15,6 +15,7 @@ pub(crate) struct Node<S> {
 const LIMIT: usize = 64;
 pub(crate) struct FeatureCache<'a, S> {
     old: &'a [Node<S>],
+    pub profile: Option<&'a mut crate::profile::Features>,
     pub nodes: Vec<Node<S>>,
     pub reused: usize,
     pub count: usize,
@@ -27,6 +28,7 @@ impl<'a, S> FeatureCache<'a, S> {
     pub fn new(old: &'a [Node<S>]) -> Self {
         Self {
             old,
+            profile: None,
             nodes: Vec::new(),
             reused: 0,
             count: 0,
@@ -37,6 +39,26 @@ impl<'a, S> FeatureCache<'a, S> {
 }
 impl<K: Kernel> Builder<'_, K> {
     pub fn solid(&mut self, v: &Value) -> Result<K::Shape> {
+        let Some(profile) = self.cache.profile.as_ref() else {
+            return self.build_solid(v);
+        };
+        let (before, count, reused) = (profile.accounted_ms, self.cache.count, self.cache.reused);
+        let start = std::time::Instant::now();
+        let s = self.build_solid(v)?;
+        let elapsed = start.elapsed().as_secs_f64() * 1000.;
+        let subtree = self.cache.count - count;
+        if let Some(p) = &mut self.cache.profile {
+            p.record(
+                v.call()?,
+                before,
+                elapsed,
+                subtree,
+                self.cache.reused - reused == subtree,
+            );
+        }
+        Ok(s)
+    }
+    fn build_solid(&mut self, v: &Value) -> Result<K::Shape> {
         let c = v.call()?;
         let start = self.cache.count;
         let budget = self.budget.get();

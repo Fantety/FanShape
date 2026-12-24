@@ -1,0 +1,64 @@
+#Requires -Version 5.1
+# Optional batch example. The binary itself does not depend on PowerShell.
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory)][string[]]$Source,
+    [Parameter(Mandatory)][string]$Destination,
+    [string]$Cli,
+    [double[]]$EnvelopeMm
+)
+$ErrorActionPreference = 'Stop'
+$windows = [IO.Path]::DirectorySeparatorChar -eq '\'
+if (!$Cli) {
+    $name = if ($windows) { 'fanshape.exe' } else { 'fanshape' }
+    $root = Split-Path $PSScriptRoot
+    $Cli = @("$root/$name", "$root/bin/$name") | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+    if (!$Cli) { throw 'Specify -Cli with the path to FanShape' }
+}
+$Cli = (Get-Item -LiteralPath $Cli).FullName
+if ($PSBoundParameters.ContainsKey('EnvelopeMm') -and ($EnvelopeMm.Count -ne 3 -or
+    @($EnvelopeMm | Where-Object { $_ -le 0 -or [double]::IsNaN($_) -or [double]::IsInfinity($_) }).Count)) {
+    throw 'EnvelopeMm must be three positive finite world-axis limits in mm'
+}
+$inputs = foreach ($file in $Source) {
+    $item = Get-Item -LiteralPath $file
+    if ($item.PSIsContainer -or $item.Extension -ne '.iforge') { throw 'Expected .iforge sources' }
+    $item.FullName
+}
+function Invoke-Design([string[]]$Arguments) {
+    $result = & $Cli @Arguments --json
+    if ($LASTEXITCODE) { throw "FanShape failed: $result" }
+    $result | ConvertFrom-Json
+}
+$check = '{"kind":"export"}'
+if ($windows -and ($PSVersionTable.PSVersion -lt [version]'7.3' -or $PSNativeCommandArgumentPassing -eq 'Legacy')) {
+    $check = $check.Replace('"','\"')
+}
+# Never replace a previous run, even if two inputs share their filename.
+$outputDir = (New-Item -ItemType Directory -Path $Destination).FullName
+$i = 0
+foreach ($file in $inputs) {
+    $i++
+    $folder = (New-Item -ItemType Directory -Path (Join-Path $outputDir ('design-{0:d3}' -f $i))).FullName
+    $base = Join-Path $folder 'model'
+    $build = Invoke-Design @('eval',$file,'--save',"$base.iforge",'--out',"$base.step",'--out',"$base.stl",'--out',"$base.png",'--out',"$base.fscene")
+    if (!$build.valid -or $build.exports.Count -ne 5) { throw 'Incomplete output set' }
+    $step = Invoke-Design @('inspect',"$base.step",'--against',"$base.iforge")
+    $stl = Invoke-Design @('inspect',"$base.stl",'--query',$check)
+    $fit = 'unchecked'
+    if ($EnvelopeMm -and $step.verified -and $step.summary.size.Count -eq 3) {
+        $fit = 'within'
+        for ($axis=0; $axis -lt 3; $axis++) {
+            if ($step.summary.size[$axis] -gt $EnvelopeMm[$axis]) { $fit = 'exceeds' }
+        }
+    }
+    $report = [ordered]@{source=$file; step=$step; stl=$stl; envelope_mm=$EnvelopeMm; world_size_check=$fit}
+    $report | ConvertTo-Json -Depth 30 | Set-Content -LiteralPath "$folder/checks.json" -Encoding UTF8
+    @('# Design review', '', '![Orthographic views](model.png)', '',
+        "- STEP vs [editable source](model.iforge): $($step.status)", "- Binary STL: $($stl.status)",
+        "- World-axis size (mm): $($step.summary.size -join ' x ')",
+        "- Requested envelope (mm): $($EnvelopeMm -join ' x ') ($fit)", '',
+        'See [checks and limitations](checks.json). No process or physical-performance certification.') |
+        Set-Content -LiteralPath "$folder/Review.md" -Encoding UTF8
+    [pscustomobject]@{source=$file; folder=$folder; step=$step.status; stl=$stl.status; world_size_check=$fit}
+}
