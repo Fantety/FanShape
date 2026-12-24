@@ -2,6 +2,35 @@
 
 测量参与者能否从 FanShape 的真实 MCP 回执发现问题、选择工具、修复源并验证结果。**题目固定，动作不固定**。[任务](tasks.mjs)、[解析验收](checks.mjs)和[统计口径](metrics.mjs)独立于参测程序。CI 的固定动作只验证评分器；几何回归、动作回放和真实交互分别报告。
 
+## 固定回执对照
+
+[agent-baseline.mjs](../../scripts/agent-baseline.mjs) 是开发回归脚本，不是模型驱动。每次用独立的真实 MCP 进程执行同一组动作，不改变下方参与者题组、预算或文件权限。在仓库根目录运行；`$oldExe` 和 `$newExe` 是分别保留的两个程序，旁边的 `runtime/bin` 内容必须相同。`$oldSkill` 指向基线入口文件。以下使用 PowerShell 7，报告用 UTF-8 保存。
+
+```powershell
+node scripts/agent-baseline.mjs --exe $oldExe --skill $oldSkill > target/before.json
+node scripts/agent-baseline.mjs --exe $oldExe --against target/before.json > target/skill-only.json
+node scripts/agent-baseline.mjs --exe $newExe --skill $oldSkill --against target/before.json > target/program-only.json
+node scripts/agent-baseline.mjs --exe $newExe --against target/before.json > target/after.json
+```
+
+`--against` 核对平台、Node、套件、运行库、工具清单和调用顺序。除三份改动的主题与四个预期错误外，逐项核对整个 MCP `result` 的摘要。错误另验错误码、修订与未提交状态；选择错误还验匹配数。`actionBytes` 是调用参数对象，`textBytes` 为第一段原文，`structuredBytes` 和 `resultBytes` 为解析后按 `JSON.stringify` 重编码的 UTF-8 字节。`resultBytes` 已含两种通道，不再相加；不含 JSON-RPC 外壳。脚本只读取 Skill 的大小和摘要，并不向模型注入。评估首个正确动作前的阅读及真实修复率仍需独立参与者。
+
+**P5.0 工程对照**：Windows x64，Node 24.16.0，OCCT 8.0.2，`5b0d18c` debug 与工作区 release，均自报 0.2.2。同一套运行库下，39 次调用有 32 次完整结果相同，包括 19 次 `interference / compare / path / reach / motion` 查询。净距题覆盖改孔径、只改姿态、阈值未决、穿透、接触与包含；另验错误后原设计保留、选面修复和路径改参。换回新程序自己的运行库单独复查，39 项结果与受控新程序一致。只换 Skill 时回执相同是固定动作的预期，不代表模型成绩。
+
+| UTF-8 字节 | 基线 | 工作区 |
+|---|---:|---:|
+| Skill 文件 | 13,393 | 9,046 |
+| `tools/list` 的 `tools` 数组 | 1,841 | 1,841 |
+| `core` / `profiles` / `assets` / `paths` 文本 | 2,904 / 3,309 / 1,166 / 1,943 | 2,892 / 3,285 / 1,097 / 1,943 |
+| 互斥冲突 / 缺项文本 | 143 / 143 | 110 / 112 |
+| 圆柱歧义 / 无匹配文本 | 595 / 324 | 561 / 276 |
+
+本次运行 SHA-256（重新构建不要求二进制逐字节可复现；每份报告都记录独立指纹）：
+
+- 套件 `e801a3071eacdebacfd6387bcd3fe38d8ef7b466bbfcf6e63d0dfb3efd3ef433`，固定运行库 `9c4dacf6c7de51cc292726e2e3100f42831fc4602e0579360f3df856c8da80d8`。
+- 程序 `43a830c47b238c0568d9f79e2eb621536050725b3ee406076d8db5c439c66784` → `aa1908978be8a57d0aef41c21a6392d636ebed0564a3877e4563b7c8477faaa7`。
+- Skill `560c38bd934c96757edd72efd0c96045f53acb92b1ad40892e70b01e9028f906` → `a0ad4817f2da1f401ca2c1f464cf024eb52328c029bfa0b1c42724d0016ae09f`。
+
 ## 题组
 
 | 组 | 任务 | 验收重点 |

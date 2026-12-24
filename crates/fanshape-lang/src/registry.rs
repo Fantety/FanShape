@@ -259,7 +259,16 @@ impl Operation {
         }
         Ok(param)
     }
-    pub fn check(&self, args: &BTreeMap<String, Value>) -> Result<()> {
+    fn alternatives(&self) -> String {
+        self.params
+            .iter()
+            .filter(|p| p.presence == Presence::OneOf)
+            .map(|p| p.name)
+            .collect::<Vec<_>>()
+            .join(" or ")
+    }
+    // Literal external declarations use the same presence checks before evaluation.
+    pub fn check<T>(&self, args: &BTreeMap<String, T>) -> Result<()> {
         let mut choice = None;
         for p in self.params {
             let present = args.contains_key(p.name);
@@ -271,15 +280,16 @@ impl Operation {
                 _ => (),
             }
         }
-        if choice.is_some_and(|n| n != 1) {
-            let alternatives = self
-                .params
-                .iter()
-                .filter(|p| p.presence == Presence::OneOf)
-                .map(|p| p.name)
-                .collect::<Vec<_>>()
-                .join(" or ");
-            return Err(invalid(format!("provide exactly one of {alternatives}")));
+        if let Some(count) = choice
+            && count != 1
+        {
+            let action = if count == 0 { "supply" } else { "keep" };
+            return Err(invalid(format!(
+                "{}: expected exactly one of {}, got {count}",
+                self.name,
+                self.alternatives()
+            ))
+            .with_suggestion(&format!("{action} one alternative (topic={})", self.topic)));
         }
         Ok(())
     }
@@ -437,7 +447,15 @@ mod topics;
 
 pub fn spec(topic: &str) -> Option<String> {
     let mut text = topics::guide(topic)?;
-    for op in OPS.iter().filter(|op| op.topic == topic) {
+    let operations = OPS.iter().filter(|op| op.topic == topic);
+    // Keep the trailing machine-readable signatures and their field order unchanged.
+    for op in operations.clone() {
+        let choices = op.alternatives();
+        if !choices.is_empty() {
+            text.push_str(&format!("\n{} requires exactly one of {choices}.", op.name));
+        }
+    }
+    for op in operations {
         let fields = op
             .params
             .iter()
@@ -499,6 +517,49 @@ mod tests {
             for (field, param) in fields.into_iter().zip(op.params) {
                 assert_eq!(field.trim_end_matches('?'), param.name);
                 assert_eq!(field.ends_with('?'), param.presence != Presence::Required);
+            }
+        }
+    }
+    #[test]
+    fn exclusive_choices_match_guides_and_distinguish_missing_from_conflict() {
+        for (op, topic, args, missing, conflict) in [
+            (
+                "cyl",
+                "core",
+                "r or d",
+                "part p=cyl(h=3)",
+                "part p=cyl(1,3,d=2)",
+            ),
+            (
+                "circle",
+                "profiles",
+                "r or d",
+                "part p=extrude(circle(),3)",
+                "part p=extrude(circle(1,d=2),3)",
+            ),
+            (
+                "asset",
+                "assets",
+                "member or part or assembly",
+                r#"external p=asset("a.step",sha256="HASH")"#,
+                r#"external p=asset("a.step",member=1,assembly=true,sha256="HASH")"#,
+            ),
+        ] {
+            let note = format!("{op} requires exactly one of {args}.");
+            assert_eq!(spec(topic).unwrap().matches(&note).count(), 1);
+            for (source, action) in [(missing, "supply"), (conflict, "keep")] {
+                let err = crate::compile(format!(
+                    "# check line\n{}",
+                    source.replace("HASH", &"a".repeat(64))
+                ))
+                .err()
+                .unwrap();
+                assert_eq!(err.code, "E_TYPE");
+                assert_eq!(err.line, 2);
+                assert_eq!(err.feature, if op == "asset" { "p" } else { op });
+                assert!(err.reason.contains(args), "{err:?}");
+                assert!(err.suggestion.starts_with(action));
+                assert!(err.suggestion.contains(&format!("topic={topic}")));
             }
         }
     }

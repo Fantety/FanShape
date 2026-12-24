@@ -93,13 +93,12 @@ impl Asset {
                 "asset requires STEP/STP/BREP/iforge path and 64 hex sha256",
             ));
         }
-        if usize::from(a.assembly) + usize::from(a.part.is_some()) + usize::from(a.member.is_some())
-            != 1
-            || (!a.assembly && (a.format() == "iforge") != a.part.is_some())
-        {
-            return Err(invalid(
-                "asset: use member for CAD, part for .iforge, or assembly=true",
-            ));
+        registry::lookup("asset")
+            .expect("registered asset")
+            .check(&a.spans)?;
+        if !a.assembly && (a.format() == "iforge") != a.part.is_some() {
+            return Err(invalid("asset: selector does not match file format")
+                .with_suggestion("use member for CAD, part for .iforge, or assembly=true for a rigid group (topic=assets)"));
         }
         Ok(a)
     }

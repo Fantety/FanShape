@@ -2,7 +2,7 @@
 
 ## 从任务找到功能
 
-**无需载入模型。** CLI 运行 `fanshape spec`，MCP 用 `inspect` 单独传 `{"topic":"core"}`。二者共用能力索引。确定任务后，运行 `fanshape spec --topic 名称` 或把 MCP 的 `topic` 换成下表中的英文名称。内置说明末尾的操作签名来自当前版本的注册表；`?` 表示可省略或属于互斥选项，`|` 表示对已有实体继续加工。
+**无需载入模型。** CLI 运行 `fanshape spec`，MCP 用 `inspect` 单独传 `{"topic":"core"}`。二者共用能力索引。确定任务后，运行 `fanshape spec --topic 名称` 或把 MCP 的 `topic` 换成下表中的英文名称。内置说明末尾的操作签名来自当前版本的注册表；`?` 表示可省略或属于互斥选项，`|` 表示对已有实体继续加工。签名前的 `requires exactly one of` 表示必须且只能给出其中一个参数。例如 `cyl(2,8)` 已传入半径，不要再加 `d`；用直径则写 `cyl(d=4,h=8)`。
 
 | 想做什么 | 先查哪个主题 | 如何复核 |
 |---|---|---|
@@ -494,7 +494,7 @@ fanshape inspect pin.brep --against scene.iforge --part pin_b --json
 
 MCP 以 `isError` 标识工具失败。`structuredContent.error` 包含 `code`、`reason`、`suggestion` 以及可用时的 `line` 和 `feature`。`revision` 和 `state_changed` 位于 `structuredContent` 根级。`E_SELECTION` 先读 `error.selection`，按实际对象检查零件、实例、外部成员、边面或关节候选。`E_BOOLEAN_FAILED` 检查相交关系和预期体积变化。`E_FILLET_FAILED` 或 `E_CHAMFER_FAILED` 优先缩小尺寸或收紧选边。`E_KERNEL` 后先 `inspect` 确认最后有效模型。
 
-- `E_TYPE` 若有 `error.argument`，先读 `operation`、`parameter`、`expected`、`actual` 和 `example`。示例只解释参数形式，不代选方向或尺寸。否则核对调用范围和字段，未知主题回到 `core`。运动采样的 `E_BUDGET` 应检查步数、驱动数、总位姿和总配对检查次数，不要修改机械特征。
+- `E_TYPE` 若有 `error.argument`，先读 `operation`、`parameter`、`expected`、`actual` 和 `example`。示例只解释参数形式，不代选方向或尺寸。遇到 `expected exactly one of`，看 `reason` 中的参数组和实传数量：缺少时补一个，冲突时仅保留符合意图的一个。其他情况核对调用范围和字段，未知主题回到 `core`。运动采样的 `E_BUDGET` 应检查步数、驱动数、总位姿和总配对检查次数，不要修改机械特征。
 - `E_EXPORT` 不表示整次调用都失败。先看 `exports` 和逐文件 `failures`。`state_changed=true` 表示新模型已提交；独立 `export` 失败时即使 `state_changed=false` 也可能已写出其他目标。修正失败原因后，在同一 MCP 会话用 `export` 只重试失败目标。CLI 需重新打开已保存的新 `.iforge`，若未保存则重用原输入及全部参数覆盖。不要用旧设计重导新修订。
 - `stale` 仅跟踪会话内不属于当前修订的导出，回滚不会还原磁盘文件。`reset` 清除跟踪、历史、检查点及当前模型，不删除磁盘文件。
 
@@ -566,5 +566,9 @@ MCP 的 `content` 文本是便于决策的摘要，可能舍入、只列前几�
 1. `interfaces` 只接受活动设计的定义名，不用外层 `part`。只知道实例名时，先查 `assembly` 的 `instances[实例名].definition`，无需扫描场景几何。按 `offset/limit` 分页（默认 32，1–128），读取 `space=part`、`owner` 和 `resolution`。这里的 `selector` 和 `refined_selector` 自带 `space/owner`，直接传给世界空间 `faces` 查询会被拒绝。也不要把 `scene` 的世界选择器复制成定义空间表达式。
 2. 核对几何与设计意图，再把 `entries[].forge_script` 用作 `let` 的右侧。宽条件不唯一时，程序只在精化后验证唯一才给出脚本；仍不唯一请调整设计或规则。数值条件是当前尺寸，如孔径随参数变化，改用 `radius=bore_d/2` 等参数表达式。`datum_plane` 取平面质心和外法向，`datum_axis` 取解析轴上点；角向重要时显式提供 `u`。程序不判断安装功能、配合性质或旋向意图。
 3. 重建后核对 `binding.selector/evidence/basis`、`world_frame` 与 `datum_warnings`。用 `dependencies` 区分读取几何的依赖与单纯所有权。`E_SELECTION` 时检查候选差异并修订源，不能按序号重绑；`E_DEPENDENCY` 时检查循环路径。只读查询不改变修订。绑定不是拓扑追踪，面号只在当前修订内作证据。
+
+**绑定失败如何修复。** `error.selection.object_path` 指向定义，组叶还包含 `child` 路径。`candidate_count=0` 时先核对局部坐标、平面外法向、圆柱轴与半径（不是直径）；多匹配时按几何差异补充筛选条件，例如 `area`、`radius` 或质心坐标。错误最多展示 8 个候选。`inspect` 只能查已提交的设计，首次构建失败时应先单独构建来源，不要把旧修订的结果当成失败候选。
+
+同一次构建内，普通定义与外部组叶的 `datum_plane` / `datum_axis` 共用 **1,048,576 次面访问**上限。按每次选择扫描的来源面数累计，命中拓扑缓存也计数；复用同一 `let` 绑定，不要反复书写相同选择。`datum_child` 读取命名接口，不扫描面。草图草稿与只读布局各有独立的同等上限，超出返回 `E_BUDGET`。
 
 场景和接口候选的 `resolution.count` 是未精化规则在整个对象上的匹配数。完整模式的 `candidates` 最多预览 16 项，超出标记 `candidates_truncated`。事务最多列出 256 条基准告警，超出时另附 `W_DATUM_WARNINGS_TRUNCATED` 和省略数量。

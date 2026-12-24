@@ -117,6 +117,13 @@ fn ambiguous_missing_invalid_and_cyclic_sources_do_not_commit() {
         assert_eq!(failed["error"]["code"], "E_SELECTION", "{failed}");
         assert_eq!(failed["state_changed"], false);
         assert_eq!(failed["error"]["selection"]["candidate_count"], count);
+        let hint = failed["error"]["suggestion"].as_str().unwrap();
+        assert!(hint.contains("kind=interfaces"));
+        assert!(hint.contains(if count == 0 {
+            "radius (not diameter)"
+        } else {
+            "centroid"
+        }));
         if count == 2 {
             assert!(
                 failed["error"]["selection"]["candidates"][0]

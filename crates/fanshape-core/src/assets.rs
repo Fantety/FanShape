@@ -3,7 +3,7 @@
 use super::*;
 use external::{Catalog, asset_error};
 use fanshape_kernel::geometry::Frame;
-use fanshape_lang::{Asset, Call};
+use fanshape_lang::Asset;
 use std::path::PathBuf;
 
 /// Both caches and portable projects are complete before they become visible.
@@ -274,45 +274,6 @@ impl<'a, K: Kernel> Loader<'a, K> {
         self.loaded.insert(id, data.clone());
         Ok(data)
     }
-}
-pub(super) fn bind_group<K: Kernel>(
-    k: &K,
-    frames: &mut datum::Reader,
-    c: &Call,
-    assets: &BTreeMap<String, Rc<Resolved<K::Shape>>>,
-) -> Result<bool> {
-    if !matches!(
-        c.name.as_str(),
-        "datum_child" | "datum_plane" | "datum_axis"
-    ) || (c.name != "datum_child" && !c.args.contains_key("child"))
-    {
-        return Ok(false);
-    }
-    let owner = &c.references["part"];
-    let a = assets
-        .get(owner)
-        .ok_or_else(|| invalid("expected external definition"))?;
-    let (pose, info) = if c.name == "datum_child" {
-        let key = c.arg("name")?.text()?;
-        (
-            *a.datums
-                .get(key)
-                .ok_or_else(|| asset_error(format!("unknown project datum: {key}")))?,
-            json!({"name":key,"definition":owner}),
-        )
-    } else {
-        let key = c.arg("child")?.text()?;
-        let leaf = a
-            .leaves
-            .get(key)
-            .ok_or_else(|| asset_error(format!("unknown child: {key}")))?;
-        let (local, mut info) =
-            datum::binding::Surfaces::load(k, &leaf.local.solid)?.resolve(c, owner)?;
-        info["child"] = json!(key);
-        (leaf.pose.compose(local), info)
-    };
-    frames.insert(c, Some((pose, info)))?;
-    Ok(true)
 }
 pub(crate) fn matches(path: &str, root: &str) -> bool {
     path == root || path.strip_prefix(root).is_some_and(|s| s.starts_with('/'))

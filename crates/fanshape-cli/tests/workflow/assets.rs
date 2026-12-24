@@ -311,6 +311,9 @@ fn project_parts_and_nested_rigid_groups_follow_parent_poses_and_package() {
 external block=asset("module/part.iforge",part="stock",sha256="{}")
 let mount=datum_child(drive,"base/face")
 let axle=datum_axis(drive,faces(axis=z),child="peg")
+let tip=datum_plane(drive,faces(normal=z),child="peg")
+let seat=datum_plane(drive,faces(normal=z),child="base")
+let top=datum_plane(block,faces(normal=z))
 instance right=place(drive,axis=z,angle=90,at=(10,0,0))
 instance left=place(drive,at=(-10,0,0))
 instance center=place(block)
@@ -331,6 +334,40 @@ mate hold=ground(right)"#,
         json!({"file":"top.iforge","asset_updates":{"drive":{"sha256":sha},"block":{"sha256":sha}},"out":["all.step"],"bundle":"packed"}),
     );
     assert_eq!(built["parts"].as_object().unwrap().len(), 5);
+    let datums = ok(&mut m, "inspect", json!({"query":"datums"}));
+    for (name, child, x, z) in [
+        ("tip", "peg", 3., 5.),
+        ("seat", "base", 3., 1.),
+        ("top", "", 0., 1.),
+    ] {
+        let entry = &datums["entries"][name];
+        assert_eq!(
+            entry["binding"]["child"].as_str().unwrap_or_default(),
+            child
+        );
+        let origin = &entry["frame"]["origin"];
+        assert!(
+            (number(&origin[0]) - x).abs() < 1e-6 && (number(&origin[2]) - z).abs() < 1e-6,
+            "{entry}"
+        );
+    }
+    // Never reuse a previous leaf binding after a selector changes or fails.
+    for (selector, count) in [("faces(normal=x)", 0), ("faces(type=plane)", 2)] {
+        let draft = source.replace(&"0".repeat(64), sha).replace(
+            "tip=datum_plane(drive,faces(normal=z)",
+            &format!("tip=datum_plane(drive,{selector}"),
+        );
+        let failed = m.call("eval", json!({"code":draft}));
+        assert_eq!(failed["error"]["code"], "E_SELECTION", "{failed}");
+        assert_eq!(failed["error"]["line"], 5);
+        assert_eq!(
+            failed["error"]["selection"]["object_path"],
+            "definitions/drive/peg/datum_plane"
+        );
+        assert_eq!(failed["error"]["selection"]["candidate_count"], count);
+        assert_eq!(failed["state_changed"], false);
+        assert_eq!(ok(&mut m, "inspect", json!({"query":"datums"})), datums);
+    }
     let deps = ok(&mut m, "inspect", json!({"query":{"kind":"assets"}}));
     assert_eq!(deps["assets"]["drive/pin"]["file_status"], "pinned");
     assert_eq!(deps["assets"]["block/pin"]["actual_sha256"], h);

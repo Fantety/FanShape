@@ -1,5 +1,5 @@
 //! Analyze committed path expressions, not reconstructed mesh centerlines.
-use crate::{Engine, PathQuery, build::profile, compare, diagnostic::query_error};
+use crate::{Engine, PathQuery, build::profile, compare, diagnostic::query_error, proximity};
 use fanshape_kernel::{Kernel, Point3, SweepRoute, TOL, geometry::Frame};
 use fanshape_lang::{Error, Result, invalid};
 use serde_json::{Value as Json, json};
@@ -159,20 +159,19 @@ impl<K: Kernel> Engine<K> {
             })
             .collect();
         let mut pairs = vec![];
+        let (mut failed_pairs, mut unresolved_pairs) = (0, 0);
         let envelope = if let Some(name) = part {
             let solid = &self.part(name)?.solid;
             for other in &q.neighbors {
                 let names = (name, other.as_str());
-                pairs.push(
-                    compare::measure(
-                        self.kernel.as_ref(),
-                        solid,
-                        &self.part(other)?.solid,
-                        names,
-                        clearance,
-                    )
-                    .unwrap_or_else(|e| compare::unchecked(names, &e)),
-                );
+                let pair =
+                    proximity::measure(self.kernel.as_ref(), solid, &self.part(other)?.solid);
+                match pair.meets(clearance) {
+                    Some(false) => failed_pairs += 1,
+                    None => unresolved_pairs += 1,
+                    Some(true) => (),
+                }
+                pairs.push(pair.report(names, clearance));
             }
             json!({"kind":"solid_bbox","bbox":solid.summary().bbox})
         } else {
@@ -188,8 +187,8 @@ impl<K: Kernel> Engine<K> {
             "twist_deg":route.twist_deg, "frame_source":if route.guide.is_some(){"guide_projection"}else{"parallel_transport"},
             "frames":frames,"sampling":"discrete_design_frames", "envelope":envelope,
             "clearance":(!pairs.is_empty()).then_some(clearance),
-            "failed_pairs":pairs.iter().filter(|p|p["meets_clearance"]==false).count(),
-            "unresolved_pairs":pairs.iter().filter(|p|p["meets_clearance"].is_null()).count(),
+            "failed_pairs":failed_pairs,
+            "unresolved_pairs":unresolved_pairs,
             "pairs":pairs
         }))
     }

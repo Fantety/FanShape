@@ -1,12 +1,22 @@
 //! Bind only against validated definition-local B-Reps in the current candidate.
 //! A face number is evidence, never an input to the next revision.
 use super::*;
-use crate::{FaceQuery, Kernel, ValidatedSolid, build, diagnostic::query_error};
+use crate::{
+    FaceQuery, Kernel, ValidatedSolid, assets, build, diagnostic::query_error,
+    external::asset_error,
+};
 use fanshape_kernel::{
     Face, SurfaceKind,
     geometry::{canonical, cross, dot, unit},
 };
 use serde_json::{Value as Json, json};
+
+/// Charge the scan, not the topology load. Cached layouts follow the same rule.
+#[derive(Default)]
+pub(crate) struct FaceBudget {
+    visits: usize,
+}
+const MAX_FACE_VISITS: usize = 1_048_576;
 
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(crate) struct Surfaces {
@@ -24,7 +34,16 @@ impl Surfaces {
         let faces = topology.faces.into_iter().map(|f| f.face).collect();
         Ok(Self { faces, axes })
     }
-    pub(crate) fn resolve(&self, c: &Call, name: &str) -> Result<(Frame, Json)> {
+    pub(crate) fn resolve(
+        &self,
+        c: &Call,
+        name: &str,
+        budget: &mut FaceBudget,
+    ) -> Result<(Frame, Json)> {
+        if self.faces.len() > MAX_FACE_VISITS - budget.visits {
+            return Err(Error::new("E_BUDGET", "datum selector face visit limit"));
+        }
+        budget.visits += self.faces.len();
         let plane = c.name == "datum_plane";
         let kind = if plane {
             SurfaceKind::Plane
@@ -35,9 +54,26 @@ impl Surfaces {
         let (filter, axis) = FaceQuery::binding(selector, kind)?;
         let mut rule = json!(filter);
         rule["unique"] = json!(true);
-        let path = format!("definitions/{name}/{}", c.name);
+        let path = match c.args.get("child") {
+            Some(key) => format!("definitions/{name}/{}/{}", key.text()?, c.name),
+            None => format!("definitions/{name}/{}", c.name),
+        };
         let matches = filter.matching(&self.faces, &path)?;
         let [face] = matches.as_slice() else {
+            let hint = match (matches.is_empty(), plane) {
+                (true, true) => {
+                    "check local outward normal; relax faces filters, then inspect kind=interfaces"
+                }
+                (true, false) => {
+                    "check local axis and radius (not diameter); inspect kind=interfaces"
+                }
+                (false, true) => {
+                    "refine faces by local normal, area or centroid x/y/z, never ID; inspect kind=interfaces"
+                }
+                (false, false) => {
+                    "refine faces by radius or local centroid x/y/z, never ID; inspect kind=interfaces"
+                }
+            };
             let mut e = Error::selection(
                 &path,
                 matches.len(),
@@ -47,7 +83,7 @@ impl Surfaces {
                         f.id, f.centroid, f.area, f.radius, f.wires, f.axis
                     )
                 }),
-                "inspect kind=interfaces on the source definition; refine faces(...) in definition coordinates, never by face number",
+                hint,
             );
             e.reason
                 .push_str(&format!("; definition-space selector: {rule}"));
@@ -89,11 +125,11 @@ impl Surfaces {
     }
 }
 
-/// Topology is queried at most once per definition during this transaction.
+/// Candidate-local; a child path is meaningful only within its definition.
 #[derive(Default)]
 pub(crate) struct Bindings {
-    surfaces: BTreeMap<String, Surfaces>,
-    face_visits: usize,
+    surfaces: BTreeMap<(String, Option<String>), Surfaces>,
+    budget: FaceBudget,
 }
 impl Bindings {
     pub fn prepare<K: Kernel>(
@@ -102,51 +138,83 @@ impl Bindings {
         frames: &mut Reader,
         c: &Call,
         links: Option<&build::dependencies::Links<K::Shape>>,
+        groups: &assets::Definitions<K::Shape>,
     ) -> Result<()> {
-        if !matches!(c.name.as_str(), "datum_plane" | "datum_axis") {
+        if !matches!(
+            c.name.as_str(),
+            "datum_plane" | "datum_axis" | "datum_child"
+        ) {
             return frames.prepare(c);
         }
-        self.bind(kernel, frames, c, links)
-            .map_err(|e| e.at(c.line, &c.name))
+        let binding = self
+            .bind(kernel, frames, c, links, groups)
+            .map_err(|e| e.at(c.line, &c.name))?;
+        frames.insert(c, Some(binding))
+    }
+    fn resolve_cached(
+        &mut self,
+        name: &str,
+        child: Option<&str>,
+        c: &Call,
+        load: impl FnOnce() -> Result<Surfaces>,
+    ) -> Result<(Frame, Json)> {
+        use std::collections::btree_map::Entry;
+        let key = (name.to_owned(), child.map(str::to_owned));
+        let surfaces = match self.surfaces.entry(key) {
+            Entry::Occupied(e) => e.into_mut(),
+            Entry::Vacant(e) => e.insert(load()?),
+        };
+        surfaces.resolve(c, name, &mut self.budget)
     }
     fn bind<K: Kernel>(
         &mut self,
         kernel: &K,
-        frames: &mut Reader,
+        frames: &Reader,
         c: &Call,
         links: Option<&build::dependencies::Links<K::Shape>>,
-    ) -> Result<()> {
-        use std::collections::btree_map::Entry;
+        groups: &assets::Definitions<K::Shape>,
+    ) -> Result<(Frame, Json)> {
         let name = &c.references["part"];
-        let source = c.arg("part")?;
-        let surfaces = match self.surfaces.entry(name.clone()) {
-            Entry::Occupied(e) => e.into_mut(),
-            Entry::Vacant(e) => {
-                let key = std::ptr::from_ref(source.call()?);
-                let surfaces = if let Some(definition) = links.and_then(|l| l.get(&key)) {
-                    Surfaces::load(kernel, &definition.local.solid)?
-                } else {
-                    // Draft inspection has no committed model. Build just the
-                    // reachable source, as for project_edge, using earlier frames.
-                    if source.call()?.name == "asset" {
-                        return Err(invalid("use child=... for an assembly interface"));
-                    }
-                    let sketches = crate::sketch::Cache::default();
-                    let mut builder = build::Builder::isolated(kernel, frames, &sketches, 32768, 0);
-                    builder.links = links;
-                    let shape = builder.solid(source)?;
-                    let solid = ValidatedSolid::check(kernel, shape, builder.cache.count)?;
-                    Surfaces::load(kernel, &solid)?
-                };
-                e.insert(surfaces)
+        if c.name == "datum_child" || c.args.contains_key("child") {
+            let group = groups
+                .get(name)
+                .ok_or_else(|| invalid("expected external definition"))?;
+            if c.name == "datum_child" {
+                let key = c.arg("name")?.text()?;
+                let frame = group
+                    .datums
+                    .get(key)
+                    .ok_or_else(|| asset_error(format!("unknown project datum: {key}")))?;
+                return Ok((*frame, json!({"name":key,"definition":name})));
             }
-        };
-        self.face_visits += surfaces.faces.len();
-        if self.face_visits > 1_048_576 {
-            return Err(Error::new("E_BUDGET", "datum selector face visit limit"));
+            let key = c.arg("child")?.text()?;
+            let leaf = group
+                .leaves
+                .get(key)
+                .ok_or_else(|| asset_error(format!("unknown child: {key}")))?;
+            let (local, mut info) = self.resolve_cached(name, Some(key), c, || {
+                Surfaces::load(kernel, &leaf.local.solid)
+            })?;
+            info["child"] = json!(key);
+            return Ok((leaf.pose.compose(local), info));
         }
-        let result = surfaces.resolve(c, name)?;
-        frames.insert(c, Some(result))
+        self.resolve_cached(name, None, c, || {
+            let source = c.arg("part")?;
+            let key = std::ptr::from_ref(source.call()?);
+            if let Some(definition) = links.and_then(|l| l.get(&key)) {
+                return Surfaces::load(kernel, &definition.local.solid);
+            }
+            // A draft has no committed model. Only build the reachable source on a miss.
+            if source.call()?.name == "asset" {
+                return Err(invalid("use child=... for an assembly interface"));
+            }
+            let sketches = crate::sketch::Cache::default();
+            let mut builder = build::Builder::isolated(kernel, frames, &sketches, 32768, 0);
+            builder.links = links;
+            let shape = builder.solid(source)?;
+            let solid = ValidatedSolid::check(kernel, shape, builder.cache.count)?;
+            Surfaces::load(kernel, &solid)
+        })
     }
     /// Compare resolved results as well as structural expressions. If any
     /// binding moves, cached feature prefixes cannot mask that change.
@@ -160,5 +228,60 @@ impl Bindings {
             }
         }
         Ok(key)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn load_once_per_owner_and_leaf_but_charge_each_scan() {
+        let design = fanshape_lang::compile(
+            "part p=box(4,4,4);let top=datum_plane(p,faces(normal=z))".into(),
+        )
+        .unwrap();
+        let call = design.datums["top"].call().unwrap();
+        let mut loads = 0;
+        let mut load = || {
+            loads += 1;
+            Ok(Surfaces {
+                faces: vec![Face {
+                    id: 1,
+                    kind: SurfaceKind::Plane,
+                    area: 16.,
+                    centroid: [0., 0., 2.],
+                    axis: [0., 0., 1.],
+                    radius: 0.,
+                    wires: 1,
+                }],
+                axes: BTreeMap::new(),
+            })
+        };
+        let mut bindings = Bindings::default();
+        for key in [
+            ("p", None),
+            ("p", Some("a/b")),
+            ("p", Some("b")),
+            ("q", Some("a/b")),
+        ] {
+            bindings
+                .resolve_cached(key.0, key.1, call, &mut load)
+                .unwrap();
+            bindings
+                .resolve_cached(key.0, key.1, call, || panic!("cache miss"))
+                .unwrap();
+        }
+        assert_eq!(bindings.budget.visits, 8);
+        bindings.budget.visits = MAX_FACE_VISITS - 1;
+        bindings.resolve_cached("p", None, call, &mut load).unwrap();
+        let err = bindings
+            .resolve_cached("p", Some("b"), call, &mut load)
+            .unwrap_err();
+        assert_eq!(err.code, "E_BUDGET");
+        let mut next = Bindings::default();
+        next.resolve_cached("p", Some("b"), call, &mut load)
+            .unwrap();
+        assert_eq!(next.budget.visits, 1);
+        assert_eq!(loads, 5);
     }
 }

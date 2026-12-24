@@ -35,6 +35,23 @@ function play(suite, actions, options={}) {
   });
 }
 
+test('fixed MCP receipts cover edits, recovery, geometry and both response channels', () => {
+  const report = JSON.parse(execFileSync(process.execPath,['scripts/agent-baseline.mjs','--exe',exe],{encoding:'utf8'}));
+  assert.equal(report.schema,'fanshape.fixed-receipts.v1');
+  assert.equal(report.skillBytes,readFileSync('skills/fanshape/SKILL.md').length);
+  for (const key of ['suiteSha256','runtimeSha256','executableSha256','skillSha256','toolsSha256']) {
+    assert.match(report[key],/^[a-f0-9]{64}$/);
+  }
+  const ids = new Set(report.calls.map(c => c.id));
+  assert.equal(ids.size,report.calls.length);
+  for (const id of ['topic/paths','error/no-match','preserved','repair','compare/limit','interference/contact',
+    'compare/penetrating','path/after','reach/before','motion']) assert.ok(ids.has(id),id);
+  for (const row of report.calls) {
+    assert.ok(row.actionBytes > 0 && row.textBytes > 0 && row.structuredBytes > 0);
+    assert.ok(row.resultBytes > row.textBytes + row.structuredBytes);
+  }
+});
+
 test('protocol policy rejects file access, exports and read-only edits', () => {
   for (const action of [null,{}, {name:'export',arguments:{paths:['a.step']}},
     {name:'eval',arguments:{code:pin,out:['a.step']}}, {name:'inspect',arguments:{file:'a.brep'}},

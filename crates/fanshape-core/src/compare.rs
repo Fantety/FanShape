@@ -2,14 +2,11 @@
 mod reach;
 use crate::{
     Engine, ValidatedSolid,
-    diagnostic::query_error,
     external::Catalog,
+    proximity::{Measurement, measure},
     query::{self, Compare, CompareObject},
 };
-use fanshape_kernel::{
-    Kernel, TOL,
-    geometry::{Frame, norm, sub},
-};
+use fanshape_kernel::{Kernel, geometry::Frame};
 use fanshape_lang::{Error, Result, invalid};
 use serde_json::{Value as Json, json};
 use std::{
@@ -90,48 +87,6 @@ fn transform(item: &CompareObject) -> Result<Option<Frame>> {
     Frame::new(pose.origin(), pose.u(), pose.v())
         .map(Some)
         .ok_or_else(|| invalid("invalid frame mapping"))
-}
-
-pub(super) fn measure<K: Kernel>(
-    k: &K,
-    a: &ValidatedSolid<K::Shape>,
-    b: &ValidatedSolid<K::Shape>,
-    names: (&str, &str),
-    clearance: f64,
-) -> Result<Json> {
-    let closest = k.closest(a.shape(), b.shape()).map_err(query_error)?;
-    let distance = closest.distance;
-    let [p, q] = closest.points;
-    if distance < 0. || (norm(sub(p, q)) - distance).abs() > TOL.position(distance) {
-        return Err(Error::new(
-            "E_MEASUREMENT",
-            "distance witness disagrees with measurement",
-        ));
-    }
-    // Distance and common volume are separate observations. An overlap
-    // failure must not silently remove the closest pose from a trajectory.
-    let mut result = query::classify_interference(k, a, b, names, distance).unwrap_or_else(|e| {
-        let mut partial = unchecked(names, &e);
-        partial["distance"] = json!(distance);
-        partial["length_tolerance"] = json!(TOL.length);
-        partial["distance_only"] = json!(true);
-        partial
-    });
-    let meets = match result["state"].as_str() {
-        Some("penetrating") => Some(false),
-        Some("contact") => Some(clearance == 0.),
-        Some("separated") if (distance - clearance).abs() > TOL.length => {
-            Some(distance > clearance)
-        }
-        _ => None,
-    };
-    result["closest"] = json!(closest.points);
-    result["meets_clearance"] = json!(meets);
-    Ok(result)
-}
-
-pub(super) fn unchecked(names: (&str, &str), error: &Error) -> Json {
-    json!({"a":names.0, "b":names.1, "state":"unchecked", "meets_clearance":null, "error":error})
 }
 
 struct Scene<S> {
@@ -215,24 +170,18 @@ impl<K: Kernel> Engine<K> {
         let pairs = pairs(&request)?;
         let Scene { objects, solids } = self.prepare_scene(&request.objects, request.clearance)?;
         let mut results = Vec::new();
+        let mut unresolved = 0;
         for [i, j] in pairs {
             let names = (
                 request.objects[i].id.as_str(),
                 request.objects[j].id.as_str(),
             );
-            let pair = measure(
-                self.kernel.as_ref(),
-                &solids[i],
-                &solids[j],
-                names,
-                request.clearance,
-            );
-            results.push(pair.unwrap_or_else(|e| unchecked(names, &e)));
+            let pair = measure(self.kernel.as_ref(), &solids[i], &solids[j]);
+            if pair.meets(request.clearance).is_none() {
+                unresolved += 1;
+            }
+            results.push(pair.report(names, request.clearance));
         }
-        let unresolved = results
-            .iter()
-            .filter(|r| r["meets_clearance"].is_null())
-            .count();
         Ok(json!({
             "mode":"compare", "scope":"selected_pairs_fixed_pose", "units":"mm",
             "clearance":request.clearance, "objects":objects, "pairs":results, "unresolved":unresolved

@@ -1,6 +1,10 @@
 //! Discrete, common world-space motion of a group, independent of any mates.
 use super::*;
 use crate::{Reach, Trajectory};
+use fanshape_kernel::{
+    TOL,
+    geometry::{norm, sub},
+};
 
 impl Trajectory {
     fn transforms(&self, pairs: usize) -> Result<Vec<Frame>> {
@@ -91,27 +95,28 @@ impl<K: Kernel> Engine<K> {
                 let placed = self.place(&solids[i], transform);
                 for &j in &obstacles {
                     let names = (q.objects[i].id.as_str(), q.objects[j].id.as_str());
-                    let pair = match &placed {
-                        Ok(a) => measure(self.kernel.as_ref(), a, &solids[j], names, q.clearance)
-                            .unwrap_or_else(|e| unchecked(names, &e)),
-                        Err(e) => unchecked(names, e),
+                    let measurement = match &placed {
+                        Ok(a) => measure(self.kernel.as_ref(), a, &solids[j]),
+                        Err(e) => Measurement::Unchecked(e.clone(), None),
                     };
-                    if let Some(d) = pair["distance"].as_f64()
+                    let pair = measurement.report(names, q.clearance);
+                    if let Some(d) = measurement.distance()
                         && minimum.as_ref().is_none_or(|(old, _)| d < *old)
                     {
                         minimum = Some((d, json!({"index":index,"pair":pair})));
                     }
-                    if pair["meets_clearance"] != true {
+                    let meets = measurement.meets(q.clearance);
+                    if meets != Some(true) {
                         first_issue.get_or_insert_with(
                             || json!({"index":index,"transform":transform,"pair":pair}),
                         );
-                        if pair["meets_clearance"] == false {
+                        if meets == Some(false) {
                             violation = true;
                             failed += 1;
                         } else {
                             pending = true;
                             unresolved += 1;
-                            if pair["state"] == "unchecked" {
+                            if matches!(measurement, Measurement::Unchecked(..)) {
                                 unchecked_count += 1;
                             }
                         }

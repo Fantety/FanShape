@@ -235,10 +235,8 @@ fn inspect_profile<K: Kernel>(
     let mut bindings = crate::datum::Bindings::default();
     use crate::build::dependencies::{Step, order};
     for step in order(&Default::default(), std::iter::once(draft))? {
-        if let Step::Datum(call) = step
-            && !crate::assets::bind_group(kernel, &mut frames, call, groups)?
-        {
-            bindings.prepare(kernel, &mut frames, call, links)?;
+        if let Step::Datum(call) = step {
+            bindings.prepare(kernel, &mut frames, call, links, groups)?;
         }
     }
     let mut builder = crate::build::Builder::isolated(kernel, &frames, &cache, 32768, 0);

@@ -240,6 +240,7 @@ impl Layout {
             ));
         }
         let mut frames = datum::Reader::default();
+        let mut budget = datum::binding::FaceBudget::default();
         let roots = d
             .datums
             .values()
@@ -285,7 +286,10 @@ impl Layout {
                     .geometry
                     .get(leaf.geometry)
                     .ok_or_else(|| error("invalid geometry index"))?;
-                let (frame, evidence) = g.interfaces.resolve(c, name)?;
+                let (frame, evidence) = g
+                    .interfaces
+                    .resolve(c, name, &mut budget)
+                    .map_err(|e| e.at(c.line, &c.name))?;
                 (leaf.pose.frame()?.compose(frame), evidence)
             };
             frames.insert(c, Some(binding))?;

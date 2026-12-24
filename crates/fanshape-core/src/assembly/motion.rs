@@ -1,7 +1,11 @@
 //! Read-only samples. Only successful solves become local seeds. No frame,
 //! even on error, is ever published into the engine or the session history.
 use super::*;
-use crate::{Engine, Motion, query};
+use crate::{
+    Engine, Motion,
+    proximity::{self, State},
+    query,
+};
 use fanshape_kernel::Kernel;
 use std::collections::BTreeSet;
 
@@ -159,11 +163,12 @@ impl Assembly {
             }
             let mut poses = last.clone();
             let mut frame = json!({"index":index,"time":time,"values":values});
-            let state = match Self::resolve(&groups, &mates, &grounded, &names, &mut poses) {
+            let (state, issue) = match Self::resolve(&groups, &mates, &grounded, &names, &mut poses)
+            {
                 Err(e) => {
                     frame["error"] = json!(e);
                     query::add_sample(&mut failures, index);
-                    "failed"
+                    ("failed", true)
                 }
                 Ok((components, _)) => {
                     frame["dof"] =
@@ -190,12 +195,15 @@ impl Assembly {
                     let (state, checks) = self.check_pairs(engine, &q.pairs, &poses, &indices);
                     frame["interference"] = json!(checks);
                     last = poses;
-                    state
+                    (
+                        state.map_or("unchecked", State::label),
+                        matches!(state, Some(State::Uncertain | State::Penetrating)),
+                    )
                 }
             };
             frame["state"] = json!(state);
             *counts.entry(state.into()).or_default() += 1;
-            if matches!(state, "failed" | "penetrating" | "uncertain") && first_issue.is_none() {
+            if issue && first_issue.is_none() {
                 first_issue = Some(json!({"index":index,"time":time,"state":state}));
             }
             frames.push(frame);
@@ -212,7 +220,7 @@ impl Assembly {
         pairs: &[[String; 2]],
         poses: &[Frame],
         indices: &BTreeMap<&String, usize>,
-    ) -> (&'static str, Vec<Json>) {
+    ) -> (Option<State>, Vec<Json>) {
         // Materialize each requested body only once for this frame. Cache an
         // error too: all its pairs are uncertain, never reported as separated.
         let mut solids = BTreeMap::new();
@@ -231,22 +239,22 @@ impl Assembly {
                 }
             });
         }
-        let mut state = "unchecked";
+        let mut state = None;
         let mut checks = vec![];
         for [a, b] in pairs {
             let result = match (&solids[a], &solids[b]) {
-                (Ok(sa), Ok(sb)) => query::interference(engine.kernel.as_ref(), sa, sb, (a, b)),
+                (Ok(sa), Ok(sb)) => proximity::interference(engine.kernel.as_ref(), sa, sb),
                 (Err(e), _) | (_, Err(e)) => Err(e.clone()),
-            }
-            .unwrap_or_else(|e| json!({"a":a,"b":b,"state":"uncertain","error":e}));
-            state = match (state, result["state"].as_str()) {
-                ("penetrating", _) | (_, Some("penetrating")) => "penetrating",
-                ("uncertain", _) | (_, Some("uncertain")) => "uncertain",
-                ("contact", _) | (_, Some("contact")) => "contact",
-                (_, Some("separated")) => "separated",
-                _ => "uncertain",
             };
-            checks.push(result);
+            let (severity, report) = match result {
+                Ok(facts) => (facts.state, facts.report((a, b))),
+                Err(e) => (
+                    State::Uncertain,
+                    json!({"a":a,"b":b,"state":"uncertain","error":e}),
+                ),
+            };
+            state = state.max(Some(severity));
+            checks.push(report);
         }
         (state, checks)
     }

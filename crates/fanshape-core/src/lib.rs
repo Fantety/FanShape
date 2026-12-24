@@ -9,6 +9,7 @@ mod numeric;
 mod presentation;
 pub use presentation::Preview;
 mod profile;
+mod proximity;
 mod query;
 use profile::Timer;
 mod scene;
@@ -158,9 +159,13 @@ impl<K: Kernel> Engine<K> {
             let name = match step {
                 Step::Part(name) => name,
                 Step::Datum(call) => {
-                    if !assets::bind_group(self.kernel.as_ref(), &mut frames, call, &assets)? {
-                        bindings.prepare(self.kernel.as_ref(), &mut frames, call, Some(&links))?;
-                    }
+                    bindings.prepare(
+                        self.kernel.as_ref(),
+                        &mut frames,
+                        call,
+                        Some(&links),
+                        &assets,
+                    )?;
                     continue;
                 }
             };
@@ -679,7 +684,8 @@ impl<K: Kernel> Engine<K> {
                         "interference requires two distinct part names a,b and no part filter",
                     ));
                 }
-                query::interference(k, &self.part(&a)?.solid, &self.part(&b)?.solid, (&a, &b))
+                proximity::interference(k, &self.part(&a)?.solid, &self.part(&b)?.solid)
+                    .map(|facts| facts.report((&a, &b)))
             }
             Query::Sketch {
                 name,

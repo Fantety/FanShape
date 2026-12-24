@@ -1,5 +1,5 @@
 //! Read-only queries shared by model revisions and external solids.
-use crate::diagnostic::{classified, query_error};
+use crate::diagnostic::query_error;
 use fanshape_kernel::geometry::{Frame, dot, unit};
 use fanshape_kernel::{Edge, Face, Kernel, SurfaceKind, TOL, TopologyHistory, Vector3};
 use fanshape_lang::{Error, Result, invalid};
@@ -727,56 +727,6 @@ impl FaceQuery {
                 .collect(),
         })
     }
-}
-
-/// Distances alone cannot distinguish touching from penetration or containment.
-/// Use the bounds only to exclude unambiguously separated solids.
-pub(super) fn interference<K: Kernel>(
-    k: &K,
-    a: &crate::ValidatedSolid<K::Shape>,
-    b: &crate::ValidatedSolid<K::Shape>,
-    names: (&str, &str),
-) -> Result<Json> {
-    let distance = k.distance(a.shape(), b.shape()).map_err(query_error)?;
-    classify_interference(k, a, b, names, distance)
-}
-
-pub(super) fn classify_interference<K: Kernel>(
-    k: &K,
-    a: &crate::ValidatedSolid<K::Shape>,
-    b: &crate::ValidatedSolid<K::Shape>,
-    names: (&str, &str),
-    distance: f64,
-) -> Result<Json> {
-    let (aa, bb) = (a.summary(), b.summary());
-    let apart = (0..3).any(|i| {
-        aa.bbox[0][i] > bb.bbox[1][i] + TOL.length || bb.bbox[0][i] > aa.bbox[1][i] + TOL.length
-    });
-    let (volume, error) = if apart {
-        (0., 0.)
-    } else {
-        k.overlap(a.shape(), b.shape())
-            .map_err(|s| classified("E_BOOLEAN_FAILED", s))?
-    };
-    let limit = aa.volume.min(bb.volume);
-    if volume > limit + TOL.volume + TOL.relative * limit || distance < 0. {
-        return Err(Error::new(
-            "E_MEASUREMENT",
-            "inconsistent distance or common volume",
-        ));
-    }
-    let state = if volume > TOL.volume + error && distance <= TOL.length {
-        "penetrating"
-    } else if volume == 0. && distance > TOL.length {
-        "separated"
-    } else if volume == 0. && distance == 0. && !apart {
-        "contact"
-    } else {
-        "uncertain"
-    };
-    Ok(
-        json!({"a":names.0,"b":names.1,"state":state,"distance":distance,"common_volume":volume,"volume_error":error,"length_tolerance":TOL.length}),
-    )
 }
 
 pub(super) fn shape<K: Kernel>(k: &K, s: &K::Shape, q: Query) -> Result<ShapeReport> {

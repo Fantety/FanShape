@@ -533,7 +533,7 @@ impl<'a> Graph<'a> {
             }
             mapped.insert(key.into(), v);
         }
-        op.check(&mapped)?;
+        op.check(&mapped).map_err(|e| e.at(line, n))?;
         if n.starts_with("mate_") {
             let has = |key: &str| mapped.contains_key(key);
             if has("fa") || has("fb") {
