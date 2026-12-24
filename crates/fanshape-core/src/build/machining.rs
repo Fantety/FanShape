@@ -1,9 +1,77 @@
 use super::*;
+use workplane::Workplane;
+
+#[derive(Clone, Copy)]
+enum Depth {
+    Through(f64),
+    Blind(f64),
+}
+impl Depth {
+    fn resolve(c: &Call, span: f64) -> Result<Self> {
+        if matches!(c.args.get("depth"), None | Some(Value::Symbol(_)))
+            && c.symbol("depth", "through")? == "through"
+        {
+            return Ok(Self::Through(span));
+        }
+        let depth = c.positive("depth")?;
+        if depth <= k::TOL.length || depth >= span - k::TOL.length {
+            return Err(invalid(
+                "blind depth must resolve both the cut and the remaining floor",
+            ));
+        }
+        Ok(Self::Blind(depth))
+    }
+    fn nominal(self) -> f64 {
+        match self {
+            Self::Through(d) | Self::Blind(d) => d,
+        }
+    }
+}
+
+enum Recess {
+    None,
+    Counterbore(f64),
+    Countersink(f64),
+}
+
+/// Reusable only for the same profile, direction and termination. Recess depths
+/// come from the tool construction, not a second reading of the source call.
+struct Cutter<S> {
+    oriented: S,
+    frame: Workplane,
+    depth: Depth,
+    recess: Recess,
+}
+
+/// Once placed and checked on the input stock, a cut carries everything the
+/// executor needs. No other member supplies its entry or verification planes.
+struct PlannedCut<S> {
+    tool: S,
+    bounds: [Point3; 2],
+    entry: k::Plane,
+    floor: Option<k::Plane>,
+    shoulder: Option<k::Plane>,
+}
+impl<S> PlannedCut<S> {
+    fn verify(&self, kernel: &impl Kernel<Shape = S>, stock: &S) -> Result<()> {
+        // Keep the two possible checks inline, even for large blind arrays.
+        let planes: &[k::Plane] = match (self.floor, self.shoulder) {
+            (Some(floor), Some(shoulder)) => &[floor, shoulder],
+            (Some(p), None) | (None, Some(p)) => &[p],
+            (None, None) => &[],
+        };
+        kernel.verify_cut(stock, &self.tool, planes).map_err(err)
+    }
+}
+
 impl<K: Kernel> Builder<'_, K> {
-    fn tool(&self, c: &Call, nominal: f64, through: bool) -> Result<K::Shape> {
+    fn local_tool(&self, c: &Call, end: Depth) -> Result<(K::Shape, Recess)> {
+        let nominal = end.nominal();
         let extra = k::TOL.extension(nominal);
-        let depth = if through { nominal + extra } else { nominal };
-        let height = depth + extra;
+        let depth = match end {
+            Depth::Through(d) => d + extra,
+            Depth::Blind(d) => d,
+        };
         let cyl = |r: f64, h: f64| -> Result<K::Shape> {
             let b = self.op(Op::Cylinder(r, h + extra), &[], 0)?;
             self.translate(&b, [0., 0., (extra - h) / 2.])
@@ -24,7 +92,8 @@ impl<K: Kernel> Builder<'_, K> {
                 {
                     return Err(invalid("invalid counterbore"));
                 }
-                return self.boolean(&drill, &cyl(rb, h)?, Boolean::Add, 0);
+                let tool = self.boolean(&drill, &cyl(rb, h)?, Boolean::Add, 0)?;
+                return Ok((tool, Recess::Counterbore(h)));
             }
             if c.args.contains_key("csink") {
                 let rs = c.positive("csink")? / 2.;
@@ -38,14 +107,15 @@ impl<K: Kernel> Builder<'_, K> {
                     return Err(invalid("countersink deeper than hole"));
                 }
                 let sink = self.op(Op::Cone(r, rs + extra * slope, h + extra), &[], 0)?;
-                return self.boolean(
+                let tool = self.boolean(
                     &drill,
                     &self.translate(&sink, [0., 0., (extra - h) / 2.])?,
                     Boolean::Add,
                     0,
-                );
+                )?;
+                return Ok((tool, Recess::Countersink(h)));
             }
-            return Ok(drill);
+            return Ok((drill, Recess::None));
         }
         let face = if c.name == "slot" {
             let r = c.positive("width")? / 2.;
@@ -57,108 +127,122 @@ impl<K: Kernel> Builder<'_, K> {
         } else {
             self.profile(c.arg("profile")?, true)?
         };
-        let solid = self.extrude_region(face, -height)?;
-        self.translate(&solid, [0., 0., extra])
+        let solid = self.extrude_region(face, -(depth + extra))?;
+        Ok((self.translate(&solid, [0., 0., extra])?, Recess::None))
     }
-    pub(super) fn machine(&self, c: &Call, mut s: K::Shape, tag: u32) -> Result<K::Shape> {
-        let face = c.symbol("face", "top")?;
-        let frame = workplane::Workplane::new(face)?;
-        let (i, side) = (frame.axis, frame.side);
-        let stock = self.info(&s)?;
-        let entry = stock.bbox[side][i];
-        let through = matches!(c.args.get("depth"), None | Some(Value::Symbol(_)))
-            && c.symbol("depth", "through")? == "through";
-        let depth = if through {
-            stock.size[i]
-        } else {
-            c.positive("depth")?
-        };
-        if !through && (depth <= k::TOL.length || depth >= stock.size[i] - k::TOL.length) {
+
+    fn cutter(&self, c: &Call, frame: Workplane, depth: Depth) -> Result<Cutter<K::Shape>> {
+        let (tool, recess) = self.local_tool(c, depth)?;
+        Ok(Cutter {
+            oriented: self.orient(tool, &frame)?,
+            frame,
+            depth,
+            recess,
+        })
+    }
+
+    fn supported(&self, tool: &K::Shape, stock: &K::Shape, plane: k::Plane) -> Result<bool> {
+        let (full, covered) = self.kernel.footprint(tool, stock, plane).map_err(err)?;
+        Ok(full > 0. && (full - covered).abs() <= k::TOL.area + full * k::TOL.relative)
+    }
+
+    fn plan_cut(
+        &self,
+        stock: &K::Shape,
+        cutter: &Cutter<K::Shape>,
+        entry: f64,
+        uv: Point3,
+    ) -> Result<PlannedCut<K::Shape>> {
+        if uv[2] != 0. {
+            return Err(invalid("machining positions are 2D workplane coordinates"));
+        }
+        self.charge(5)?;
+        let frame = &cutter.frame;
+        let tool = self.translate(&cutter.oriented, frame.position(uv, entry))?;
+        let bounds = self.info(&tool)?.bbox;
+        let reach = (entry - bounds[1 - frame.side][frame.axis]).abs();
+        let depth = cutter.depth.nominal();
+        if reach + k::TOL.length < depth
+            || (matches!(cutter.depth, Depth::Blind(_)) && (reach - depth).abs() > k::TOL.length)
+        {
+            return Err(err("feature: cutter depth mismatch".into()));
+        }
+        let entrance = frame.plane(entry, 0.);
+        if !self.supported(&tool, stock, entrance)? {
             return Err(invalid(
-                "blind depth must resolve both the cut and the remaining floor",
+                "feature crosses workplane boundary or existing opening; use cut",
             ));
         }
-        let tool = self.orient(&self.tool(c, depth, through)?, face)?;
-        let mut floors = Vec::new();
-        if !through {
-            floors.push(frame.plane(entry, depth));
-        }
-        if c.args.contains_key("cbdepth") {
-            floors.push(frame.plane(entry, c.positive("cbdepth")?));
-        }
-        let sink_end = if c.args.contains_key("csink") {
-            let height = (c.positive("csink")? - c.positive("d")?)
-                / (2. * (c.default_num("angle", 90.)? / 2.).to_radians().tan());
-            // A section exactly on the cone end can coincide with the exit
-            // face. Check the smaller bore just past that face as well.
-            Some([
-                frame.plane(entry, height),
-                frame.plane(entry, height + k::TOL.length),
-            ])
-        } else {
-            None
+        let floor = match cutter.depth {
+            Depth::Through(_) => None,
+            Depth::Blind(d) => Some(frame.plane(entry, d)),
         };
-        let mut tools = Vec::new();
-        for p in pattern(c.args.get("at"))? {
-            if p[2] != 0. {
-                return Err(invalid("machining positions are 2D workplane coordinates"));
-            }
-            self.charge(5)?;
-            let t = self.translate(&tool, frame.position(p, entry))?;
-            let bounds = self.info(&t)?;
-            let reach = (entry - bounds.bbox[1 - side][i]).abs();
-            if reach + k::TOL.length < depth || (!through && (reach - depth).abs() > k::TOL.length)
-            {
-                return Err(err("feature: cutter depth mismatch".into()));
-            }
-            let (full, covered) = self
-                .kernel
-                .footprint(&t, &s, frame.plane(entry, 0.))
-                .map_err(err)?;
-            if full <= 0. || (full - covered).abs() > k::TOL.area + full * k::TOL.relative {
-                return Err(invalid(
-                    "feature crosses workplane boundary or existing opening; use cut",
-                ));
-            }
-            for end in sink_end.into_iter().flatten() {
-                self.charge(1)?;
-                // A through-drill can exit early on stepped stock. The
-                // countersink must still transition into a smaller bore.
-                let (a, b) = self.kernel.footprint(&t, &s, end).map_err(err)?;
-                if a <= 0. || (a - b).abs() > k::TOL.area + k::TOL.relative * a {
-                    return Err(err("feature: missing countersink transition".into()));
-                }
-            }
-            tools.push((t, bounds));
-        }
-        let batch = tools.len() > 1 && boolean::separated(&tools);
-        for chunk in tools.chunks(32) {
-            if chunk.len() > 1 && batch {
-                let set = self.op(
-                    Op::Compound,
-                    &chunk.iter().map(|(t, _)| t).collect::<Vec<_>>(),
-                    0,
-                )?;
-                s = self.boolean(&s, &set, Boolean::Cut, tag)?;
-                for (t, _) in chunk {
-                    self.kernel.verify_cut(&s, t, &floors).map_err(err)?;
-                }
-            } else {
-                for (t, _) in chunk {
-                    if tools.len() > 1 {
-                        let (full, covered) = self
-                            .kernel
-                            .footprint(t, &s, frame.plane(entry, 0.))
-                            .map_err(err)?;
-                        if (full - covered).abs() > k::TOL.area + full * k::TOL.relative {
-                            return Err(invalid("overlapping machining pattern"));
-                        }
+        let shoulder = match cutter.recess {
+            Recess::None => None,
+            Recess::Counterbore(h) => Some(frame.plane(entry, h)),
+            Recess::Countersink(h) => {
+                // On stepped stock the cone can end exactly at an exit.
+                // Require the smaller bore just beyond that section as well.
+                for offset in [h, h + k::TOL.length] {
+                    self.charge(1)?;
+                    if !self.supported(&tool, stock, frame.plane(entry, offset))? {
+                        return Err(err("feature: missing countersink transition".into()));
                     }
-                    s = self.boolean(&s, t, Boolean::Cut, tag)?;
-                    self.kernel.verify_cut(&s, t, &floors).map_err(err)?;
                 }
+                None
+            }
+        };
+        Ok(PlannedCut {
+            tool,
+            bounds,
+            entry: entrance,
+            floor,
+            shoulder,
+        })
+    }
+
+    fn execute_cuts(
+        &self,
+        mut stock: K::Shape,
+        cuts: &[PlannedCut<K::Shape>],
+        tag: u32,
+    ) -> Result<K::Shape> {
+        let batch = cuts.len() > 1 && boolean::separated(cuts, |cut| &cut.bounds);
+        for chunk in cuts.chunks(if batch { 32 } else { 1 }) {
+            if let [cut] = chunk {
+                // The stock may have changed since preflight. This also covers
+                // a lone trailing member of an otherwise disjoint batch.
+                if cuts.len() > 1 && !self.supported(&cut.tool, &stock, cut.entry)? {
+                    return Err(invalid("overlapping machining pattern"));
+                }
+                stock = self.boolean(&stock, &cut.tool, Boolean::Cut, tag)?;
+            } else {
+                let tools = chunk.iter().map(|cut| &cut.tool).collect::<Vec<_>>();
+                let set = self.op(Op::Compound, &tools, 0)?;
+                stock = self.boolean(&stock, &set, Boolean::Cut, tag)?;
+            }
+            for cut in chunk {
+                cut.verify(self.kernel, &stock)?;
             }
         }
-        Ok(s)
+        Ok(stock)
+    }
+
+    pub(super) fn machine(&self, c: &Call, stock: K::Shape, tag: u32) -> Result<K::Shape> {
+        let frame = Workplane::new(c.symbol("face", "top")?)?;
+        let summary = self.info(&stock)?;
+        let entry = summary.bbox[frame.side][frame.axis];
+        let depth = Depth::resolve(c, summary.size[frame.axis])?;
+        // The six axial workplanes use a common span and direction. Build and
+        // rotate once, then resolve every placement against the same input.
+        let cutter = self.cutter(c, frame, depth)?;
+        let cuts = pattern(c.args.get("at"))?
+            .into_iter()
+            .map(|uv| self.plan_cut(&stock, &cutter, entry, uv))
+            .collect::<Result<Vec<_>>>()?;
+        self.execute_cuts(stock, &cuts, tag)
     }
 }
+
+#[cfg(test)]
+mod tests;

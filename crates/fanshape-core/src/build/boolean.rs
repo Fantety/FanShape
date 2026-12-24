@@ -1,11 +1,10 @@
 use super::*;
-pub(super) fn separated<S>(tools: &[(S, k::ShapeSummary)]) -> bool {
-    tools.iter().enumerate().all(|(i, (_, a))| {
-        tools[..i].iter().all(|(_, b)| {
-            (0..3).any(|j| {
-                a.bbox[1][j] + k::TOL.length < b.bbox[0][j]
-                    || b.bbox[1][j] + k::TOL.length < a.bbox[0][j]
-            })
+pub(super) fn separated<T>(tools: &[T], bounds: impl Fn(&T) -> &[Point3; 2]) -> bool {
+    tools.iter().enumerate().all(|(i, tool)| {
+        let a = bounds(tool);
+        tools[..i].iter().all(|other| {
+            let b = bounds(other);
+            (0..3).any(|j| a[1][j] + k::TOL.length < b[0][j] || b[1][j] + k::TOL.length < a[0][j])
         })
     })
 }
@@ -116,9 +115,9 @@ impl<K: Kernel> Builder<'_, K> {
         if b == Boolean::Cut && total > 1 {
             let candidates = placed
                 .iter()
-                .map(|t| Ok((t, self.info(t)?)))
+                .map(|t| self.info(t))
                 .collect::<Result<Vec<_>>>()?;
-            if separated(&candidates) {
+            if separated(&candidates, |s| &s.bbox) {
                 for chunk in placed.chunks(32) {
                     let mut expected = 0.;
                     for tool in chunk {

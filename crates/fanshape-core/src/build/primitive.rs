@@ -54,15 +54,7 @@ impl<K: Kernel> Builder<'_, K> {
                     }
                     self.place(out, frame)?
                 } else {
-                    self.orient(
-                        &out,
-                        match c.symbol("axis", "z")? {
-                            "x" => "right",
-                            "y" => "back",
-                            "z" => "top",
-                            _ => return Err(invalid("invalid axis")),
-                        },
-                    )?
+                    self.orient_axis(out, c.symbol("axis", "z")?)?
                 }
             }
             "revolve" => {
@@ -72,15 +64,7 @@ impl<K: Kernel> Builder<'_, K> {
                     return Err(invalid("angle must be in (0,360]"));
                 }
                 let out = self.revolve_region(p, a)?;
-                self.orient(
-                    &out,
-                    match c.symbol("axis", "z")? {
-                        "x" => "right",
-                        "y" => "back",
-                        "z" => "top",
-                        _ => return Err(invalid("invalid axis")),
-                    },
-                )?
+                self.orient_axis(out, c.symbol("axis", "z")?)?
             }
             _ => return Err(invalid(format!("{name} is not a solid"))),
         };

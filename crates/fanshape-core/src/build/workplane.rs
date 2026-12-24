@@ -53,11 +53,20 @@ impl<K: Kernel> Builder<'_, K> {
             0,
         )
     }
-    pub(super) fn orient(&self, s: &K::Shape, face: &str) -> Result<K::Shape> {
-        match Workplane::new(face)?.rotation {
-            None => Ok(s.clone()),
-            Some((axis, angle)) => self.rotate(s, axis, angle),
+    pub(super) fn orient(&self, s: K::Shape, frame: &Workplane) -> Result<K::Shape> {
+        match frame.rotation {
+            None => Ok(s),
+            Some((axis, angle)) => self.rotate(&s, axis, angle),
         }
+    }
+    pub(super) fn orient_axis(&self, s: K::Shape, axis: &str) -> Result<K::Shape> {
+        let frame = Workplane::new(match axis {
+            "x" => "right",
+            "y" => "back",
+            "z" => "top",
+            _ => return Err(invalid("invalid axis")),
+        })?;
+        self.orient(s, &frame)
     }
     pub(super) fn aligned(
         &mut self,
