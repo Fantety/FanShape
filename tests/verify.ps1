@@ -113,6 +113,7 @@ try {
         if (!($spec -clike "${topic}: *")) { throw "Missing topic in core: $topic" }
         $guide = & $exe spec --topic $topic
         if ($topic -eq 'design') { $designGuide = $guide -join "`n" }
+        if ($topic -eq 'reference') { $referenceGuide = $guide -join "`n" }
         if ($LASTEXITCODE -or !$guide) { throw "Missing topic guide: $topic" }
     }
     $probe = Invoke-ForgeCheck @('doctor')
@@ -226,6 +227,22 @@ try {
         }
     }
     if ($id -ne 57) { throw 'Incomplete design examples' }
+    # Exercise the published walkthrough, pinned to actual exchange bytes.
+    $agentDoc = Get-Content -Raw -Encoding UTF8 -LiteralPath "$Package/docs/Agent.md"
+    $referenceCase = [regex]::Match($agentDoc, '(?ms)^<!-- reference-checks -->\r?\n```jsonl\r?\n(.*?)^```')
+    if (!$referenceGuide -or !$referenceCase.Success) { throw 'Missing reference guide or walkthrough' }
+    $stepHash = (Get-FileHash -Algorithm SHA256 -LiteralPath 'plate.step').Hash.ToLowerInvariant()
+    $brepHash = (Get-FileHash -Algorithm SHA256 -LiteralPath 'plate.brep').Hash.ToLowerInvariant()
+    $messages += '{"jsonrpc":"2.0","id":58,"method":"tools/call","params":{"name":"inspect","arguments":{"topic":"reference"}}}'
+    $id = 58
+    foreach ($line in ($referenceCase.Groups[1].Value.Trim() -split '\r?\n')) {
+        $request = $line.Replace('<step-sha256>', $stepHash).Replace('<brep-sha256>', $brepHash)
+        $call = $request | ConvertFrom-Json
+        if ($call.name -ne 'inspect' -or $call.arguments.query.kind -notin 'reference','compare') { throw 'Unexpected reference example request' }
+        $id++
+        $messages += '{"jsonrpc":"2.0","id":' + $id + ',"method":"tools/call","params":' + $request + '}'
+    }
+    if ($id -ne 61) { throw 'Incomplete reference example' }
     $replies = @($messages | & $exe mcp | ForEach-Object { $_ | ConvertFrom-Json })
     # notifications/initialized has no id and must not produce a reply.
     $expected = @($messages | Where-Object { $null -ne ($_ | ConvertFrom-Json).id }).Count
@@ -354,6 +371,22 @@ try {
             if ($pathCheck.counts.separated -ne 7 -or [math]::Abs($minimum-2) -gt 0.001) { throw 'Travel gap mismatch' }
         }
     }
+    $revision = $replies[56].result.structuredContent.revision
+    foreach ($i in 57..60) {
+        if ($replies[$i].result.structuredContent.revision -ne $revision) { throw 'Reference inspection changed the revision' }
+    }
+    if ($replies[57].result.structuredContent.spec.Replace("`r`n","`n") -cne $referenceGuide) { throw 'Reference topic mismatch' }
+    $page = $replies[58].result.structuredContent
+    if ($page.asset.sha256 -cne $stepHash -or $page.aggregate_verified -ne $false -or $page.members[0].status -ne 'verified' -or
+        $page.members[0].detail.count -ne 4) { throw 'Reference member inspection mismatch' }
+    foreach ($i in 59,60) {
+        $comparison = $replies[$i].result.structuredContent
+        $pair = $comparison.pairs[0]
+        if ($comparison.unresolved -ne 0 -or $comparison.objects[1].source.sha256 -cne $brepHash -or
+            $pair.state -ne 'separated' -or $pair.closest.Count -ne 2 -or $pair.meets_clearance -ne ($i -eq 59) -or
+            [math]::Abs($pair.distance - (61-$i)) -gt 1e-6) { throw 'Pinned STEP/BREP clearance mismatch' }
+    }
+    Write-Host 'PASS reference member and cross-file clearance recheck'
     Write-Host "PASS design examples and STEP/BREP readback: $exchangeChecks/$($examples.Count*2) files"
     Write-Host "PASS $($manifest.kind): $($manifest.files.Count) checksums, spec, doctor, $($examples.Count) examples, parameter replay, MCP. Output $work"
 } finally {

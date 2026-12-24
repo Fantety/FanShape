@@ -46,7 +46,7 @@ function Invoke-Protocol([string]$Method, [hashtable]$Parameters, [string]$Label
         if (!$data.result.isError -or $data.result.structuredContent.state_changed) { throw 'invalid design committed' }
         $stats.expectedFailures++
     } elseif ($data.result.isError) { throw $data.result.content[0].text }
-    if ($Label -in 'firstEval','edit','invalid','featuresCold','featuresWarm','structureCold','structureWarm','structureFull','compoundSlot','adjacency','externalFeatures','sketchDraft','sectorEdit','shellModel','loftPassages','sweepBuild','sweepEdit','assemblyBuild','assemblyEdit','assemblyInspect','motionPoses','motionPairs','coverBuild','coverEdit','coverMove','apertureBuild','apertureEdit','apertureInspect' -and !$messages.Contains($Label)) {
+    if ($Label -in 'firstEval','edit','invalid','featuresCold','featuresWarm','structureCold','structureWarm','structureFull','compoundSlot','adjacency','externalFeatures','referencePage','comparePinned','sketchDraft','sectorEdit','shellModel','loftPassages','sweepBuild','sweepEdit','assemblyBuild','assemblyEdit','assemblyInspect','motionPoses','motionPairs','coverBuild','coverEdit','coverMove','apertureBuild','apertureEdit','apertureInspect' -and !$messages.Contains($Label)) {
         $messages[$Label] = $data.result.content[0].text
         $structured = ConvertTo-Json -InputObject $data.result.structuredContent -Depth 20 -Compress
         $structuredBytes[$Label] = [Text.Encoding]::UTF8.GetByteCount($structured)
@@ -112,6 +112,17 @@ try {
         $null = Invoke-Tool export @{paths=@('array.step')} ''
         $fromFile = Invoke-Tool inspect @{file='array.step';query=@{kind='features';type='pattern';unique=$true}} externalFeatures
         if ($fromFile.features[0]['count'] -ne 12 -or $fromFile.revision -ne $facts.revision) { throw 'STEP recognition or revision mismatch' }
+        $page = Invoke-Tool inspect @{file='array.step';query=@{kind='reference';verify=$false;limit=1}} referencePage
+        if ($page.members[0].status -ne 'unchecked' -or $page.asset.sha256 -ne $fromFile.asset.sha256 -or
+            $page.revision -ne $facts.revision) { throw 'Reference metadata mismatch' }
+        $objects = @(
+            @{id='active';part='solid'}
+            @{id='copy';file='array.step';sha256=$page.asset.sha256;member=1;to=@{origin=@(0,0,12)}}
+        )
+        $comparison = Invoke-Tool inspect @{query=@{kind='compare';objects=$objects;clearance=3}} comparePinned
+        $pair = $comparison.pairs[0]
+        if ($pair.state -ne 'separated' -or $pair.meets_clearance -ne $false -or $comparison.unresolved -ne 0 -or
+            [math]::Abs($pair.distance-2) -gt 1e-6 -or $comparison.revision -ne $facts.revision) { throw 'Pinned comparison mismatch' }
         $draft = Invoke-Tool inspect @{query=@{kind='sketch';name='outline';code=$sector}} sketchDraft
         if (!$draft.ready -or $draft.dof -ne 0 -or $draft.rigid_groups.Count -ne 1 -or $draft.revision -ne $facts.revision -or
             [math]::Abs($draft.curves.rim['length']-48) -gt 1e-6) { throw 'Sketch diagnosis or revision mismatch' }

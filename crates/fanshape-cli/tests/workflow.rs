@@ -12,6 +12,8 @@ use std::{
     process::{Child, ChildStdout, Command, Stdio},
 };
 const EXE: &str = env!("CARGO_BIN_EXE_fanshape");
+#[path = "workflow/reference.rs"]
+mod reference;
 const SOURCE: &str = "# 参数保留\r\nparam t = 2*3 # mm\r\nlet h=t+1\r\npart a=box(32,20,h) | hole(d=5)\r\npart b=cyl(4,5,at=(50,0,0))\r\n";
 struct Mcp {
     child: Child,
@@ -114,6 +116,7 @@ fn discover_guides_before_loading_a_design() {
     assert_eq!(topics, keys);
     assert!(topics.contains(&"core"));
     assert!(topics.contains(&"design"));
+    assert!(topics.contains(&"reference"));
     for topic in topics {
         let r = m.rpc(
             "tools/call",

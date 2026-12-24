@@ -406,6 +406,53 @@ pub(super) fn assembly(data: &Value) -> String {
     text
 }
 pub(super) fn inspect(data: &Value) -> Option<String> {
+    if data["mode"] == "reference" {
+        let mut text = format!(
+            "{} reference: {} occurrences, aggregate not verified; sha256={}",
+            data["asset"]["format"].as_str()?,
+            data["total"],
+            data["asset"]["sha256"].as_str()?
+        );
+        for item in data["members"].as_array()?.iter().take(8) {
+            text.push_str(&format!(
+                "\n{} {}: {}",
+                item["member"],
+                item["kind"].as_str().unwrap_or("unknown"),
+                item["status"].as_str()?
+            ));
+        }
+        if let Some(offset) = data["next_offset"].as_u64() {
+            text.push_str(&format!("\nnext offset={offset}"));
+        }
+        text.push_str("\nUse query.member (reference numbering); see structuredContent for details and errors.");
+        return Some(text);
+    }
+    if data["mode"] == "compare" {
+        let pairs = data["pairs"].as_array()?;
+        let failed = pairs
+            .iter()
+            .filter(|p| p["meets_clearance"] == false)
+            .count();
+        let mut text = format!(
+            "{} fixed-pose pairs at {} mm clearance: {failed} failed, {} unresolved",
+            pairs.len(),
+            data["clearance"],
+            data["unresolved"]
+        );
+        for pair in pairs.iter().take(6) {
+            text.push_str(&format!(
+                "\n{} / {}: {}",
+                pair["a"].as_str()?,
+                pair["b"].as_str()?,
+                pair["state"].as_str()?
+            ));
+            if let Some(d) = pair["distance"].as_f64() {
+                text.push_str(&format!(" {d} mm"));
+            }
+        }
+        text.push_str("\nSee structuredContent for witnesses, uncertainty and all selected pairs.");
+        return Some(text);
+    }
     if data["schema"] == "fanshape.interfaces.v1" {
         let entries = data["entries"].as_array()?;
         let mut text = format!(

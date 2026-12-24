@@ -95,6 +95,9 @@ impl<B: Backend> Session<B> {
             .and_then(|a| self.eval(a)),
             "inspect" => {
                 let hint = match arguments["query"]["kind"].as_str() {
+                    Some("reference" | "compare") => {
+                        "check occurrence ids, file digests and frame fields in topic=reference"
+                    }
                     Some("interfaces" | "datums" | "dependencies" | "scene") => {
                         "check definition, name, instance and pagination in topic=scene"
                     }

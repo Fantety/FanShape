@@ -7,14 +7,15 @@ mod numeric;
 mod query;
 mod scene;
 pub use query::{
-    AnalysisMode, Axis, DependencyDirection, Drive, FaceQuery, FeatureType, InterfaceQuery, Motion,
-    Query, RelationType,
+    Alignment, AnalysisMode, Axis, Compare, CompareObject, DependencyDirection, Drive, FaceQuery,
+    FeatureType, InterfaceQuery, Motion, Query, Reference, RelationType,
 };
 use session::BuildReport;
 mod sketch;
 mod validation;
 use validation::ValidatedSolid;
 mod build;
+mod compare;
 use fanshape_kernel::{Format, Kernel, KernelError, MESH_TOL, Op};
 use fanshape_lang::{Error, Result, Value, compile, invalid};
 use serde_json::{Value as Json, json};
@@ -362,6 +363,13 @@ impl<K: Kernel> Engine<K> {
             return Err(invalid("use lint and query in separate requests"));
         }
         match q {
+            Query::Reference(_) => Err(invalid("reference requires an external file")),
+            Query::Compare(request) => {
+                if part.is_some() {
+                    return Err(invalid("compare uses objects instead of part"));
+                }
+                self.compare(request)
+            }
             Query::Interfaces(_) | Query::Datums { .. } | Query::Dependencies { .. }
                 if part.is_some() =>
             {

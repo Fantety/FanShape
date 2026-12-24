@@ -20,6 +20,7 @@
 | 复用实例、定位、配合和冗余分析 | `assembly` | 用 `assembly` 核对世界位姿和自由度，按实例名检查干涉 |
 | 运动副、限位、多驱动采样 | `motion` | 用 `motion` 指定 `pairs`，检查离散帧及失败区间，不推断连续安全 |
 | 读取外部 CAD、识别机械特征、面邻接和测量 | `inspection` | 先确认零件或文件成员，再逐页读取 `features`、`adjacency` 等结果 |
+| 读取混合拓扑、对齐外部成员、跨文件或与当前模型测距 | `reference` | 用参考编号和摘要锁定成员，核对[检查对象、坐标和未决结果](#跨模型空间检查) |
 | 识别同轴段、孔系、对称与重复结构，设计配套件 | `structure` | 先查 `structure`，再用 `relations` 追查证据、`thickness` 复测局部壁厚 |
 | 检查拓扑、自交、误差和固定姿态间隙 | `validation` | 单独运行 `lint`；活动模型中用 `distance` 测距、`interference` 区分接触与穿透 |
 | 交付可编辑源、精确实体、网格和预览 | `export` | 查看 `exports`、`failures`、`stale`，按用途保存不同格式 |
@@ -145,10 +146,42 @@ fanshape inspect supplier.step --member 1 --sha256 $digest --query '{"kind":"fac
 {"name":"inspect","arguments":{"file":"supplier.step","member":1,"query":{"kind":"faces","type":"plane","normal":"z"}}}
 ```
 
-- `inspect` 顶层 `file` 接受 `.step`、`.stp`、`.brep`，仅处理独立文件，最大 64 MiB、1 至 256 个实体。该参数与草图的 `query.file` 不同。`eval file` 仍只接受 `.iforge`。无需活动设计，不提交、不改变检查点或撤销栈。
+- `inspect` 顶层 `file` 接受 `.step`、`.stp`、`.brep`，仅处理独立文件。**默认严格模式**限制为 64 MiB、1 至 256 个实体，先检查整体拓扑，不会在失败时自动降级。该参数与草图的 `query.file` 不同。`eval file` 仍只接受 `.iforge`。无需活动设计，不提交、不改变检查点或撤销栈。
 - Worker 将输入拷贝到临时目录，读取与计算 SHA-256 相同的字节。`asset` 包含 `format`、`bytes`、`sha256`、`solids` 和结果单位 `units`（毫米；BREP 坐标按毫米解释）。`members` 列出实体编号、`summary` 及单实体深度 `validation`。不保留 STEP 装配树，不自动修复几何，不推断原始特征历史。
 - 可用 `member` 按当前文件的实体顺序从 1 开始指定一个实体。附带 `faces`、`edges`、`section`、`features`、`adjacency`、`structure`、`relations` 或 `thickness` 查询时，多实体必须指定 `member`；不与 `part`、`topic` 或 `lint` 合用。
 - 离线复查时保留原文件，传入第一次返回的 `asset.sha256`（CLI 用 `--sha256`，MCP 用顶层 `sha256`）。不符时报 `E_ASSET_CHANGED`，文件缺失或无法读取时报 `E_ASSET`。检查不会永久存储原件，也不会把文件加入设计依赖。不要将导出目标设为需保留的原件路径。
+
+### 分页参考读取
+
+当文件较大、含独立壳体，或需要保留重复出现的同一实体时，显式用 `query.kind=reference`。先看目录，再验证关心的少数成员。以下以[安装板](../examples/plate.iforge)为例，可先用 `fanshape eval examples/plate.iforge --out plate.step --out plate.brep` 生成两个独立文件。
+
+```powershell
+fanshape inspect plate.step --query '{"kind":"reference","limit":8,"verify":false}' --json
+fanshape inspect plate.brep --query '{"kind":"reference"}' --json
+```
+
+- `total` 统计已转换的成员，不是有效实体数。`asset.roots`、`asset.transferred` 是根对象数与成功转换数；即使相等也不证明原文件所有数据均已转换。`aggregate_verified` 始终为 `false`，不会自动修复、解析外部链接或创建活动零件。
+- `offset` 从 0 开始，`limit` 默认 8。逐页带上同一文件的 `asset.sha256` 和返回的 `next_offset`，直至后者为 `null`。默认逐个深检，每页最多 16 个；`verify:false` 只读目录和包围盒，每页最多 64 个。每文件最多 128 MiB、4096 个成员、16384 个层级节点，深度最多 32；单成员分析前最多遍历 50000 个子形状节点、32 层。读取仍受工作进程内存和时间限制；无法解析的整个文件不能保证局部恢复。
+- `members[].member` 是从 1 开始的**参考出现序号**，保留同位重复项，不等于严格模式的实体号。`path` 为转换后层级的子项序号数组，根自身是成员时为空；`name` 为可匹配的 STEP 产品名，缺失或有歧义时为 `null`。`location` 为累计的 3×4 矩阵 `[R|t]`，`bbox` 与测量已在文件坐标内，**不要重复应用位姿**。
+- `verified` 表示这个实体已深检，查看 `summary`、`validation`；`unchecked` 未深检；`reference_only` 如独立壳体、面，只提供参考；`unavailable` 表示读取、验证失败或超预算，查看该行 `error`。不能将后两者当作可用实体。单查用 `query.member`，不与分页或顶层 `member` 混用。`detail` 可嵌入上面八种单体查询之一，只有通过验证才会返回 `members[0].detail`。
+
+### 跨模型空间检查
+
+**例：检查两份交换件间的间隙。** 两个文件中的板厚均为 10 mm，初始中心重合。要求净距至少 1.5 mm。把下面的 `<step-sha256>`、`<brep-sha256>` 分别替换为上一步的完整摘要。先复查 STEP 圆孔，再将第二件临时沿 Z 平移 12 mm；把偏移改成 11 mm 后复查。以下是 MCP `tools/call` 的参数，纯文件对比不必 `eval`。
+
+<!-- reference-checks -->
+```jsonl
+{"name":"inspect","arguments":{"file":"plate.step","sha256":"<step-sha256>","query":{"kind":"reference","member":1,"detail":{"kind":"faces","type":"cylinder","radius":3.25}}}}
+{"name":"inspect","arguments":{"query":{"kind":"compare","clearance":1.5,"objects":[{"id":"lower","file":"plate.step","sha256":"<step-sha256>","member":1},{"id":"upper","file":"plate.brep","sha256":"<brep-sha256>","member":1,"to":{"origin":[0,0,12]}}]}}}
+{"name":"inspect","arguments":{"query":{"kind":"compare","clearance":1.5,"objects":[{"id":"lower","file":"plate.step","sha256":"<step-sha256>","member":1},{"id":"upper","file":"plate.brep","sha256":"<brep-sha256>","member":1,"to":{"origin":[0,0,11]}}]}}}
+```
+
+预期查到 4 个半径 3.25 mm 的圆柱面；两个位姿都是 `separated`，但净距从 2 mm 变为 1 mm，`meets_clearance` 从 `true` 变成 `false`。无干涉并不保证有足够间隙。
+
+- CLI 纯文件对比用 `fanshape inspect --query '<上述 query 对象>' --json`。要与活动模型比较，把一个对象换成 `{"id":"lower","part":"plate"}`，CLI 传入 `examples/plate.iforge` 作为位置参数，MCP 则先加载设计。装配中 `part` 必须是已求解的实例名。不要传顶层 `file`、`part`、`lint` 或 `member`。
+- `objects` 需要 2–16 个不同 `id`。外部对象必须同时给出 `file`、`sha256` 和**参考** `member`，本次请求重新核验摘要和单体，不采信上次的状态。每批最多 4 个文件、共 256 MiB。同一路径共用一份临时快照；ID、文件或实体不可用则整批拒绝，不以缺项的结果代替。`pairs` 省略时检查全部无序对，或用 `[["lower","upper"]]` 显式指定 1–64 对，不得重复或自配对。
+- 不传 `to` 表示使用已有世界或文件坐标。指定 `to` 时可同时传 `from`，以 `to × inverse(from)` 变换整个对象。两者均为 `{"origin":[x,y,z]}` 加可选的正交向量 `u`、`v`（同时给出或同时省略，默认 X、Y）；`from` 默认原点和标准轴。例：`"from":{"origin":[20,0,0]},"to":{"origin":[30,0,0],"u":[0,1,0],"v":[-1,0,0]}` 将原基准移到目标并绕 Z 转 90°。输入及映射后原点在 ±10⁹ mm 内。只做刚体对齐，不翻法线、不缩放、不求解装配。
+- `clearance` 默认 0，范围 0–10⁹ mm。`objects[].bbox` 为变换后的轴对齐包围盒，`keepout_bbox` 在每侧扩展指定净距，只供避让规划。`pairs[].closest` 按 `a,b` 顺序提供一组世界坐标见证点，不保证唯一，也不是穿透深度。检查 `state`、`distance`、`common_volume`、`volume_error` 及 `meets_clearance`。穿透不通过，接触仅满足零净距。测量失败（`unchecked`，见 `error`）、`uncertain` 或分离距离在正阈值的长度容差内，结论为 `null`，计入 `unresolved`。`unresolved=0` 不代表全部通过。结果只针对选中的对象对和固定位姿，不证明沿途可达。
 
 ## 结构理解与配套设计
 

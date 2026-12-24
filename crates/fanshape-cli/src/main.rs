@@ -64,9 +64,9 @@ enum Command {
     },
     /// Measure a design or inspect external STEP/BREP geometry read-only.
     Inspect {
-        /// .iforge design or .step/.stp/.brep file. Omit --query to list parts or members.
-        source: PathBuf,
-        /// Select one external solid (1-based); required for queries on multi-solid files.
+        /// .iforge or .step/.stp/.brep. Omit only for file-to-file compare (topic=reference).
+        source: Option<PathBuf>,
+        /// Strict mode only: select one external solid (1-based). Reference uses query.member.
         #[arg(long)]
         member: Option<u32>,
         /// Pin external file bytes to the previously returned asset.sha256.
@@ -224,6 +224,19 @@ fn run(cmd: Command) -> Result<Option<(Value, bool)>, String> {
                 .map_err(|e| {
                     format!("invalid --query JSON: {e}; see `fanshape spec --topic inspection`")
                 })?;
+            let Some(source) = source else {
+                if member.is_some()
+                    || sha256.is_some()
+                    || part.is_some()
+                    || !query.as_ref().is_some_and(|q| q["kind"] == "compare")
+                {
+                    return Err("supply a source file or --query with kind=compare".into());
+                }
+                return Ok(Some((
+                    session.call("inspect", json!({"query":query})),
+                    json,
+                )));
+            };
             if !source
                 .extension()
                 .is_some_and(|ext| ext.eq_ignore_ascii_case("iforge"))

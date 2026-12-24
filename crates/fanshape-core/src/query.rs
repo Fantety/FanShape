@@ -73,11 +73,80 @@ pub struct Motion {
     pub pairs: Vec<[String; 2]>,
 }
 
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Reference {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub member: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub offset: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub verify: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<Json>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Alignment {
+    pub origin: Vector3,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub u: Option<Vector3>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub v: Option<Vector3>,
+}
+impl Alignment {
+    pub(crate) fn frame(&self) -> Result<Frame> {
+        if self.origin.iter().any(|x| x.abs() > 1e9) {
+            return Err(invalid("frame origin outside ±1e9 mm"));
+        }
+        let (u, v) = match (self.u, self.v) {
+            (None, None) => ([1., 0., 0.], [0., 1., 0.]),
+            (Some(u), Some(v)) => (u, v),
+            _ => return Err(invalid("specify both u and v, or neither")),
+        };
+        Frame::new(self.origin, u, v)
+            .ok_or_else(|| invalid("expected a finite origin and orthogonal u,v axes"))
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CompareObject {
+    pub id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub part: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file: Option<PathBuf>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub member: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub from: Option<Alignment>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub to: Option<Alignment>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Compare {
+    pub objects: Vec<CompareObject>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pairs: Option<Vec<[String; 2]>>,
+    #[serde(default)]
+    pub clearance: f64,
+}
+
 /// The same schema is used for direct calls, active models and external files.
 /// Empty struct variants (rather than unit variants) reject stray fields too.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
 pub enum Query {
+    Reference(Reference),
+    Compare(Compare),
     Faces(FaceQuery),
     Adjacency {
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -180,17 +249,18 @@ pub enum Query {
 }
 impl Query {
     pub fn parse(value: Json) -> Result<Self> {
+        fn has_null(value: &Json) -> bool {
+            match value {
+                Json::Null => true,
+                Json::Array(a) => a.iter().any(has_null),
+                Json::Object(o) => o.values().any(has_null),
+                _ => false,
+            }
+        }
         // Keep the original shorthand for parameterless geometry queries.
         let value = match value {
             Json::String(kind) => json!({"kind":kind}),
-            Json::Object(ref obj)
-                if obj.values().any(Json::is_null)
-                    || obj.get("drives").and_then(Json::as_array).is_some_and(|a| {
-                        a.iter()
-                            .filter_map(Json::as_object)
-                            .any(|d| d.values().any(Json::is_null))
-                    }) =>
-            {
+            ref v if has_null(v) => {
                 return Err(invalid("omit unused query fields instead of null"));
             }
             other => other,
@@ -552,11 +622,21 @@ pub(super) fn interference<K: Kernel>(
     b: &crate::ValidatedSolid<K::Shape>,
     names: (&str, &str),
 ) -> Result<Json> {
+    let distance = k.distance(a.shape(), b.shape()).map_err(query_error)?;
+    classify_interference(k, a, b, names, distance)
+}
+
+pub(super) fn classify_interference<K: Kernel>(
+    k: &K,
+    a: &crate::ValidatedSolid<K::Shape>,
+    b: &crate::ValidatedSolid<K::Shape>,
+    names: (&str, &str),
+    distance: f64,
+) -> Result<Json> {
     let (aa, bb) = (a.summary(), b.summary());
     let apart = (0..3).any(|i| {
         aa.bbox[0][i] > bb.bbox[1][i] + TOL.length || bb.bbox[0][i] > aa.bbox[1][i] + TOL.length
     });
-    let distance = k.distance(a.shape(), b.shape()).map_err(query_error)?;
     let (volume, error) = if apart {
         (0., 0.)
     } else {
@@ -608,6 +688,8 @@ mod tests {
     #[test]
     fn queries_round_trip_through_the_worker_schema() {
         for q in [
+            json!({"kind":"reference","member":1,"detail":{"kind":"faces"}}),
+            json!({"kind":"compare","objects":[{"id":"a","part":"body","to":{"origin":[1,2,3]}}]}),
             json!("edges"),
             json!({"kind":"assembly"}),
             json!({"kind":"scene"}),

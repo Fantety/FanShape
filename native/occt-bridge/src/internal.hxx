@@ -12,19 +12,24 @@
 #include <algorithm>
 #include <cmath>
 #include <gp_Pln.hxx>
+#include <memory>
 #include <set>
 #include <stdexcept>
 #include <string>
 #include <vector>
 
 using Tags = std::vector<std::pair<TopoDS_Shape, unsigned>>;
+struct Catalog;
 struct Shape {
   TopoDS_Shape body;
   Tags tags;
   std::set<unsigned> deleted;
   std::string warning;
+  std::shared_ptr<const Catalog> catalog;
 };
 using Data = std::vector<double>;
+Data readReference(Shape &, const char *, bool);
+Data referenceMember(const Shape &, double, Shape &);
 
 // The numeric values are part of forge_v2. Diagnostics never control dispatch.
 enum class Status : unsigned {

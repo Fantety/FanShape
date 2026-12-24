@@ -27,6 +27,7 @@ Start with the constraint that drives the design, not a fixed modeling order. Se
 | `assembly` | Reuse definitions, place instances, ground and mate, check poses, free motion and redundancy | [Fixture](examples/fixture.iforge) |
 | `motion` | Revolute, prismatic, cylindrical, spherical and planar joints, limits, synchronized drives and sampled interference | [Lever](examples/indexing-lever.iforge), [stage](examples/linear-stage.iforge) |
 | `inspection` | Read active or external geometry; recognize features, inspect adjacency, faces, edges and sections; measure active pairs | [Mating plate](examples/mating-plate.iforge) |
+| `reference` | Page mixed STEP/BREP occurrences; align and compare digest-pinned solids with parts, instances or other files | [Cross-model checks](docs/Agent.md#跨模型空间检查) |
 | `structure` | Find datums, coaxial segments, hole systems, symmetries, repetitions and local wall thickness | [Mixed mount](examples/mixed-mount.iforge), [shaft](examples/shaft.iforge) |
 | `validation` | Check topology, self-intersection, measurement error, warnings, clearance and fixed-pose interference | [Agent reference](docs/Agent.md) |
 | `export` | Save editable source, exact STEP/BREP, STL mesh or PNG views of a scene or named solid | [ForgeScript](docs/ForgeScript.md) |

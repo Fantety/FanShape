@@ -66,7 +66,7 @@ extern "C" void forge_v2(ReplyV2 *out, const RequestV2 *req) noexcept {
   auto &r = out->payload;
   if ((req->count && !req->values) || (req->n && !req->input) ||
       (req->op == Operation::drop_shape && req->n != 1) ||
-      ((req->op == Operation::step_scene ||
+      ((req->op == Operation::step_scene || req->op == Operation::read_reference ||
         (req->op >= Operation::step && req->op <= Operation::read_brep)) &&
        !req->path)) {
     out->status = static_cast<unsigned>(Status::Kernel);

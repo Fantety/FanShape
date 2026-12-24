@@ -234,6 +234,28 @@ pub struct StyledShape<'a, S> {
 }
 /// A world-space orthogonal transformation, including reflections. Rows of [R | t].
 pub type Isometry = [[f64; 4]; 3];
+/// A read-only catalog of occurrences, not an aggregate validated solid.
+pub struct ReferenceFile<S> {
+    pub catalog: S,
+    pub members: u32,
+    pub roots: u32,
+    pub transferred: u32,
+}
+#[derive(Serialize)]
+pub struct ReferenceMember<S> {
+    #[serde(skip)]
+    pub shape: S,
+    pub kind: &'static str,
+    pub path: Vec<u32>,
+    pub name: Option<String>,
+    pub location: Isometry,
+    pub bbox: Option<[Point3; 2]>,
+    pub within_budget: bool,
+}
+pub struct Closest {
+    pub distance: f64,
+    pub points: [Point3; 2],
+}
 #[derive(Clone, Copy, Debug, Serialize)]
 pub struct WallSample {
     pub face: u32,
@@ -284,6 +306,7 @@ pub trait Kernel {
     /// Common solid volume and its integration error in mm³, zero for contact.
     fn overlap(&self, a: &Self::Shape, b: &Self::Shape) -> Result<(f64, f64)>;
     fn distance(&self, a: &Self::Shape, b: &Self::Shape) -> Result<f64>;
+    fn closest(&self, a: &Self::Shape, b: &Self::Shape) -> Result<Closest>;
     fn section(&self, s: &Self::Shape, point: Point3, normal: Vector3) -> Result<(usize, f64)>;
     /// Full section area of a tool and area covered by the stock on this plane.
     fn footprint(
@@ -300,4 +323,10 @@ pub trait Kernel {
         self.write(&compound, path, Format::Step)
     }
     fn read(&self, path: &Path, format: Format) -> Result<Self::Shape>;
+    fn read_reference(&self, path: &Path, format: Format) -> Result<ReferenceFile<Self::Shape>>;
+    fn reference_member(
+        &self,
+        file: &ReferenceFile<Self::Shape>,
+        index: u32,
+    ) -> Result<ReferenceMember<Self::Shape>>;
 }

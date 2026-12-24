@@ -382,10 +382,20 @@ void dispatch(Reply *res, Operation op, const Shape *const *input, size_t n,
            op == Operation::overlap) {
     data =
         overlayQuery(op, shape(0).body, shape(1).body, args, policy, detailed);
-  } else if (op == Operation::distance) {
+  } else if (op == Operation::read_reference) {
+    check(path && (v(0) == 0 || v(0) == 1), "invalid reference file");
+    data = readReference(result, path, v(0) == 1);
+  } else if (op == Operation::reference_member) {
+    data = referenceMember(shape(0), v(0), result);
+  } else if (op == Operation::distance || op == Operation::closest) {
     BRepExtrema_DistShapeShape d(shape(0).body, shape(1).body);
     check(d.IsDone(), "distance failed");
     data = {d.Value()};
+    if (op == Operation::closest) {
+      check(d.NbSolution() > 0, Status::Measurement, "no distance witness");
+      const auto &a = d.PointOnShape1(1), &b = d.PointOnShape2(1);
+      data.insert(data.end(), {a.X(), a.Y(), a.Z(), b.X(), b.Y(), b.Z()});
+    }
   } else if (op == Operation::section) {
     BRepAlgoAPI_Section sec(shape(0).body, gp_Pln(point(0), axis(3)));
     check(sec.IsDone(), "section failed");

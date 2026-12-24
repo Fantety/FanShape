@@ -38,10 +38,12 @@ impl<B: Backend> Session<B> {
             if part.is_some()
                 || topic.is_some()
                 || lint
-                || query.as_ref().is_some_and(|q| !q.is_shape())
+                || query
+                    .as_ref()
+                    .is_some_and(|q| !q.is_shape() && !matches!(q, Query::Reference(_)))
             {
                 return Err(invalid(
-                    "external inspection accepts member, sha256 and faces/edges/section/features/adjacency/structure/relations/thickness queries only",
+                    "external inspection accepts member, sha256 and faces/edges/section/features/adjacency/structure/relations/thickness or reference queries only",
                 ).with_suggestion("inspect file alone to list external members; see topic=inspection"));
             }
             return self
@@ -97,6 +99,12 @@ impl<B: Backend> Session<B> {
             return self
                 .backend
                 .request(Request::Sketch { source, name })?
+                .report();
+        }
+        if matches!(query, Some(Query::Compare(_) | Query::Reference(_))) {
+            return self
+                .backend
+                .request(Request::Inspect { part, lint, query })?
                 .report();
         }
         let current = self.current.as_ref().ok_or_else(no_design)?;

@@ -18,7 +18,7 @@ export function allowed(action, readOnly) {
   if (action.name !== 'inspect' || !keys(args,['query','part','topic','lint'])) return false;
   const q = args.query;
   return q === undefined || (q !== null && typeof q === 'object' && !Array.isArray(q) &&
-    !Object.hasOwn(q,'file') && !Object.hasOwn(q,'code'));
+    !['compare','reference'].includes(q.kind) && !Object.hasOwn(q,'file') && !Object.hasOwn(q,'code'));
 }
 function verdict(checks) {
   const failures = Object.keys(checks).filter(k => !checks[k]);

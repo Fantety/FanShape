@@ -1,6 +1,7 @@
 //! Safe geometry operations. The ABI and handle lifetimes live in `bridge`.
 mod bridge;
 mod cargo_layout;
+mod reference;
 mod topology;
 use bridge::Operation;
 pub use bridge::{OcctKernel, Shape};
@@ -407,6 +408,38 @@ impl Kernel for OcctKernel {
     }
     fn distance(&self, a: &Shape, b: &Shape) -> Result<f64> {
         Ok(self.data(Operation::Distance, &[a, b], &[])?[0])
+    }
+    fn closest(&self, a: &Shape, b: &Shape) -> Result<Closest> {
+        let d = self.data(Operation::Closest, &[a, b], &[])?;
+        Ok(Closest {
+            distance: d[0],
+            points: [point(&d[1..]), point(&d[4..])],
+        })
+    }
+    fn read_reference(&self, path: &Path, format: Format) -> Result<ReferenceFile<Shape>> {
+        let step = matches!(format, Format::Step);
+        let (catalog, data) = self.call(
+            Operation::ReadReference,
+            &[],
+            &[f64::from(step)],
+            Some(path),
+            0,
+        )?;
+        reference::file(catalog, &data)
+    }
+    fn reference_member(
+        &self,
+        file: &ReferenceFile<Shape>,
+        index: u32,
+    ) -> Result<ReferenceMember<Shape>> {
+        let (shape, data) = self.call(
+            Operation::ReferenceMember,
+            &[&file.catalog],
+            &[index.into()],
+            None,
+            0,
+        )?;
+        reference::member(shape, &data)
     }
     fn section(&self, s: &Shape, p: Point3, n: Vector3) -> Result<(usize, f64)> {
         let d = self.data(Operation::Section, &[s], &[p, n].concat())?;

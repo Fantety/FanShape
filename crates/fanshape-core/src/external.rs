@@ -1,15 +1,20 @@
 //! External files are inspection inputs only, never active design dependencies.
 use crate::{ValidatedSolid, query};
-use fanshape_kernel::{Format, Kernel, Op, ShapeSummary, ValidationReport};
+use fanshape_kernel::{
+    Format, Kernel, Op, ReferenceFile, ReferenceMember, ShapeSummary, ValidationReport,
+};
 use fanshape_lang::{Error, Result, invalid};
 use serde::Serialize;
 use serde_json::{Value as Json, json};
 use sha2::{Digest, Sha256};
 use std::{
+    collections::BTreeMap,
     fs::File,
     io::{Read, Write},
-    path::Path,
+    path::{Path, PathBuf},
 };
+
+const MIB: u64 = 1024 * 1024;
 
 fn asset_error(e: impl ToString) -> Error {
     Error::new("E_ASSET", e.to_string())
@@ -17,12 +22,14 @@ fn asset_error(e: impl ToString) -> Error {
 
 /// Hash the actual bytes supplied to the native reader, not a second open of
 /// the user path. Copy in bounded chunks to an isolated, fixed-name file.
-fn snapshot(path: &Path, copy: &Path) -> Result<(String, u64)> {
-    const LIMIT: u64 = 64 * 1024 * 1024;
+fn snapshot(path: &Path, copy: &Path, limit: u64) -> Result<(String, u64)> {
     let mut input = File::open(path).map_err(asset_error)?;
     let metadata = input.metadata().map_err(asset_error)?;
-    if !metadata.is_file() || metadata.len() > LIMIT {
-        return Err(asset_error("expected a regular CAD file up to 64 MiB"));
+    if !metadata.is_file() || metadata.len() > limit {
+        return Err(asset_error(format!(
+            "expected a regular CAD file up to {} MiB",
+            limit / MIB
+        )));
     }
     let mut output = File::create_new(copy).map_err(asset_error)?;
     let mut hash = Sha256::new();
@@ -34,8 +41,8 @@ fn snapshot(path: &Path, copy: &Path) -> Result<(String, u64)> {
             break;
         }
         bytes += n as u64;
-        if bytes > LIMIT {
-            return Err(asset_error("file exceeds 64 MiB"));
+        if bytes > limit {
+            return Err(asset_error(format!("file exceeds {} MiB", limit / MIB)));
         }
         hash.update(&buf[..n]);
         output.write_all(&buf[..n]).map_err(asset_error)?;
@@ -68,13 +75,15 @@ struct ExternalReport {
     geometry: Option<query::ShapeReport>,
 }
 
-pub(super) fn inspect<K: Kernel>(
-    k: &K,
-    path: &Path,
-    expected: Option<&str>,
-    member: Option<u32>,
-    mut q: Option<query::Query>,
-) -> Result<Json> {
+struct Snapshot {
+    _dir: tempfile::TempDir,
+    copy: PathBuf,
+    digest: String,
+    bytes: u64,
+    ext: &'static str,
+    format: Format,
+}
+fn open(path: &Path, expected: Option<&str>, limit: u64) -> Result<Snapshot> {
     let (format, ext) = match path
         .extension()
         .and_then(|s| s.to_str())
@@ -95,14 +104,40 @@ pub(super) fn inspect<K: Kernel>(
     }
     let dir = tempfile::tempdir().map_err(asset_error)?;
     let copy = dir.path().join(format!("model.{ext}"));
-    let (digest, bytes) = snapshot(path, &copy)?;
+    let (digest, bytes) = snapshot(path, &copy, limit)?;
     if expected.is_some_and(|s| !s.eq_ignore_ascii_case(&digest)) {
         return Err(Error::new(
             "E_ASSET_CHANGED",
             format!("SHA-256 mismatch; actual {digest}"),
         ));
     }
-    let shape = k.read(&copy, format).map_err(asset_error)?;
+    Ok(Snapshot {
+        _dir: dir,
+        copy,
+        digest,
+        bytes,
+        ext,
+        format,
+    })
+}
+
+pub(super) fn inspect<K: Kernel>(
+    k: &K,
+    path: &Path,
+    expected: Option<&str>,
+    member: Option<u32>,
+    mut q: Option<query::Query>,
+) -> Result<Json> {
+    if let Some(query::Query::Reference(request)) = q {
+        if member.is_some() {
+            return Err(invalid(
+                "reference uses query.member, not the strict member filter",
+            ));
+        }
+        return page(k, path, expected, request);
+    }
+    let file = open(path, expected, 64 * MIB)?;
+    let shape = k.read(&file.copy, file.format).map_err(asset_error)?;
     // Validate the aggregate topology first (no stray shells), but perform
     // deep checks per solid: separate members are allowed to touch.
     let count = k.analyze(&shape, false).map_err(asset_error)?.solids;
@@ -124,9 +159,9 @@ pub(super) fn inspect<K: Kernel>(
     };
     let mut report = ExternalReport {
         asset: Asset {
-            sha256: digest,
-            bytes,
-            format: ext,
+            sha256: file.digest,
+            bytes: file.bytes,
+            format: file.ext,
             units: "mm",
             solids: count,
         },
@@ -146,22 +181,186 @@ pub(super) fn inspect<K: Kernel>(
         });
         if let Some(q) = q.take() {
             // With a query, the selection above guarantees exactly one member.
-            report.geometry = Some(match q {
-                query::Query::Features { .. }
-                | query::Query::Adjacency { .. }
-                | query::Query::Structure { .. }
-                | query::Query::Relations { .. }
-                | query::Query::Thickness { .. } => {
-                    query::ShapeReport::Analysis(crate::analysis::Cache::default().query(
-                        k,
-                        &checked,
-                        q,
-                        &format!("member/{i}"),
-                    )?)
-                }
-                _ => query::shape(k, checked.shape(), q)?,
-            });
+            report.geometry = Some(geometry(k, &checked, i, q)?);
         }
     }
     Ok(json!(report))
+}
+
+fn geometry<K: Kernel>(
+    k: &K,
+    checked: &ValidatedSolid<K::Shape>,
+    i: u32,
+    q: query::Query,
+) -> Result<query::ShapeReport> {
+    Ok(match q {
+        query::Query::Features { .. }
+        | query::Query::Adjacency { .. }
+        | query::Query::Structure { .. }
+        | query::Query::Relations { .. }
+        | query::Query::Thickness { .. } => query::ShapeReport::Analysis(
+            crate::analysis::Cache::default().query(k, checked, q, &format!("member/{i}"))?,
+        ),
+        _ => query::shape(k, checked.shape(), q)?,
+    })
+}
+
+/// Each catalog lives for one inspect request. All selected occurrences share
+/// the same hash-checked bytes, even if the source path changes during a batch.
+pub(super) struct Catalog<S> {
+    file: ReferenceFile<S>,
+    verified: BTreeMap<u32, ValidatedSolid<S>>,
+    pub digest: String,
+    pub bytes: u64,
+    ext: &'static str,
+}
+impl<S: Clone> Catalog<S> {
+    pub fn read<K: Kernel<Shape = S>>(
+        k: &K,
+        path: &Path,
+        expected: Option<&str>,
+        remaining: u64,
+    ) -> Result<Self> {
+        let src = open(path, expected, remaining.min(128 * MIB))?;
+        let file = k
+            .read_reference(&src.copy, src.format)
+            .map_err(asset_error)?;
+        Ok(Self {
+            file,
+            verified: BTreeMap::new(),
+            digest: src.digest,
+            bytes: src.bytes,
+            ext: src.ext,
+        })
+    }
+    fn get<K: Kernel<Shape = S>>(&self, k: &K, i: u32) -> Result<ReferenceMember<S>> {
+        if !(1..=self.file.members).contains(&i) {
+            return Err(invalid(format!(
+                "reference member must be in 1..={}",
+                self.file.members
+            )));
+        }
+        k.reference_member(&self.file, i).map_err(asset_error)
+    }
+    pub fn solid<K: Kernel<Shape = S>>(&mut self, k: &K, i: u32) -> Result<ValidatedSolid<S>> {
+        if let Some(solid) = self.verified.get(&i) {
+            return Ok(solid.clone());
+        }
+        let item = self.get(k, i)?;
+        eligible(&item)?;
+        let solid = ValidatedSolid::check(k, item.shape, 0)?;
+        self.verified.insert(i, solid.clone());
+        Ok(solid)
+    }
+}
+
+fn eligible<S>(item: &ReferenceMember<S>) -> Result<()> {
+    if !item.within_budget {
+        return Err(Error::new(
+            "E_BUDGET",
+            "member exceeds topology budget (50000 visits or 32 levels)",
+        ));
+    }
+    if item.kind != "solid" {
+        return Err(asset_error(format!(
+            "independent {} is not a solid",
+            item.kind
+        )));
+    }
+    if item.bbox.is_none() {
+        return Err(asset_error("no finite member bounds"));
+    }
+    Ok(())
+}
+
+fn page<K: Kernel>(
+    k: &K,
+    path: &Path,
+    expected: Option<&str>,
+    q: query::Reference,
+) -> Result<Json> {
+    let verify = q.verify.unwrap_or(true);
+    let limit = q.limit.unwrap_or(8);
+    let max = if verify { 16 } else { 64 };
+    if !(1..=max).contains(&limit) {
+        return Err(Error::new(
+            "E_BUDGET",
+            format!("reference limit must be 1..={max} for verify={verify}"),
+        ));
+    }
+    if q.member.is_some() && (q.offset.is_some() || q.limit.is_some()) {
+        return Err(invalid("use query.member instead of offset/limit"));
+    }
+    let mut detail = q.detail.map(query::Query::parse).transpose()?;
+    if detail
+        .as_ref()
+        .is_some_and(|d| !d.is_shape() || q.member.is_none() || !verify)
+    {
+        return Err(invalid(
+            "detail requires a shape query, query.member and verification",
+        ));
+    }
+    let catalog = Catalog::read(k, path, expected, 128 * MIB)?;
+    let total = catalog.file.members;
+    let (start, end) = match q.member {
+        Some(i) if (1..=total).contains(&i) => (i - 1, i),
+        Some(_) => return Err(invalid(format!("reference member must be in 1..={total}"))),
+        None => {
+            let offset = q.offset.unwrap_or(0);
+            if offset > total {
+                return Err(invalid(format!("reference offset exceeds {total}")));
+            }
+            (offset, (offset + limit).min(total))
+        }
+    };
+    let mut members = Vec::new();
+    for i in start + 1..=end {
+        // A bad leaf does not suppress the rest of this page. Metadata alone
+        // is never evidence that a member is fit for exact analysis.
+        let item = match catalog.get(k, i) {
+            Ok(item) => item,
+            Err(e) => {
+                members.push(json!({"member":i,"status":"unavailable","error":e}));
+                continue;
+            }
+        };
+        let mut row = json!(item);
+        row["member"] = json!(i);
+        let checked = eligible(&item).and_then(|()| {
+            if verify {
+                ValidatedSolid::check(k, item.shape, 0).map(Some)
+            } else {
+                Ok(None)
+            }
+        });
+        match checked {
+            Ok(Some(solid)) => {
+                row["status"] = json!("verified");
+                row["summary"] = json!(solid.summary());
+                row["validation"] = json!(solid.report());
+                if let Some(request) = detail.take() {
+                    row["detail"] = json!(geometry(k, &solid, i, request)?);
+                }
+            }
+            Ok(None) => row["status"] = json!("unchecked"),
+            Err(e) => {
+                row["status"] = json!(if item.kind == "solid" || !item.within_budget {
+                    "unavailable"
+                } else {
+                    "reference_only"
+                });
+                row["error"] = json!(e);
+            }
+        }
+        members.push(row);
+    }
+    Ok(json!({
+        "mode":"reference", "scope":"transferred_occurrences", "aggregate_verified":false,
+        "asset":{
+            "format":catalog.ext, "sha256":catalog.digest, "bytes":catalog.bytes, "units":"mm",
+            "roots":catalog.file.roots, "transferred":catalog.file.transferred
+        },
+        "total":total, "offset":start, "members":members,
+        "next_offset":(q.member.is_none() && end<total).then_some(end)
+    }))
 }

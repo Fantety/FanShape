@@ -14,6 +14,7 @@
 - `ms` 是从写请求至读完单行响应的本机耗时。按最近秩法给出中位数和 P95，小样本 P95 接近最大值。`working_set_bytes` 为 Windows 进程工作集，含共享页，主进程和几何进程各自记录峰值。
 - `requests` 包含协议握手和工具清单，不含无响应通知。只统计预期的失败改参，出现其他错误时脚本直接失败。`tools` 统计紧凑序列化的四工具数组，回复统计 `content[0].text`。完整 JSON-RPC 消息还包含高精度结构化数据和可能的内联图像。SDK 字节数排除嵌套 ZIP。
 - 在 `arrayModel` 上分别测量首次 `featuresCold`、同修订重复 `featuresWarm` 和单孔壁面 `adjacency`。再独立导出 STEP，用一次 `externalFeatures` 只读调用识别矩形孔组并校验数量、修订。前三者不读文件，最后一项包含读取、校验及识别。`structured_utf8_bytes` 为首次采样的 `structuredContent` 紧凑重序列化大小，不包含 MCP 外层。对比文本大小、Token、耗时和工作集时须使用相同模型与过滤器。
+- 同一 STEP 再测 `referencePage`（单项目录，`verify:false`）和 `comparePinned`（按摘要重读并深检，临时沿 Z 移动 12 mm，与活动原件比较）。校验两次修订不变、实测间隙 2 mm，虽分离但不满足 3 mm 要求。两项均含文件读取，不计导出；只在固定动作脚本中访问文件，不开放 Agent 评测权限。
 
 - `sketchDraft` 在活动零件不变时只读检查 `examples/sketch-sector.iforge`，校验刚性组、弧长、自由度和修订。随后构建扇形板，`sectorEdit` 同时将起始角改为 −35°、弧长改为 104 mm，核对体积 `(半径 × 弧长 / 2 − 孔面积) × 厚度`。这两项分别记录精简文本和完整结构化数据的大小。
 - `coverBuild` 构建投影盖板与法兰，`coverEdit` 把孔距改为 48、中心孔径改为 14 mm，验证部分分量复用。`coverMove` 只调整平行基准间距，要求所有分量命中、仅盖板重建且体积不变。`cover_components` 记录最后一轮各阶段的分量数和迭代次数。三项时间均包含实体构建与验证，不能直接当作求解器加速比。

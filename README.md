@@ -14,6 +14,7 @@ FanShape is a headless parametric CAD tool for AI agents. Create, inspect, and e
 - **Parts:** Constrained sketches, extrusions, revolves, sweeps, lofts, Boolean operations, holes, chamfers, and fillets.
 - **Assemblies:** Position parts, apply mates, analyze degrees of freedom, check for interference, and sample motion.
 - **Inspection:** Measure dimensions, area, and volume. Check geometry validity and [inspect](docs/Agent.md) coaxial segments, hole layouts, symmetry, repeated geometry, and local wall thickness on active parts or read-only STEP/BREP files.
+- **Cross-model checks:** Page mixed STEP/BREP files, align verified occurrences with parts or instances, and check pairs for interference and required clearance without importing them. See `fanshape spec --topic reference`.
 - **Editing and export:** Change parameters in an `.iforge` source file, rebuild the model, and export STEP/BREP solids, STL meshes, or PNG previews.
 
 **New in 0.2.0:** [Align a pin and inspect its solved sketch and datum](examples/relative_datums.iforge), or [bind a plane or cylinder axis by a rule](examples/bound_interfaces.iforge) that runs again after edits. Check `fanshape spec --topic scene` on your installed build before using these examples. Older packages may not support them.
