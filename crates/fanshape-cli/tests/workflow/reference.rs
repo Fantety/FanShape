@@ -62,6 +62,21 @@ fn mixed_occurrences_keep_errors_local_and_cannot_escape_into_the_design() {
     }
     assert!(m.call("export", json!({"paths":["leak.step"]}))["error"].is_object());
     assert!(!root.join("leak.step").exists());
+    let code = format!(
+        "{};instance i=place(component_3)",
+        rows[2]["forge_script"].as_str().unwrap()
+    );
+    let exact = m.call("eval", json!({"code":code}));
+    assert_eq!(
+        exact["assets"]["component_3"]["aggregate_verified"], false,
+        "{exact}"
+    );
+    assert_eq!(exact["parts"]["i"]["size"], json!([10., 4., 6.]));
+    for invalid in ["assembly=true", "member=1", "member=2"] {
+        let failed = m.call("eval", json!({"code":code.replace("member=3",invalid)}));
+        assert_eq!(failed["state_changed"], false, "{failed}");
+        assert_eq!(failed["revision"], exact["revision"]);
+    }
 }
 
 #[test]

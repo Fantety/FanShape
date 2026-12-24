@@ -11,14 +11,21 @@ use std::{
 fn tools() -> Value {
     let string = json!({"type":"string"});
     let paths = json!({"type":"array","items":string,"minItems":1,"maxItems":16});
-    let view = json!({"enum":["quad","front","back","left","right","top","iso"]});
-    let size = json!({"type":"integer","minimum":128,"maximum":2048});
-    let tool = |name: &str, description: &str, properties: Value, required: &[&str]| json!({"name":name,"description":description,"inputSchema":{"type":"object","properties":properties,"required":required,"additionalProperties":false}});
+    let view = string.clone();
+    let size = json!({"type":"integer"});
+    let tool = |name: &str, description: &str, properties: Value, required: &[&str]| {
+        let mut schema =
+            json!({"type":"object","properties":properties,"additionalProperties":false});
+        if !required.is_empty() {
+            schema["required"] = json!(required);
+        }
+        json!({"name":name,"description":description,"inputSchema":schema})
+    };
     json!({"tools":[
-    tool("eval","ForgeScript code OR .iforge file; set alone edits params; out exports. mm/deg Z up. inspect topic=core.",json!({"code":string,"file":string,"set":{"type":"object","minProperties":1,"additionalProperties":{"type":"number"}},"out":paths,"profile":{"type":"boolean"},"view":view,"preview":{"type":"object"},"size":size,"part":string}),&[]),
-    tool("inspect","Read-only query.kind: datums|dependencies|interfaces|scene|assembly|motion|path|distance|interference|sketch|structure|relations|thickness|features|adjacency|faces|edges|section|reference|compare|reach|export. Help: topic=core.",json!({"file":string,"sha256":{"type":"string","pattern":"^[a-fA-F0-9]{64}$"},"member":{"type":"integer","minimum":1,"maximum":256},"part":string,"lint":{"type":"boolean"},"query":{"type":"object"},"topic":string}),&[]),
-    tool("tx","checkpoint/rollback need tag; undo/reset omit it.",json!({"action":{"enum":["checkpoint","rollback","undo","reset"]},"tag":string}),&["action"]),
-    tool("export","Save .iforge, STEP/BREP, STL, .fscene or inline PNG. See topic=export.",json!({"paths":paths,"part":string,"profile":{"type":"boolean"},"view":view,"preview":{"type":"object"},"size":size}),&["paths"])
+    tool("eval","ForgeScript code/file or set. mm/deg Z up.",json!({"base_dir":string,"cache":string,"mode":string,"asset_updates":{"type":"object"},"selection":{"type":"array"},"bundle":string,"code":string,"file":string,"set":{"type":"object"},"out":paths,"profile":{"type":"boolean"},"view":view,"preview":{"type":"object"},"size":size,"part":string}),&[]),
+    tool("inspect","kind: assets|asset_diff|definition|bom|datums|dependencies|interfaces|scene|assembly|motion|path|distance|interference|sketch|structure|relations|thickness|features|adjacency|faces|edges|section|reference|compare|reach|export. topic=core.",json!({"selection":{"type":"array"},"file":string,"sha256":string,"member":{"type":"integer","minimum":1,"maximum":256},"part":string,"lint":{"type":"boolean"},"query":{"type":"object"},"topic":string}),&[]),
+    tool("tx","checkpoint/rollback: tag; undo/reset.",json!({"action":{"enum":["checkpoint","rollback","undo","reset"]},"tag":string}),&["action"]),
+    tool("export","Save paths or bundle.",json!({"selection":{"type":"array"},"bundle":string,"paths":paths,"part":string,"profile":{"type":"boolean"},"view":view,"preview":{"type":"object"},"size":size}),&[])
     ]})
 }
 // Keep full precision in structuredContent. Only the agent-facing text is rounded.
@@ -71,6 +78,10 @@ fn feedback(name: &str, data: &Value) -> String {
         match name {
             "inspect" if data["parts"].is_object() => feedback::summary(data),
             "inspect" => feedback::inspect(data).unwrap_or_else(|| data.to_string()),
+            "eval" if data["mode"] == "layout" => format!(
+                "Layout only (unverified); exact revision {rev} unchanged. Capabilities {} unavailable sources {}",
+                data["capabilities"], data["unavailable_sources"]
+            ),
             "eval" => feedback::build(data),
             "tx" if data["checkpoint"].is_string() => {
                 format!("rev={rev} checkpoint {} (session only)", data["checkpoint"])
@@ -87,6 +98,11 @@ fn feedback(name: &str, data: &Value) -> String {
             _ => return data.to_string(),
         }
     };
+    for key in ["bundle", "cache"] {
+        if let Some(info) = data.get(key) {
+            text.push_str(&format!("\n{key} {info}"));
+        }
+    }
     text.push_str(&datum_warnings(data));
     if let Some(paths) = data.get("exports") {
         text.push_str(&format!("\nexports {paths}"));

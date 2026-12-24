@@ -167,8 +167,9 @@ impl<K: Kernel> Engine<K> {
                                     "expected at most four reference files",
                                 ));
                             }
-                            let file = Catalog::read(&self.kernel, path, Some(hash), remaining)
-                                .map_err(|e| e.at(0, &item.id))?;
+                            let file =
+                                Catalog::read(self.kernel.as_ref(), path, Some(hash), remaining)
+                                    .map_err(|e| e.at(0, &item.id))?;
                             remaining -= file.bytes;
                             entry.insert(file)
                         }
@@ -180,7 +181,7 @@ impl<K: Kernel> Engine<K> {
                         ));
                     }
                     let solid = file
-                        .solid(&self.kernel, member)
+                        .solid(self.kernel.as_ref(), member)
                         .map_err(|e| e.at(0, &item.id))?;
                     (
                         solid,
@@ -220,7 +221,7 @@ impl<K: Kernel> Engine<K> {
                 request.objects[j].id.as_str(),
             );
             let pair = measure(
-                &self.kernel,
+                self.kernel.as_ref(),
                 &solids[i],
                 &solids[j],
                 names,

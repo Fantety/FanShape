@@ -1,0 +1,15 @@
+# Reuse an entire solved project twice; adjust pitch without editing the module.
+external unit = asset("locating-unit.iforge",assembly=true,
+    sha256="a7f732b1642d6c2a7bf2699fab8966d5f55b5fca8c5d52a59d8d79a539446c3a")
+param pitch = 52
+part plate = box(110,42,6,z0=-6)
+let origin = datum_plane(plate,faces(normal=z),u=x)
+let left_pad = datum_relative(origin,offset=(-pitch/2,0,0))
+let right_pad = datum_relative(origin,offset=(pitch/2,0,0))
+let mount = datum_child(unit,"mount")
+instance base = place(plate)
+instance left_unit = place(unit)
+instance right_unit = place(unit)
+mate anchor = ground(base)
+mate left_fit = mate_frame(base,left_unit,fa=left_pad,fb=mount)
+mate right_fit = mate_frame(base,right_unit,fa=right_pad,fb=mount)

@@ -3,13 +3,21 @@
    declarations unless a semicolon is present. Expressions may span lines. *)
 source      = declaration, { separator, declaration }, [ ";" ] ;
 separator   = ";" | ? a line break between complete declarations ? ;
-declaration = ("param" | "let" | "part" | "instance" | "mate"), name, "=", expression ;
+declaration = ("param" | "let" | "part" | "instance" | "mate"), name, "=", expression
+            | "external", name, "=", "asset", "(", argument, { ",", argument }, [ "," ], ")" ;
+string      = ? UTF-8 double-quoted JSON string with JSON escapes ? ;
+(* asset(path, member=N, sha256=HASH) takes literal string path and exactly
+   64 hexadecimal characters in HASH (string). STEP/STP/BREP: 1-based
+   occurrence N, not strict solid index. For .iforge replace member by
+   part="identifier". For either use assembly=true instead for a rigid group.
+   One selector only. No expression-valued file identity. Read-only definitions
+   never implicitly enter the scene or feed a solid operation. *)
 expression  = sum, { "|", call } ;
 sum         = product, { ("+" | "-"), product } ;
 product     = unary, { ("*" | "/"), unary } ;
 unary       = ("+" | "-"), unary | power ;
 power       = atom, [ "^", unary ] ;
-atom        = number | name | call | "(", [ items ], ")" | "[", [ items ], "]" ;
+atom        = number | string | name | call | "(", [ items ], ")" | "[", [ items ], "]" ;
 items       = expression, { ",", expression }, [ "," ] ;
 call        = (name | sketch_op | constraint_op | section_op | shell_op | assembly_op), "(", [ argument, { ",", argument }, [ "," ] ], ")" ;
 argument    = [ name, comparison ], expression ;
@@ -22,24 +30,28 @@ letter      = "_" | ? ASCII letter ? ;
 digit       = ? ASCII digit ? ;
 comment     = "#", { ? any UTF-8 character except LF ? } ;
 (* A sketch inspection resolves a named let in a draft without requiring
-   a part. Normal eval requires a part. Sketches use the call and list
+   a part. Normal eval requires a visible part or instance. Sketches use the call and list
    grammar above, including named arguments and let references. The
    following operations are identifiers, not reserved words. Signatures
    below apply after positional argument binding. *)
 sketch_op   = "sketch" | "pt" | "segment" | "sarc" | "scircle" | "region"
               | "sellipse" | "selliptic_arc"
               | "project" | "project_boundary" | "project_edge" ;
-section_op  = "ellipse" | "datum" | "datum_relative" | "datum_align" | "datum_plane" | "datum_axis"
+section_op  = "ellipse" | "datum" | "datum_relative" | "datum_align" | "datum_plane" | "datum_axis" | "datum_child"
               | "section" | "station" | "path" | "sweep" | "loft" ;
 shell_op    = "shell" | "faces" ;
 assembly_op = "place" | "ground" | "mate_point" | "mate_plane" | "mate_axis"
-            | "mate_parallel" | "mate_angle" | "mate_offset" | joint_op ;
+            | "mate_parallel" | "mate_angle" | "mate_offset" | "mate_distance" | "mate_frame" | joint_op ;
 joint_op    = "revolute" | "prismatic" | "cylindrical" | "spherical" | "planar" ;
 (* instance name = place(part,[at],[axis],[angle],[frame])
    mate name = ground(a) or one of:
    mate_point(a,b,[pa],[pb]), mate_plane(a,b,da,db,[pa],[pb],[offset],[flip]),
    mate_axis(a,b,da,db,[pa],[pb],[flip]), mate_parallel(a,b,da,db,[flip]),
-   mate_angle(a,b,da,db,value), mate_offset(a,b,da,value,[pa],[pb]).
+   mate_angle(a,b,da,db,value), mate_offset(a,b,da,value,[pa],[pb]),
+   mate_distance(a,b,value,[pa],[pb]), mate_frame(a,b,fa,fb).
+   Static mate_* take paired fa,fb instead of all point/direction arguments;
+   frame requires both and aligns the entire coordinate systems. Distance is
+   unsigned point separation in mm; zero is coincident. Ground is unchanged.
    Joint mate signatures (all coordinates and their limits are optional):
    revolute(a,b,[fa],[fb],[angle],[angle_limit]),
    prismatic(a,b,[fa],[fb],[travel],[travel_limit]),
@@ -47,7 +59,7 @@ joint_op    = "revolute" | "prismatic" | "cylindrical" | "spherical" | "planar" 
    spherical(a,b,[fa],[fb],[roll],[pitch],[yaw],[roll_limit],[pitch_limit],[yaw_limit]),
    planar(a,b,[fa],[fb],[x],[y],[angle],[x_limit],[y_limit],[angle_limit]).
    fa and fb are local datums, default identity. Limits are [min,max], min < max.
-   part names a part definition; a,b are distinct instance names. At least
+   part names a part or external definition; a,b are distinct instance names. At least
    one instance makes parts definitions only. frame excludes at/axis/angle.
    Points are local XYZ triples; directions are x/y/z or nonzero triples.
    Plane normals oppose by default, axes and parallel directions agree.
@@ -96,9 +108,11 @@ constraint_op = "fix" | "coincident" | "horizontal" | "vertical"
    all directly enclosed holes are included. All unknowns must be constrained. *)
 
 (* datum(origin,[u],[v],[space],[owner]), datum_relative(base,[offset],[axis],[angle]),
-   datum_align(local,target), datum_plane(part,selector,[u]), datum_axis(part,selector,[u])
-   all return a datum. Plane/axis require a part declaration and a faces selector
-   in definition space. Exactly one matching plane/cylinder is required even with
+   datum_align(local,target), datum_plane(part,selector,[u],[child]), datum_axis(part,selector,[u],[child]),
+   datum_child(part,name)
+   all return a datum. Plane/axis require a part or external declaration and a faces selector
+   in definition space. Group child is a quoted leaf path. datum_child selects
+   a named child-project datum using a string. Exactly one matching plane/cylinder is required even with
    unique=false. Optional u is a nonzero perpendicular direction; otherwise generated.
    Space: world, consumer_defined (default),
    part or instance. Only part/instance require owner, a declaration identifier.
@@ -147,7 +161,7 @@ constraint_op = "fix" | "coincident" | "horizontal" | "vertical"
    once unless unique=false explicitly requests all matching faces.
    Openings must be distinct and leave at least one wall. *)
 
-(* At least one part is required for a build. A single item in parentheses is grouped.
+(* A build must have a visible native part or explicit instance. A single item in parentheses is grouped.
    Two or more items make a tuple. Keyword arguments follow positional ones.
    Inequalities apply only to numeric properties in edges(...).
    type=line|circle|ellipse; major_radius and minor_radius only match

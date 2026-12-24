@@ -58,7 +58,7 @@ impl SourceGraph {
             };
             while let Some((expr, path)) = pending.pop() {
                 match &expr.kind {
-                    Kind::Number(_) => (),
+                    Kind::Number(_) | Kind::Text(_) => (),
                     Kind::Name(n) => {
                         if defs.contains_key(n) {
                             let alias = path.is_empty() && def.decl == "let";

@@ -6,7 +6,7 @@ $ErrorActionPreference = 'Stop'
 $file = Get-Item -LiteralPath $Scene
 if ($file.Extension -ne '.fscene' -or $file.Length -gt 32MB) { throw 'Expected .fscene up to 32 MiB for this adapter' }
 $data = Get-Content -LiteralPath $file.FullName -Encoding UTF8 -Raw | ConvertFrom-Json
-if ($data.schema -cne 'fanshape.render_scene.v1' -or $data.units -cne 'mm' -or $data.geometry_space -cne 'world' -or
+if ($data.schema -cnotin 'fanshape.render_scene.v1','fanshape.render_scene.v2' -or $data.units -cne 'mm' -or $data.geometry_space -cne 'world' -or
     $data.up -cne 'z' -or $data.handedness -cne 'right' -or !$data.objects.Count) { throw 'Unsupported scene' }
 function Write-Triple($Stream, $Key, $Values, $Divisor) {
     if ($Values.Count -ne 3) { throw 'Expected a triple' }

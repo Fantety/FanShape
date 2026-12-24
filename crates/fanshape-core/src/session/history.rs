@@ -58,7 +58,7 @@ impl<B: Backend> Session<B> {
             Some(snapshot) => {
                 let report = self
                     .backend
-                    .request(Request::Build(snapshot.source.to_string()))?
+                    .request(snapshot.request(false, false))?
                     .built()?;
                 Some(Active { snapshot, report })
             }

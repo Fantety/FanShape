@@ -40,6 +40,18 @@ enum Command {
         /// Complete ForgeScript text instead of SOURCE, e.g. 'part p=box(80,50,8)'.
         #[arg(long)]
         code: Option<String>,
+        /// Base directory for relative references in --code or stdin.
+        #[arg(long)]
+        base_dir: Option<PathBuf>,
+        /// Exact build or read-only layout from a prepared cache.
+        #[arg(long)]
+        mode: Option<String>,
+        /// Create a new cache in exact mode; consume it in layout mode.
+        #[arg(long)]
+        cache: Option<PathBuf>,
+        /// JSON object keyed by external declaration name; use --save for the updated source.
+        #[arg(long)]
+        asset_updates: Option<String>,
         /// Replace a param expression with NAME=NUMBER; repeat for multiple parameters.
         #[arg(long="set",value_parser=parse_set)]
         set: Vec<(String, f64)>,
@@ -58,6 +70,12 @@ enum Command {
         /// PNG size in pixels (128..2048).
         #[arg(long, default_value_t = 1024)]
         size: usize,
+        /// Select a leaf path or rigid group. Repeat for multiple objects.
+        #[arg(long, conflicts_with = "part")]
+        selection: Vec<String>,
+        /// Save a portable project into a new directory.
+        #[arg(long)]
+        bundle: Option<PathBuf>,
         /// Export one part or instance; never restricts validation or .iforge source.
         #[arg(long)]
         part: Option<String>,
@@ -84,6 +102,9 @@ enum Command {
         /// Focus a named .iforge part or assembly instance, not an external member.
         #[arg(long)]
         part: Option<String>,
+        /// Repeat visible paths for summaries, scene, BOM, or --against.
+        #[arg(long, conflicts_with = "part")]
+        selection: Vec<String>,
         /// JSON object, e.g. '{"kind":"structure"}'. See spec --topic inspection for kinds.
         #[arg(long)]
         query: Option<String>,
@@ -107,8 +128,14 @@ enum Command {
         /// UTF-8 .iforge design, not an external CAD file.
         source: PathBuf,
         /// Write .iforge, .step/.stp, .brep, .stl, .fscene or .png. Repeat up to 16; parent must exist.
-        #[arg(long = "out", required = true)]
+        #[arg(long = "out", required_unless_present = "bundle")]
         out: Vec<PathBuf>,
+        /// Select a leaf path or rigid group. Repeat for multiple objects.
+        #[arg(long, conflicts_with = "part")]
+        selection: Vec<String>,
+        /// Save a portable project into a new directory.
+        #[arg(long)]
+        bundle: Option<PathBuf>,
         /// Export one part or instance; .iforge always saves the whole design.
         #[arg(long)]
         part: Option<String>,
@@ -199,7 +226,7 @@ fn run(cmd: Command) -> Result<Option<(Value, bool)>, String> {
         }
         Command::Eval {
             mut source,
-            mut code,
+            mut code,base_dir,asset_updates,selection,bundle,mode,cache,
             set,
             mut out,
             save,
@@ -235,12 +262,14 @@ fn run(cmd: Command) -> Result<Option<(Value, bool)>, String> {
                 }
                 out.push(p);
             }
+            let asset_updates=asset_updates.map(|s|serde_json::from_str::<Value>(&s).map_err(|e|e.to_string())).transpose()?;
             let changes: Params = set.into_iter().collect();
-            (session.call("eval",json!({"file":source,"code":code,"set":changes,"out":out,"profile":profile,"view":view,"preview":preview,"size":size,"part":part})),json)
+            (session.call("eval",json!({"file":source,"code":code,"base_dir":base_dir,"mode":mode,"cache":cache,"asset_updates":asset_updates,"selection":(!selection.is_empty()).then_some(selection),"bundle":bundle,"set":changes,"out":out,"profile":profile,"view":view,"preview":preview,"size":size,"part":part})),json)
         }
         Command::Inspect {
             source,
             against,
+            selection,
             member,
             sha256,
             part,
@@ -269,7 +298,7 @@ fn run(cmd: Command) -> Result<Option<(Value, bool)>, String> {
                         "--against sets export.compare; omit --member and query.compare".into(),
                     );
                 }
-                q["compare"] = part.map_or_else(|| json!({}), |name| json!({"part":name}));
+                q["compare"] = if selection.is_empty(){part.map_or_else(|| json!({}), |name| json!({"part":name}))}else{json!({"selection":selection})};
                 let built = session.call("eval", json!({"file":against}));
                 if built.get("error").is_some() {
                     return Ok(Some((built, json)));
@@ -278,6 +307,10 @@ fn run(cmd: Command) -> Result<Option<(Value, bool)>, String> {
                     session.call("inspect", json!({"file":file,"sha256":sha256,"query":q})),
                     json,
                 )));
+            }
+            let selection=(!selection.is_empty()).then_some(selection);
+            if selection.is_some() && (!source.as_ref().and_then(|p|p.extension()).is_some_and(|s|s.eq_ignore_ascii_case("iforge")) || query.as_ref().is_some_and(|q| !matches!(q["kind"].as_str(),Some("scene"|"bom")))) {
+                return Err("--selection requires .iforge summary/scene/bom or --against".into());
             }
             let Some(source) = source else {
                 if member.is_some()
@@ -303,6 +336,9 @@ fn run(cmd: Command) -> Result<Option<(Value, bool)>, String> {
             if member.is_some() || sha256.is_some() {
                 return Err("--member and --sha256 require external CAD input".into());
             }
+            if let Some(q)=query.as_ref().filter(|q|q["kind"]=="assets"||q["kind"]=="asset_diff") {
+                return Ok(Some((session.call("inspect",json!({"file":source,"part":part,"query":q})),json)))
+            }
             if let Some(q) = query.as_mut().filter(|q| q["kind"] == "sketch") {
                 if q.get("file").is_some() || q.get("code").is_some() {
                     return Err("use the positional source file for sketch inspection".into());
@@ -321,7 +357,7 @@ fn run(cmd: Command) -> Result<Option<(Value, bool)>, String> {
                 (r, json)
             } else {
                 (
-                    session.call("inspect", json!({"part":part,"query":query})),
+                    session.call("inspect", json!({"part":part,"selection":selection,"query":query})),
                     json,
                 )
             }
@@ -338,7 +374,7 @@ fn run(cmd: Command) -> Result<Option<(Value, bool)>, String> {
             }
         }
         Command::Export {
-            source,
+            source,selection,bundle,
             out,
             part,
             view,
@@ -349,7 +385,7 @@ fn run(cmd: Command) -> Result<Option<(Value, bool)>, String> {
         } => (
             session.call(
                 "eval",
-                json!({"file":source,"part":part,"out":out,"profile":profile,"view":view,"preview":preview,"size":size}),
+                json!({"file":source,"selection":(!selection.is_empty()).then_some(selection),"bundle":bundle,"part":part,"out":out,"profile":profile,"view":view,"preview":preview,"size":size}),
             ),
             json,
         ),
@@ -422,6 +458,11 @@ fn main() -> ExitCode {
         }
         if result["params"].as_object().is_some_and(|p| !p.is_empty()) {
             println!("params: {}", result["params"]);
+        }
+        for key in ["cache", "bundle"] {
+            if let Some(value) = result.get(key) {
+                println!("{key}: {value}");
+            }
         }
         if result["lint"] == true {
             println!("deep check: passed");

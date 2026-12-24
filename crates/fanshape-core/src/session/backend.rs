@@ -3,11 +3,13 @@ use crate::{Engine, Kernel, Query};
 use fanshape_kernel::{ShapeSummary, ValidationReport};
 use fanshape_lang::{Error, Params, Result};
 use serde::{Deserialize, Serialize};
-use serde_json::Value as Json;
+use serde_json::{Value as Json, json};
 use std::{collections::BTreeMap, path::PathBuf};
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct BuildReport {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub assets: std::sync::Arc<BTreeMap<String, Json>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<Json>,
     pub valid: bool,
@@ -47,10 +49,19 @@ impl BuildReport {
             return false;
         }
         let Some(a) = &self.assembly else {
-            return self.rebuilt.iter().all(|n| self.parts.contains_key(n));
+            return self
+                .rebuilt
+                .iter()
+                .all(|n| self.parts.contains_key(n) || self.assets.contains_key(n));
         };
         // In instance mode the rebuild list names definitions, never occurrences.
-        a.instances == self.parts.len()
+        a.instances
+            == self
+                .parts
+                .keys()
+                .map(|n| n.split('/').next().unwrap())
+                .collect::<std::collections::BTreeSet<_>>()
+                .len()
             && !a.definitions.is_empty()
             && a.definitions.windows(2).all(|w| w[0] < w[1])
             && a.definitions.iter().all(|n| !self.parts.contains_key(n))
@@ -99,9 +110,21 @@ impl Response {
 #[derive(Serialize, Deserialize, Debug)]
 pub enum Request {
     Probe,
+    Prepare {
+        source: String,
+        dir: PathBuf,
+    },
+    Layout(Box<crate::layout::Layout>),
     Build(String),
+    Project {
+        source: String,
+        files: BTreeMap<String, PathBuf>,
+        profile: bool,
+        trial: bool,
+    },
     ProfileBuild(String),
     Sketch {
+        files: BTreeMap<String, PathBuf>,
         source: String,
         name: String,
     },
@@ -113,11 +136,15 @@ pub enum Request {
     },
     Clear,
     Inspect {
+        #[serde(default)]
+        selection: Vec<String>,
         part: Option<String>,
         lint: bool,
         query: Option<Query>,
     },
     Export {
+        #[serde(default)]
+        selection: Vec<String>,
         path: PathBuf,
         part: Option<String>,
         view: String,
@@ -132,6 +159,40 @@ impl Request {
     /// Verify the receipt before the supervisor updates its replay source.
     pub fn check_response(&self, response: Response) -> Result<Response> {
         let valid = match (self, &response) {
+            (
+                Self::Project {
+                    source,
+                    files,
+                    profile,
+                    trial: false,
+                },
+                Response::Built(r),
+            ) => {
+                r.complete()
+                    && *profile == r.profile.is_some()
+                    && r.profile.as_ref().is_none_or(Json::is_object)
+                    && fanshape_lang::assets(source).is_ok_and(|deps| {
+                        deps.len() == r.assets.len()
+                            && deps.iter().all(|(name, a)| {
+                                files.contains_key(&a.sha256)
+                                    && r.assets.get(name).is_some_and(|row| {
+                                        row["identity"] == a.key() && row["status"] == "verified"
+                                    })
+                            })
+                    })
+            }
+            (Self::Project { trial: true, .. }, Response::Report(r)) => {
+                r["build"]["valid"] == true
+                    && r["build"]["parts"]
+                        .as_object()
+                        .is_some_and(|p| !p.is_empty())
+            }
+            (Self::Layout(_), Response::Report(r)) => {
+                r["mode"] == "layout"
+                    && r["verified"] == false
+                    && r["read_only"] == true
+                    && r["capabilities"]["exact"] == false
+            }
             (Self::Build(_), Response::Built(report)) => {
                 report.complete() && report.profile.is_none()
             }
@@ -143,7 +204,11 @@ impl Request {
                 *profile == ms.is_some() && ms.is_none_or(|x| x.is_finite() && x >= 0.)
             }
             (
-                Self::Probe | Self::Inspect { .. } | Self::External { .. } | Self::Sketch { .. },
+                Self::Prepare { .. }
+                | Self::Probe
+                | Self::Inspect { .. }
+                | Self::External { .. }
+                | Self::Sketch { .. },
                 Response::Report(data),
             ) => data.is_object(),
             _ => false,
@@ -161,12 +226,52 @@ pub trait Backend {
 impl<K: Kernel> Backend for Engine<K> {
     fn request(&mut self, r: Request) -> Result<Response> {
         match r {
+            Request::Project {
+                source,
+                files,
+                profile,
+                trial,
+            } => {
+                if trial {
+                    let mut candidate = Self::shared(self.kernel.clone());
+                    let report = candidate.project(
+                        source,
+                        profile,
+                        &mut crate::assets::Loader::new(&files),
+                    )?;
+                    let mut features = std::collections::BTreeMap::new();
+                    for name in candidate.assets.keys() {
+                        if let Some(def) = candidate.definitions.get(name) {
+                            let p = &def.local;
+                            let q = Query::parse(json!({"kind":"features","limit":8}))?;
+                            let r = p
+                                .analysis
+                                .query(candidate.kernel.as_ref(), &p.solid, q, name)
+                                .unwrap_or_else(|e| json!({"error":e}));
+                            features.insert(name, r);
+                        }
+                    }
+                    Ok(Response::Report(
+                        json!({"build":report,"interfaces":candidate.datums,"assets":candidate.asset_report,"features":features}),
+                    ))
+                } else {
+                    self.project(source, profile, &mut crate::assets::Loader::new(&files))
+                        .map(Response::Built)
+                }
+            }
+            Request::Prepare { source, dir } => {
+                self.prepare_cache(&source, &dir).map(Response::Report)
+            }
+            Request::Layout(args) => args.run().map(Response::Report),
             Request::Probe => self.probe().map(Response::Report),
             Request::Build(s) => self.build(s, false).map(Response::Built),
             Request::ProfileBuild(s) => self.build(s, true).map(Response::Built),
-            Request::Sketch { source, name } => {
-                crate::sketch::inspect(&self.kernel, &source, &name).map(Response::Report)
-            }
+            Request::Sketch {
+                source,
+                name,
+                files,
+            } => crate::sketch::inspect(self.kernel.clone(), &source, &name, &files)
+                .map(Response::Report),
             Request::External {
                 path,
                 sha256,
@@ -176,6 +281,9 @@ impl<K: Kernel> Backend for Engine<K> {
                 .map(Response::Report),
             Request::Clear => {
                 self.parts.clear();
+                self.leaves.clear();
+                self.assets.clear();
+                self.asset_report.clear();
                 self.definitions.clear();
                 self.datums.clear();
                 self.paths.clear();
@@ -185,10 +293,16 @@ impl<K: Kernel> Backend for Engine<K> {
                 self.assembly = None;
                 Ok(Response::Cleared)
             }
-            Request::Inspect { part, lint, query } => self
-                .inspect_query(part.as_deref(), lint, query)
+            Request::Inspect {
+                part,
+                selection,
+                lint,
+                query,
+            } => self
+                .inspect_query(part.as_deref(), &selection, lint, query)
                 .map(Response::Report),
             Request::Export {
+                selection,
                 path,
                 part,
                 view,
@@ -199,7 +313,7 @@ impl<K: Kernel> Backend for Engine<K> {
                 let mut mesh = profile.then_some(0.);
                 self.export_timed(
                     &path,
-                    part.as_deref(),
+                    (part.as_deref(), &selection),
                     &view,
                     size,
                     preview.as_deref(),

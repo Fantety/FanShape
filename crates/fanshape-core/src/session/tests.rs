@@ -31,6 +31,7 @@ fn receipt(t: f64) -> BuildReport {
         warnings: vec![],
     };
     BuildReport {
+        assets: Default::default(),
         profile: None,
         datum_warnings: vec![],
         valid: true,
@@ -172,4 +173,34 @@ fn worker_must_echo_the_profile_mode_before_publishing_a_build() {
     let mut r = receipt(1.);
     r.profile = Some(json!({"build_ms":1.}));
     assert!(normal.check_response(Response::Built(r)).is_err());
+}
+
+#[test]
+fn missing_or_mismatched_asset_receipts_cannot_replace_the_replay_source() {
+    let sha = "a".repeat(64);
+    let request = Request::Project {
+        source: format!(
+            r#"external pin=asset("a.step",member=1,sha256="{sha}");part p=box(1,1,1)"#
+        ),
+        files: BTreeMap::from([(sha.clone(), "unused.step".into())]),
+        profile: false,
+        trial: false,
+    };
+    assert!(
+        request
+            .check_response(Response::Built(receipt(1.)))
+            .is_err()
+    );
+    for (key, status, ok) in [
+        (format!("step:{sha}:2"), "verified", false),
+        (format!("step:{sha}:1"), "unchecked", false),
+        (format!("step:{sha}:1"), "verified", true),
+    ] {
+        let mut r = receipt(1.);
+        r.assets = Arc::new(BTreeMap::from([(
+            "pin".into(),
+            json!({"status":status,"identity":key}),
+        )]));
+        assert_eq!(request.check_response(Response::Built(r)).is_ok(), ok);
+    }
 }

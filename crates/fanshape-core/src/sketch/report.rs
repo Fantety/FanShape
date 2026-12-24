@@ -107,9 +107,38 @@ impl Sketch {
     }
 }
 
-pub(crate) fn inspect<K: Kernel>(kernel: &K, source: &str, name: &str) -> Result<Json> {
-    let draft = fanshape_lang::sketch_draft(source, name)?;
-    inspect_profile(kernel, &draft, name, None, None, None)
+pub(crate) fn inspect<K: Kernel>(
+    kernel: std::rc::Rc<K>,
+    source: &str,
+    name: &str,
+    files: &BTreeMap<String, std::path::PathBuf>,
+) -> Result<Json> {
+    let (draft, used) = fanshape_lang::sketch_inputs(source, name)?;
+    let mut links = crate::build::dependencies::Links::new();
+    let mut loader = crate::assets::Loader::new(files);
+    let mut groups = BTreeMap::new();
+    if !used.is_empty() {
+        let refs = fanshape_lang::assets(source)?;
+        for (key, v) in &used {
+            let asset = loader.resolve(kernel.clone(), &refs[key])?;
+            if let Some(leaf) = asset.leaves.get("") {
+                links.insert(
+                    std::ptr::from_ref(v.call()?),
+                    crate::assets::definition(v, &leaf.local),
+                );
+            }
+            groups.insert(key.clone(), asset);
+        }
+    }
+    inspect_profile(
+        kernel.as_ref(),
+        &draft,
+        name,
+        None,
+        (!links.is_empty()).then_some(&links),
+        None,
+        &groups,
+    )
 }
 
 /// Keep names and part roots from the same source graph. Cached geometry may
@@ -131,6 +160,9 @@ impl<K: Kernel> crate::Engine<K> {
         })?;
         let mut links = crate::build::dependencies::Links::new();
         for (id, expr) in &source.parts {
+            if !self.definitions.contains_key(id) {
+                continue;
+            }
             links.insert(
                 std::ptr::from_ref(expr.call()?),
                 self.definitions[id].clone(),
@@ -140,12 +172,13 @@ impl<K: Kernel> crate::Engine<K> {
         let owned = uses_profile(root, profile, &links);
         let cache = owned.then(|| &self.definitions[&solved.definition].sketches);
         let mut out = inspect_profile(
-            &self.kernel,
+            self.kernel.as_ref(),
             profile,
             name,
             owned.then_some(solved.pose),
             Some(&links),
             cache,
+            &self.assets,
         )?;
         out["projection"] = json!({
             "status":if owned {"solved_pose_times_local"} else {"owner_mismatch"},
@@ -194,6 +227,7 @@ fn inspect_profile<K: Kernel>(
     pose: Option<Frame>,
     links: Option<&crate::build::dependencies::Links<K::Shape>>,
     previous: Option<&Entries>,
+    groups: &crate::assets::Definitions<K::Shape>,
 ) -> Result<Json> {
     let (c, id) = profile_args(draft.call()?)?;
     let cache = Cache::from_previous(previous);
@@ -201,7 +235,9 @@ fn inspect_profile<K: Kernel>(
     let mut bindings = crate::datum::Bindings::default();
     use crate::build::dependencies::{Step, order};
     for step in order(&Default::default(), std::iter::once(draft))? {
-        if let Step::Datum(call) = step {
+        if let Step::Datum(call) = step
+            && !crate::assets::bind_group(kernel, &mut frames, call, groups)?
+        {
             bindings.prepare(kernel, &mut frames, call, links)?;
         }
     }

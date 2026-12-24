@@ -1,6 +1,6 @@
 //! Datum expressions map a local frame to the coordinate space of their consumer.
 //! Space metadata is advisory: it never changes the numeric transform.
-mod binding;
+pub(crate) mod binding;
 pub(crate) use binding::Bindings;
 mod inspect;
 mod usage;
@@ -109,7 +109,11 @@ impl Reader {
     pub fn prepare(&mut self, c: &Call) -> Result<()> {
         self.insert(c, None)
     }
-    fn insert(&mut self, c: &Call, binding: Option<(Frame, serde_json::Value)>) -> Result<()> {
+    pub(crate) fn insert(
+        &mut self,
+        c: &Call,
+        binding: Option<(Frame, serde_json::Value)>,
+    ) -> Result<()> {
         if self.done.len() >= 4096 {
             return Err(
                 Error::new("E_BUDGET", "datum evaluation budget: 4096 distinct calls")
@@ -129,7 +133,9 @@ impl Reader {
             ),
         };
         let (target, mapping_from) = match c.name.as_str() {
-            "datum_plane" | "datum_axis" => (Space::Part(c.references["part"].clone()), None),
+            "datum_plane" | "datum_axis" | "datum_child" => {
+                (Space::Part(c.references["part"].clone()), None)
+            }
             "datum_relative" => {
                 let base = self.get(c.arg("base")?.call()?)?;
                 (base.target.clone(), base.mapping_from.clone())

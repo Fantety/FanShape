@@ -9,6 +9,7 @@ pub struct Expr {
 }
 #[derive(Clone, Debug)]
 pub enum Kind {
+    Text(String),
     Number(f64),
     Name(String),
     List(Vec<Expr>),
@@ -47,6 +48,21 @@ fn lex(s: &str) -> Result<Vec<Token<'_>>> {
                 continue;
             }
             b' ' | b'\r' | b'\t' => continue,
+            b'"' => {
+                while i < b.len() && b[i] != b'"' {
+                    if b[i] == b'\\' {
+                        i += 1;
+                    }
+                    if i >= b.len() || b[i] < 32 {
+                        return Err(Error::parse(line, "invalid string literal"));
+                    }
+                    i += 1;
+                }
+                if i == b.len() {
+                    return Err(Error::parse(line, "unterminated string"));
+                }
+                i += 1;
+            }
             b'#' => {
                 while i < b.len() && b[i] != b'\n' {
                     i += 1
@@ -159,6 +175,9 @@ impl<'a> Parser<'a> {
         }
         self.i += 1;
         let kind = match s {
+            _ if s.starts_with('"') => Kind::Text(
+                serde_json::from_str(s).map_err(|_| Error::parse(line, "invalid string escape"))?,
+            ),
             "(" | "[" => {
                 let close = if s == "(" { ")" } else { "]" };
                 let mut a = vec![];
@@ -269,11 +288,11 @@ pub fn parse(s: &str) -> Result<BTreeMap<String, Def>> {
         let decl = p.name()?;
         if !matches!(
             decl.as_str(),
-            "param" | "let" | "part" | "instance" | "mate"
+            "param" | "let" | "part" | "external" | "instance" | "mate"
         ) {
             return Err(Error::parse(
                 line,
-                "expected param, let, part, instance or mate",
+                "expected param, let, part, external, instance or mate",
             ));
         }
         let name = p.name()?;

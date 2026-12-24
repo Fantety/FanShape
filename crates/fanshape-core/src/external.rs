@@ -1,4 +1,4 @@
-//! External files are inspection inputs only, never active design dependencies.
+//! Shared immutable file snapshots and occurrence-level CAD verification.
 mod delivery;
 use crate::{ValidatedSolid, query};
 use fanshape_kernel::{
@@ -17,13 +17,26 @@ use std::{
 
 const MIB: u64 = 1024 * 1024;
 
-fn asset_error(e: impl ToString) -> Error {
+pub(crate) fn asset_error(e: impl ToString) -> Error {
     Error::new("E_ASSET", e.to_string())
+}
+
+#[derive(Default, Serialize)]
+pub(crate) struct ReadStats {
+    files: usize,
+    bytes: u64,
+    read_ms: f64,
+    digest_ms: f64,
 }
 
 /// Hash the actual bytes supplied to the native reader, not a second open of
 /// the user path. Copy in bounded chunks to an isolated, fixed-name file.
-fn snapshot(path: &Path, copy: &Path, limit: u64) -> Result<(String, u64)> {
+fn snapshot(
+    path: &Path,
+    copy: Option<&Path>,
+    limit: u64,
+    mut stats: Option<&mut ReadStats>,
+) -> Result<(String, u64)> {
     let mut input = File::open(path).map_err(asset_error)?;
     let metadata = input.metadata().map_err(asset_error)?;
     if !metadata.is_file() || metadata.len() > limit {
@@ -32,12 +45,19 @@ fn snapshot(path: &Path, copy: &Path, limit: u64) -> Result<(String, u64)> {
             limit / MIB
         )));
     }
-    let mut output = File::create_new(copy).map_err(asset_error)?;
+    let mut output = copy
+        .map(File::create_new)
+        .transpose()
+        .map_err(asset_error)?;
     let mut hash = Sha256::new();
     let mut bytes = 0;
     let mut buf = [0u8; 16384];
     loop {
+        let timer = crate::Timer::start(stats.is_some());
         let n = input.read(&mut buf).map_err(asset_error)?;
+        if let Some(s) = stats.as_deref_mut() {
+            s.read_ms += timer.ms();
+        }
         if n == 0 {
             break;
         }
@@ -45,13 +65,26 @@ fn snapshot(path: &Path, copy: &Path, limit: u64) -> Result<(String, u64)> {
         if bytes > limit {
             return Err(asset_error(format!("file exceeds {} MiB", limit / MIB)));
         }
+        let timer = crate::Timer::start(stats.is_some());
         hash.update(&buf[..n]);
-        output.write_all(&buf[..n]).map_err(asset_error)?;
+        if let Some(s) = stats.as_deref_mut() {
+            s.digest_ms += timer.ms();
+        }
+        if let Some(f) = &mut output {
+            f.write_all(&buf[..n]).map_err(asset_error)?;
+        }
     }
     if bytes != metadata.len() {
         return Err(asset_error("changing CAD file"));
     }
-    Ok((format!("{:x}", hash.finalize()), bytes))
+    let timer = crate::Timer::start(stats.is_some());
+    let digest = format!("{:x}", hash.finalize());
+    if let Some(s) = stats {
+        s.files += 1;
+        s.bytes += bytes;
+        s.digest_ms += timer.ms();
+    }
+    Ok((digest, bytes))
 }
 
 #[derive(Serialize)]
@@ -76,11 +109,11 @@ struct ExternalReport {
     geometry: Option<query::ShapeReport>,
 }
 
-struct Snapshot {
+pub(crate) struct Snapshot {
     _dir: tempfile::TempDir,
-    copy: PathBuf,
-    digest: String,
-    bytes: u64,
+    pub copy: PathBuf,
+    pub digest: String,
+    pub bytes: u64,
     ext: &'static str,
 }
 fn open(path: &Path, expected: Option<&str>, limit: u64) -> Result<(Snapshot, Format)> {
@@ -106,18 +139,28 @@ fn open(path: &Path, expected: Option<&str>, limit: u64) -> Result<(Snapshot, Fo
     Ok((file, format))
 }
 
-fn pinned_copy(
+pub(crate) fn pinned_copy(
     path: &Path,
     expected: Option<&str>,
     limit: u64,
     ext: &'static str,
+) -> Result<Snapshot> {
+    pinned_copy_profile(path, expected, limit, ext, None)
+}
+
+pub(crate) fn pinned_copy_profile(
+    path: &Path,
+    expected: Option<&str>,
+    limit: u64,
+    ext: &'static str,
+    stats: Option<&mut ReadStats>,
 ) -> Result<Snapshot> {
     if expected.is_some_and(|s| s.len() != 64 || !s.bytes().all(|b| b.is_ascii_hexdigit())) {
         return Err(invalid("expected 64 hex digits for sha256"));
     }
     let dir = tempfile::tempdir().map_err(asset_error)?;
     let copy = dir.path().join(format!("model.{ext}"));
-    let (digest, bytes) = snapshot(path, &copy, limit)?;
+    let (digest, bytes) = snapshot(path, Some(&copy), limit, stats)?;
     if expected.is_some_and(|s| !s.eq_ignore_ascii_case(&digest)) {
         return Err(Error::new(
             "E_ASSET_CHANGED",
@@ -146,7 +189,7 @@ pub(super) fn inspect<K: Kernel>(
         }
         return delivery::check(engine, path, expected, request);
     }
-    let k = &engine.kernel;
+    let k = engine.kernel.as_ref();
     if let Some(query::Query::Reference(request)) = q {
         if member.is_some() {
             return Err(invalid(
@@ -227,7 +270,7 @@ fn geometry<K: Kernel>(
 /// Each catalog lives for one inspect request. All selected occurrences share
 /// the same hash-checked bytes, even if the source path changes during a batch.
 pub(super) struct Catalog<S> {
-    file: ReferenceFile<S>,
+    pub file: ReferenceFile<S>,
     verified: BTreeMap<u32, ValidatedSolid<S>>,
     pub digest: String,
     pub bytes: u64,
@@ -250,7 +293,36 @@ impl<S: Clone> Catalog<S> {
             ext: src.ext,
         })
     }
-    fn get<K: Kernel<Shape = S>>(&self, k: &K, i: u32) -> Result<ReferenceMember<S>> {
+    /// Only for supervisor-owned private snapshots, never user file paths.
+    /// Verify the descriptor without allocating a second full temporary copy.
+    pub fn from_snapshot<K: Kernel<Shape = S>>(
+        k: &K,
+        path: &Path,
+        expected: &str,
+        ext: &'static str,
+    ) -> Result<Self> {
+        let format = match ext {
+            "step" => Format::Step,
+            "brep" => Format::Brep,
+            _ => return Err(asset_error("invalid snapshot format")),
+        };
+        let (digest, bytes) = snapshot(path, None, 128 * MIB, None)?;
+        if digest != expected || bytes == 0 {
+            return Err(Error::new(
+                "E_ASSET_CHANGED",
+                "invalid private CAD snapshot",
+            ));
+        }
+        let file = k.read_reference(path, format).map_err(asset_error)?;
+        Ok(Self {
+            file,
+            verified: BTreeMap::new(),
+            digest,
+            bytes,
+            ext,
+        })
+    }
+    pub fn get<K: Kernel<Shape = S>>(&self, k: &K, i: u32) -> Result<ReferenceMember<S>> {
         if !(1..=self.file.members).contains(&i) {
             return Err(invalid(format!(
                 "reference member must be in 1..={}",
@@ -259,13 +331,27 @@ impl<S: Clone> Catalog<S> {
         }
         k.reference_member(&self.file, i).map_err(asset_error)
     }
+    pub fn is_verified(&self, i: u32) -> bool {
+        self.verified.contains_key(&i)
+    }
     pub fn solid<K: Kernel<Shape = S>>(&mut self, k: &K, i: u32) -> Result<ValidatedSolid<S>> {
         if let Some(solid) = self.verified.get(&i) {
             return Ok(solid.clone());
         }
         let item = self.get(k, i)?;
-        eligible(&item)?;
-        let solid = ValidatedSolid::check(k, item.shape, 0)?;
+        self.verify_member(k, i, &item)
+    }
+    pub fn verify_member<K: Kernel<Shape = S>>(
+        &mut self,
+        k: &K,
+        i: u32,
+        item: &ReferenceMember<S>,
+    ) -> Result<ValidatedSolid<S>> {
+        if let Some(solid) = self.verified.get(&i) {
+            return Ok(solid.clone());
+        }
+        eligible(item)?;
+        let solid = ValidatedSolid::check(k, item.shape.clone(), 0)?;
         self.verified.insert(i, solid.clone());
         Ok(solid)
     }
@@ -353,6 +439,11 @@ fn page<K: Kernel>(
         match checked {
             Ok(Some(solid)) => {
                 row["status"] = json!("verified");
+                row["forge_script"] = json!(format!(
+                    "external component_{i} = asset({}, member={i}, sha256=\"{}\")",
+                    json!(path),
+                    catalog.digest
+                ));
                 row["summary"] = json!(solid.summary());
                 row["validation"] = json!(solid.report());
                 if let Some(request) = detail.take() {

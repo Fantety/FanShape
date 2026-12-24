@@ -1,8 +1,10 @@
 mod analysis;
 mod assembly;
+mod assets;
 mod datum;
 mod diagnostic;
 mod external;
+mod layout;
 mod numeric;
 mod presentation;
 pub use presentation::Preview;
@@ -45,7 +47,10 @@ struct Part<S> {
 
 pub mod session;
 pub struct Engine<K: Kernel> {
-    kernel: K,
+    kernel: Rc<K>,
+    assets: BTreeMap<String, Rc<assets::Resolved<K::Shape>>>,
+    leaves: BTreeMap<String, assets::Leaf<K::Shape>>,
+    asset_report: BTreeMap<String, Json>,
     definitions: BTreeMap<String, Rc<Definition<K::Shape>>>,
     assembly: Option<assembly::Assembly>,
     datums: datum::Named,
@@ -58,7 +63,13 @@ pub struct Engine<K: Kernel> {
 }
 impl<K: Kernel> Engine<K> {
     pub fn new(kernel: K) -> Self {
+        Self::shared(Rc::new(kernel))
+    }
+    fn shared(kernel: Rc<K>) -> Self {
         Self {
+            assets: Default::default(),
+            leaves: Default::default(),
+            asset_report: Default::default(),
             kernel,
             definitions: BTreeMap::new(),
             assembly: None,
@@ -73,7 +84,7 @@ impl<K: Kernel> Engine<K> {
     /// Verify the runtime and exchange libraries without touching the active design.
     fn probe(&self) -> Result<Json> {
         let fail = |reason: KernelError| Error::new("E_KERNEL", reason.message);
-        let k = &self.kernel;
+        let k = self.kernel.as_ref();
         let blank = k.make(&Op::Box([5.; 3]), &[], 0).map_err(fail)?;
         let tool = k.make(&Op::Cylinder(1., 6.), &[], 0).map_err(fail)?;
         let solid = k
@@ -108,8 +119,26 @@ impl<K: Kernel> Engine<K> {
         Ok(json!(self.build(source, false)?))
     }
     fn build(&mut self, source: String, profile: bool) -> Result<BuildReport> {
+        let base = std::env::current_dir().map_err(external::asset_error)?;
+        let pins = session::assets::Pins::load(&source, &base, None, None, None, None)?;
+        self.project(source, profile, &mut assets::Loader::new(&pins.files()))
+    }
+    fn project(
+        &mut self,
+        source: String,
+        profile: bool,
+        loader: &mut assets::Loader<'_, K>,
+    ) -> Result<BuildReport> {
         let start = Timer::start(profile);
         let d = compile(source)?;
+        let refs = if d.source.contains("external") {
+            fanshape_lang::assets(&d.source)?
+        } else {
+            BTreeMap::new()
+        };
+        let mut assets = BTreeMap::new();
+        let mut asset_report = BTreeMap::new();
+        let mut leaves = BTreeMap::new();
         let mut timing = profile.then(|| profile::Build::new(start.ms()));
         let mut frames = datum::Reader::default();
         let mut bindings = datum::Bindings::default();
@@ -129,13 +158,40 @@ impl<K: Kernel> Engine<K> {
             let name = match step {
                 Step::Part(name) => name,
                 Step::Datum(call) => {
-                    bindings.prepare(&self.kernel, &mut frames, call, Some(&links))?;
+                    if !assets::bind_group(self.kernel.as_ref(), &mut frames, call, &assets)? {
+                        bindings.prepare(self.kernel.as_ref(), &mut frames, call, Some(&links))?;
+                    }
                     continue;
                 }
             };
             let began = Timer::start(profile);
             let expr = &d.parts[name];
             let key = std::ptr::from_ref(expr.call()?);
+            if let Some(reference) = refs.get(name) {
+                let previous = self.assets.get(name).filter(|r| r.id == reference.key());
+                let data = if let Some(old) = previous {
+                    old.clone()
+                } else {
+                    loader
+                        .resolve(self.kernel.clone(), reference)
+                        .map_err(|e| e.at(reference.line, name))?
+                };
+                let mut evidence = data.report.clone();
+                evidence["reference"] = json!(reference);
+                evidence["reused"] = json!(previous.is_some());
+                asset_report.insert(name.clone(), evidence);
+                if previous.is_none() {
+                    rebuilt.push(name.clone());
+                    reused.insert(name.clone(), 0);
+                }
+                if let Some(leaf) = data.leaves.get("") {
+                    let def = assets::definition(expr, &leaf.local);
+                    links.insert(key, def.clone());
+                    next.insert(name.clone(), def);
+                }
+                assets.insert(name.clone(), data);
+                continue;
+            }
             let binding_key = bindings.key(expr, &frames)?;
             let previous = self
                 .definitions
@@ -169,7 +225,7 @@ impl<K: Kernel> Engine<K> {
                     sketches: &sketches,
                     projection_depth: 0,
                     links: Some(&links),
-                    kernel: &self.kernel,
+                    kernel: self.kernel.as_ref(),
                     tags: BTreeMap::new(),
                     cache: build::cache::FeatureCache::new(
                         previous.map_or(&[], |p| p.features.as_slice()),
@@ -187,7 +243,7 @@ impl<K: Kernel> Engine<K> {
                 let geometry_ms = geometry.ms();
                 let validate = Timer::start(profile);
                 let line = expr.call()?.line;
-                let solid = ValidatedSolid::check(&self.kernel, shape, b.cache.count)
+                let solid = ValidatedSolid::check(self.kernel.as_ref(), shape, b.cache.count)
                     .map_err(|e| e.at(line, name))?;
                 let validation_ms = validate.ms();
                 let hits = b.cache.reused;
@@ -239,7 +295,6 @@ impl<K: Kernel> Engine<K> {
         let summary = if let Some(scene) = &assembly {
             let mut changed = vec![];
             for (name, instance) in &scene.instances {
-                let definition = &next[&instance.definition];
                 let unchanged = self
                     .assembly
                     .as_ref()
@@ -248,6 +303,46 @@ impl<K: Kernel> Engine<K> {
                         old.definition == instance.definition && old.pose == instance.pose
                     })
                     && !reused.contains_key(&instance.definition);
+                if let Some(group) = assets
+                    .get(&instance.definition)
+                    .filter(|a| !a.leaves.contains_key(""))
+                {
+                    if visible.len() + group.leaves.len() > 256 {
+                        return Err(Error::new("E_BUDGET", "maximum 256 visible leaves"));
+                    }
+                    for (child, local) in &group.leaves {
+                        let path = format!("{name}/{child}");
+                        let mut leaf = local.clone();
+                        leaf.pose = instance.pose.compose(local.pose);
+                        let part = if unchanged {
+                            self.parts[&path].clone()
+                        } else {
+                            changed.push(path.clone());
+                            Part {
+                                solid: self.place_timed(
+                                    &leaf.local.solid,
+                                    leaf.pose,
+                                    timing.as_mut(),
+                                )?,
+                                tags: leaf.local.tags.clone(),
+                                analysis: Default::default(),
+                            }
+                        };
+                        leaves.insert(path.clone(), leaf);
+                        visible.insert(path, part);
+                    }
+                    continue;
+                }
+                let definition = &next[&instance.definition];
+                let mut leaf = assets
+                    .get(&instance.definition)
+                    .map(|a| a.leaves[""].clone())
+                    .unwrap_or_else(|| {
+                        assets::Leaf::native(&instance.definition, &definition.local)
+                    });
+                leaf.pose = instance.pose;
+                leaf.definition = instance.definition.clone();
+                leaves.insert(name.clone(), leaf);
                 let part = if unchanged {
                     self.parts[name].clone()
                 } else {
@@ -265,17 +360,27 @@ impl<K: Kernel> Engine<K> {
                 };
                 visible.insert(name.clone(), part);
             }
+            changed.sort();
             Some(Box::new(
-                scene.summary(next.keys().cloned().collect(), changed),
+                scene.summary(d.parts.keys().cloned().collect(), changed),
             ))
         } else {
-            visible.extend(
-                next.iter()
-                    .map(|(name, def)| (name.clone(), def.local.clone())),
-            );
+            for (name, def) in &next {
+                if !refs.contains_key(name) {
+                    visible.insert(name.clone(), def.local.clone());
+                    leaves.insert(name.clone(), assets::Leaf::native(name, &def.local));
+                }
+            }
+
             None
         };
         // Publish geometry, assembly and source datums together; no partial scene survives.
+        if visible.len() > 256 && !assets.is_empty() {
+            return Err(Error::new("E_BUDGET", "maximum 256 visible leaves"));
+        }
+        self.assets = assets;
+        self.leaves = leaves;
+        self.asset_report = asset_report.clone();
         self.definitions = next;
         self.assembly = assembly;
         self.parts = visible;
@@ -296,8 +401,12 @@ impl<K: Kernel> Engine<K> {
         self.sources.edges.dedup();
         self.datum_warnings = datum_warnings.clone();
         Ok(BuildReport {
+            assets: asset_report.into(),
             profile: timing.map(|mut t| {
                 t.build_ms = start.ms();
+                if !refs.is_empty() {
+                    t.assets = Some(loader.profile());
+                }
                 json!(t)
             }),
             datum_warnings,
@@ -346,7 +455,8 @@ impl<K: Kernel> Engine<K> {
             t.placement_ms += start.ms();
         }
         let validate = Timer::start(timing.is_some());
-        let result = ValidatedSolid::check(&self.kernel, shape, local.report().feature_count);
+        let result =
+            ValidatedSolid::check(self.kernel.as_ref(), shape, local.report().feature_count);
         if let Some(t) = timing {
             t.validation_ms += validate.ms();
         }
@@ -394,18 +504,27 @@ impl<K: Kernel> Engine<K> {
     }
 
     pub fn inspect(&self, part: Option<&str>, lint: bool, query: Option<&Json>) -> Result<Json> {
-        self.inspect_query(part, lint, query.cloned().map(Query::parse).transpose()?)
+        self.inspect_query(
+            part,
+            &[],
+            lint,
+            query.cloned().map(Query::parse).transpose()?,
+        )
     }
-    fn inspect_query(&self, part: Option<&str>, lint: bool, query: Option<Query>) -> Result<Json> {
-        let k = &self.kernel;
+    fn inspect_query(
+        &self,
+        part: Option<&str>,
+        selection: &[String],
+        lint: bool,
+        query: Option<Query>,
+    ) -> Result<Json> {
+        let k = self.kernel.as_ref();
         let Some(q) = query else {
             let mut data = BTreeMap::new();
             let mut reports = BTreeMap::new();
-            if let Some(n) = part {
-                self.part(n)?;
-            }
+            let names = self.selection(part, selection)?;
             for (n, p) in &self.parts {
-                if part.is_none_or(|x| x == n) {
+                if names.binary_search(n).is_ok() {
                     let verified;
                     let solid = if lint {
                         verified = ValidatedSolid::check(
@@ -437,6 +556,40 @@ impl<K: Kernel> Engine<K> {
             return Err(invalid("use lint and query in separate requests"));
         }
         match q {
+            Query::Definition {
+                name,
+                child,
+                detail,
+            } => {
+                if part.is_some() {
+                    return Err(invalid("definition queries exclude world part filters"));
+                }
+                let q = Query::parse(detail)?;
+                if !q.is_shape() {
+                    return Err(invalid("expected a single-solid geometry query in detail"));
+                }
+                let p = self.definition_part(&name, child.as_deref())?;
+                let data = match q {
+                    Query::Features { .. }
+                    | Query::Adjacency { .. }
+                    | Query::Structure { .. }
+                    | Query::Relations { .. }
+                    | Query::Thickness { .. } => p.analysis.query(k, &p.solid, q, &name)?,
+                    _ => json!(query::shape(k, p.solid.shape(), q)?),
+                };
+                Ok(
+                    json!({"space":"part","definition":name,"child":child,"detail":data,"summary":p.solid.summary()}),
+                )
+            }
+            Query::Bom { hierarchical } => {
+                self.bom(&self.selection(part, selection)?, hierarchical)
+            }
+            Query::Assets { file: None } => {
+                Ok(json!({"assets":self.asset_report,"interfaces":self.datums}))
+            }
+            Query::Assets { .. } | Query::AssetDiff { .. } => {
+                Err(invalid("use session for file comparisons"))
+            }
             Query::Reference(_) => Err(invalid("reference requires an external file")),
             Query::Export(_) => Err(invalid("export checks require an external file")),
             Query::Path(request) => self.path_report(part, request),
@@ -481,22 +634,36 @@ impl<K: Kernel> Engine<K> {
                     .ok_or_else(|| invalid("motion requires an active assembly"))?
                     .motion(self, request)
             }
-            Query::Assembly {} => {
+            Query::Assembly { expanded } => {
                 let scene = self
                     .assembly
                     .as_ref()
                     .ok_or_else(|| invalid("no assembly; declare instance name=place(part)"))?;
                 if let Some(n) = part {
-                    self.part(n)?;
+                    self.selection(Some(n), &[])?;
                 }
-                Ok(scene.inspect(part))
-            }
-            Query::Scene {} => {
-                if let Some(n) = part {
-                    self.part(n)?;
+                let mut output = scene.inspect(part.map(|n| n.split('/').next().unwrap()));
+                if self.parts.keys().any(|n| n.contains('/')) && expanded != Some(false) {
+                    let mut groups = self.group_poses();
+                    groups.retain(|name, _| {
+                        part.is_none_or(|p| assets::matches(name, p) || assets::matches(p, name))
+                    });
+                    output["groups"] = json!(groups);
+                    output["relationships"] = json!(self.scoped_relationships(part));
+                    output["leaves"] = json!(
+                        self.leaves
+                            .iter()
+                            .filter(|(n, _)| part.is_none_or(|p| assets::matches(n, p)))
+                            .map(|(n, l)| (
+                                n,
+                                json!({"definition":l.definition,"pose":l.pose,"source":l.source})
+                            ))
+                            .collect::<BTreeMap<_, _>>()
+                    );
                 }
-                self.scene_inspect(part)
+                Ok(output)
             }
+            Query::Scene {} => self.scene_inspect(part, &self.selection(part, selection)?),
             Query::Distance { a, b } => {
                 if let Some(name) = part {
                     self.part(name)?;
@@ -557,17 +724,19 @@ impl<K: Kernel> Engine<K> {
     }
 
     pub fn export(&self, path: &Path, part: Option<&str>, view: &str, size: usize) -> Result<Json> {
-        self.export_timed(path, part, view, size, None, None)
+        self.export_timed(path, (part, &[]), view, size, None, None)
     }
     fn export_timed(
         &self,
         path: &Path,
-        part: Option<&str>,
+        filter: (Option<&str>, &[String]),
         view: &str,
         size: usize,
         preview: Option<&Preview>,
         mesh_ms: Option<&mut f64>,
     ) -> Result<Json> {
+        let (part, selection) = filter;
+        let names = self.selection(part, selection)?;
         let ext = path
             .extension()
             .and_then(|x| x.to_str())
@@ -577,14 +746,11 @@ impl<K: Kernel> Engine<K> {
             || (matches!(ext.as_str(), "step" | "stp")
                 && (self.parts.len() > 1 || self.assembly.is_some()))
         {
-            if let Some(name) = part {
-                self.part(name)?;
-            }
             let items = self
                 .parts
                 .iter()
                 .enumerate()
-                .filter(|(_, (name, _))| part.is_none_or(|p| p == name.as_str()))
+                .filter(|(_, (name, _))| names.binary_search(name).is_ok())
                 .map(|(i, (name, p))| fanshape_kernel::StyledShape {
                     name,
                     shape: p.solid.shape(),
@@ -606,13 +772,27 @@ impl<K: Kernel> Engine<K> {
             } else if ext == "fscene" {
                 self.write_scene(path, &items, part, mesh_ms)?;
             } else {
-                self.kernel
-                    .write_step_scene(&items, path)
-                    .map_err(|e| Error::new("E_EXPORT", e.message))?;
+                if items.iter().any(|p| p.name.contains('/')) {
+                    self.kernel
+                        .write_step_tree(&items, &self.group_poses(), path)
+                } else {
+                    self.kernel.write_step_scene(&items, path)
+                }
+                .map_err(|e| Error::new("E_EXPORT", e.message))?;
             }
             return Ok(json!({"path":path,"format":ext}));
         }
-        let shape = self.selected(part)?;
+        let shape = if names.len() == 1 {
+            self.selected(Some(&names[0]))?
+        } else {
+            let selected = names
+                .iter()
+                .map(|n| self.parts[n].solid.shape())
+                .collect::<Vec<_>>();
+            self.kernel
+                .make(&Op::Compound, &selected, 0)
+                .map_err(diagnostic::query_error)?
+        };
         match ext.as_str() {
             "step" | "stp" => self
                 .kernel

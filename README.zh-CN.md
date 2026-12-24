@@ -13,6 +13,7 @@ FanShape 是面向 AI Agent 的无界面参数化 CAD 工具。通过 Skill、�
 
 - **零件建模**：约束草图、拉伸、旋转、扫掠、放样、布尔运算、开孔、倒角、圆角。
 - **装配**：零件定位、配合约束、自由度分析、干涉检查、运动采样。
+- **[持久化外部模型](docs/Agent.md#持久化外部模型)**：锁定 STEP/BREP 成员或刚性子项目，按基准配合、比较版本、统计 BOM、迁移项目。试运行 `fanshape eval examples/paired-units.iforge --bundle delivered --json`。
 - **测量与检查**：尺寸、面积、体积、几何有效性。支持对活动零件和外部 STEP/BREP 文件[只读分析](docs/Agent.md#结构理解与配套设计)，提取同轴段、孔系、对称与重复结构，复测局部壁厚。
 - **[跨模型检查](docs/Agent.md#跨模型空间检查)**：分页读取含独立壳体的 STEP/BREP，临时对齐已验证成员、零件或实例，批量检查干涉与所需净距，不导入外部对象。见 `fanshape spec --topic reference`。
 - **[路径分析](docs/Agent.md#临时运动与路径几何)**：无需运动副，按平移、转动或指定姿态采样检查净距；分析路径弯曲半径、截面标架和扫掠件邻近间隙。见 `fanshape spec --topic paths`。

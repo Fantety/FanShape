@@ -1,3 +1,5 @@
+mod assets;
+pub use assets::{Asset, assets};
 mod parser;
 mod registry;
 mod schedule;
@@ -146,6 +148,7 @@ pub fn invalid(s: impl Into<String>) -> Error {
 }
 #[derive(Debug, Clone, PartialEq)]
 pub enum Value {
+    Text(String),
     Num(f64),
     Symbol(String),
     List(Arc<Vec<Value>>),
@@ -175,6 +178,13 @@ impl Value {
             self.output(),
             Some(registry::Output::Solid | registry::Output::Feature)
         )
+    }
+    pub fn text(&self) -> Result<&str> {
+        if let Self::Text(s) = self {
+            Ok(s)
+        } else {
+            Err(invalid("expected a string"))
+        }
     }
     pub fn num(&self) -> Result<f64> {
         if let Self::Num(n) = self {
@@ -353,6 +363,7 @@ impl<'a> Graph<'a> {
     fn eval_inner(&mut self, e: &Expr) -> Result<Value> {
         match &e.kind {
             Kind::Name(s) => self.resolve(s),
+            Kind::Text(s) => Ok(Value::Text(s.clone())),
             Kind::Number(n) => finite(*n),
             Kind::List(v) => Ok(Value::List(Arc::new(
                 v.iter().map(|x| self.eval(x)).collect::<Result<_>>()?,
@@ -462,9 +473,9 @@ impl<'a> Graph<'a> {
             if mapped.contains_key(key) {
                 return Err(invalid(format!("{n}: duplicate argument {key}")));
             }
-            if matches!(n, "datum_plane" | "datum_axis")
+            if matches!(n, "datum_plane" | "datum_axis" | "datum_child")
                 && key == "part"
-                && !matches!(&expr.kind, Kind::Name(s) if self.defs.get(s).is_some_and(|d| d.decl == "part"))
+                && !matches!(&expr.kind, Kind::Name(s) if self.defs.get(s).is_some_and(|d| matches!(d.decl.as_str(), "part"|"external")))
             {
                 return Err(Error::new(
                     "E_DEPENDENCY",
@@ -523,6 +534,20 @@ impl<'a> Graph<'a> {
             mapped.insert(key.into(), v);
         }
         op.check(&mapped)?;
+        if n.starts_with("mate_") {
+            let has = |key: &str| mapped.contains_key(key);
+            if has("fa") || has("fb") {
+                if !has("fa") || !has("fb") || ["pa", "pb", "da", "db"].into_iter().any(has) {
+                    return Err(invalid(
+                        "use fa and fb together instead of point/direction arguments",
+                    ));
+                }
+            } else if !matches!(n, "mate_point" | "mate_distance")
+                && (!has("da") || (n != "mate_offset" && !has("db")))
+            {
+                return Err(invalid("expected local directions or paired fa and fb"));
+            }
+        }
         if n == "datum" {
             let space = mapped
                 .get("space")
@@ -533,7 +558,9 @@ impl<'a> Graph<'a> {
             match (space, owner) {
                 ("world" | "consumer_defined", None) => (),
                 ("part" | "instance", Some(name)) => {
-                    if !self.defs.get(name).is_some_and(|d| d.decl == space) {
+                    if !self.defs.get(name).is_some_and(|d| {
+                        d.decl == space || (space == "part" && d.decl == "external")
+                    }) {
                         return Err(Error::new(
                             "E_DEPENDENCY",
                             format!("expected {space} owner: {name}"),
@@ -577,6 +604,9 @@ impl<'a> Graph<'a> {
 }
 /// Resolve only the requested draft. No part or committed design is needed.
 pub fn sketch_draft(source: &str, name: &str) -> Result<Value> {
+    Ok(sketch_inputs(source, name)?.0)
+}
+pub fn sketch_inputs(source: &str, name: &str) -> Result<(Value, BTreeMap<String, Value>)> {
     let defs = parser::parse(source)?;
     if !defs.get(name).is_some_and(|d| d.decl == "let") {
         return Err(invalid(format!("expected let {name} = sketch(...)")));
@@ -593,10 +623,16 @@ pub fn sketch_draft(source: &str, name: &str) -> Result<Value> {
     ) {
         return Err(invalid("expected a sketch or selected region"));
     }
-    Ok(value)
+    let external = graph
+        .done
+        .into_iter()
+        .filter(|(key, _)| defs[key].decl == "external")
+        .collect();
+    Ok((value, external))
 }
 pub fn compile(source: String) -> Result<Design> {
     let defs = parser::parse(&source)?;
+    assets::validate(&defs)?;
     let mut g = Graph::new(&defs);
     let mut params = Params::new();
     let mut parts = BTreeMap::new();
@@ -612,6 +648,9 @@ pub fn compile(source: String) -> Result<Design> {
         match d.decl.as_str() {
             "param" => {
                 params.insert(key.clone(), v.num().map_err(|e| e.at(d.expr.line, key))?);
+            }
+            "external" => {
+                parts.insert(key.clone(), v);
             }
             "part" => {
                 if !v.is_solid() {
@@ -643,7 +682,9 @@ pub fn compile(source: String) -> Result<Design> {
                 let kind = if instance { "part" } else { "instance" };
                 for field in refs {
                     let name = call.arg(field)?.symbol()?;
-                    if !defs.get(name).is_some_and(|def| def.decl == kind) {
+                    if !defs.get(name).is_some_and(|def| {
+                        def.decl == kind || (kind == "part" && def.decl == "external")
+                    }) {
                         return Err(
                             Error::new("E_DEPENDENCY", format!("expected {kind}: {name}"))
                                 .at(d.expr.line, key),
@@ -679,7 +720,7 @@ pub fn compile(source: String) -> Result<Design> {
         }
     }
     mates.sort_by_key(|(key, _)| defs[key].expr.span.start);
-    if parts.is_empty() {
+    if parts.is_empty() || (instances.is_empty() && parts.values().all(|v| !v.is_solid())) {
         return Err(invalid("declare at least one part"));
     }
     Ok(Design {

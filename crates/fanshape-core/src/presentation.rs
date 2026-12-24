@@ -8,7 +8,7 @@ use fanshape_kernel::{
 use fanshape_lang::{Error, Result, invalid};
 use fanshape_render::Display;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value as Json, json};
+use serde_json::json;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::File,
@@ -25,6 +25,7 @@ pub struct Preview {
     span: Option<f64>,
     isolate: BTreeSet<String>,
     hide: BTreeSet<String>,
+    explode: Option<f64>,
     ghost: BTreeSet<String>,
     colors: BTreeMap<String, [u8; 3]>,
     offsets: BTreeMap<String, P>,
@@ -58,6 +59,9 @@ impl Preview {
         Ok(Some((dir, up)))
     }
     pub(crate) fn validate(&self, view: &str) -> Result<()> {
+        if self.explode.is_some_and(|v| !(0.0..=1e9).contains(&v)) {
+            return Err(invalid("explode must be a nonnegative distance in mm"));
+        }
         if self.camera()?.is_some() && view != "quad" {
             return Err(invalid("omit named view when using preview.direction"));
         }
@@ -93,10 +97,12 @@ impl Preview {
         }
         Ok(())
     }
-    fn visible(&self, name: &str) -> bool {
-        !self.hide.contains(name) && (self.isolate.is_empty() || self.isolate.contains(name))
+    pub(crate) fn visible(&self, name: &str) -> bool {
+        !self.hide.iter().any(|n| crate::assets::matches(name, n))
+            && (self.isolate.is_empty()
+                || self.isolate.iter().any(|n| crate::assets::matches(name, n)))
     }
-    fn select<S>(&self, items: &mut Vec<StyledShape<'_, S>>) -> Result<()> {
+    pub(crate) fn select<S>(&self, items: &mut Vec<StyledShape<'_, S>>) -> Result<()> {
         let names = items.iter().map(|i| i.name).collect::<BTreeSet<_>>();
         for name in self
             .hide
@@ -106,7 +112,7 @@ impl Preview {
             .chain(self.colors.keys())
             .chain(self.offsets.keys())
         {
-            if !names.contains(name.as_str()) {
+            if !names.iter().any(|n| crate::assets::matches(n, name)) {
                 return Err(invalid(format!(
                     "unknown preview object in selection: {name}"
                 )));
@@ -134,6 +140,9 @@ impl<K: Kernel> Engine<K> {
         mesh_ms: Option<&mut f64>,
     ) -> Result<()> {
         preview.validate(view)?;
+        if preview.explode.is_some_and(|v| !(0.0..=1e9).contains(&v)) {
+            return Err(invalid("explode must be a nonnegative distance in mm"));
+        }
         preview.select(&mut items)?;
         let timer = Timer::start(mesh_ms.is_some());
         let mut meshes = items
@@ -144,8 +153,26 @@ impl<K: Kernel> Engine<K> {
         if let Some(ms) = mesh_ms {
             *ms = timer.ms();
         }
-        for (mesh, p) in meshes.iter_mut().zip(&items) {
-            if let Some(&delta) = preview.offsets.get(p.name) {
+        let labels = items
+            .iter()
+            .map(|p| (p.name, p.rgb, self.parts[p.name].solid.summary().centroid))
+            .collect::<Vec<_>>();
+        preview.draw(path, &labels, &mut meshes, view, size)
+    }
+}
+impl Preview {
+    pub(crate) fn draw(
+        &self,
+        path: &Path,
+        items: &[(&str, [u8; 3], P)],
+        meshes: &mut [Vec<Triangle>],
+        view: &str,
+        size: usize,
+    ) -> Result<()> {
+        let preview = self;
+        let offsets = preview.displacements(items.iter().map(|p| (p.0, p.2)));
+        for (mesh, p) in meshes.iter_mut().zip(items) {
+            if let Some(&delta) = offsets.get(p.0) {
                 for point in mesh.iter_mut().flatten() {
                     *point = along(*point, delta, 1.);
                 }
@@ -153,11 +180,17 @@ impl<K: Kernel> Engine<K> {
         }
         let layers = meshes
             .iter()
-            .zip(&items)
+            .zip(items)
             .map(|(mesh, p)| {
                 (
                     mesh.as_slice(),
-                    preview.colors.get(p.name).copied().unwrap_or(p.rgb),
+                    preview
+                        .colors
+                        .iter()
+                        .filter(|(n, _)| crate::assets::matches(p.0, n))
+                        .max_by_key(|(n, _)| n.len())
+                        .map(|(_, c)| *c)
+                        .unwrap_or(p.1),
                 )
             })
             .collect::<Vec<_>>();
@@ -171,45 +204,49 @@ impl<K: Kernel> Engine<K> {
             markers: &preview.markers,
             ghost: items
                 .iter()
-                .map(|p| preview.ghost.contains(p.name))
+                .map(|p| preview.ghost.iter().any(|n| crate::assets::matches(p.0, n)))
                 .collect(),
         };
         fanshape_render::png_display(path, &layers, view, size, &display).map_err(error)
     }
-
+}
+impl<K: Kernel> Engine<K> {
     pub(super) fn write_scene(
         &self,
         path: &Path,
         items: &[StyledShape<'_, K::Shape>],
-        part: Option<&str>,
+        _part: Option<&str>,
         mut mesh_ms: Option<&mut f64>,
     ) -> Result<()> {
         #[derive(Serialize)]
         struct Object<'a> {
             name: &'a str,
             definition: &'a str,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            parent: Option<&'a str>,
             object_to_world: Frame,
             color_rgb: [u8; 3],
             summary: &'a ShapeSummary,
             triangles: &'a [Triangle],
         }
-        let identity = Frame::new([0.; 3], [1., 0., 0.], [0., 1., 0.]).expect("identity frame");
-        let mut relationships = self
-            .assembly
-            .as_ref()
-            .map_or_else(|| json!([]), |s| s.relationships(part));
-        // A focused export must not contain dangling relation endpoints.
-        if let Some(name) = part
-            && let Json::Array(rows) = &mut relationships
-        {
-            rows.retain(|r| {
-                r["endpoints"]
-                    .as_array()
-                    .is_some_and(|ends| ends.iter().all(|e| e == name))
-            });
-        }
+        let nested = items.iter().any(|p| p.name.contains('/'));
+        let version = if nested { 2 } else { 1 };
+        let relationships = json!(
+            self.relationships()
+                .into_iter()
+                .filter(|r| r["endpoints"].as_array().unwrap().iter().all(|e| items
+                    .iter()
+                    .any(|p| crate::assets::matches(p.name, e.as_str().unwrap()))))
+                .collect::<Vec<_>>()
+        );
         let mut writer = BufWriter::new(File::create(path).map_err(error)?);
-        write!(writer,"{{\"schema\":\"fanshape.render_scene.v1\",\"units\":\"mm\",\"handedness\":\"right\",\"up\":\"z\",\"geometry_space\":\"world\",\"mesh_tolerance_mm\":{MESH_TOL},\"relationships\":{relationships},\"objects\":[").map_err(error)?;
+        write!(writer,"{{\"schema\":\"fanshape.render_scene.v{version}\",\"units\":\"mm\",\"handedness\":\"right\",\"up\":\"z\",\"geometry_space\":\"world\",\"mesh_tolerance_mm\":{MESH_TOL},\"relationships\":{relationships},").map_err(error)?;
+        if nested {
+            let mut groups = self.group_poses();
+            groups.retain(|name, _| items.iter().any(|p| crate::assets::matches(p.name, name)));
+            write!(writer, "\"groups_to_world\":{},", json!(groups)).map_err(error)?;
+        }
+        write!(writer, "\"objects\":[").map_err(error)?;
         // Serialize one occurrence at a time; no full scene JSON tree or mesh IPC.
         let mut count = 0;
         for (i, p) in items.iter().enumerate() {
@@ -229,11 +266,16 @@ impl<K: Kernel> Engine<K> {
             {
                 return Err(error("invalid scene mesh"));
             }
-            let instance = self.assembly.as_ref().and_then(|a| a.instances.get(p.name));
+            let leaf = &self.leaves[p.name];
             let object = Object {
                 name: p.name,
-                definition: instance.map_or(p.name, |inst| inst.definition.as_str()),
-                object_to_world: instance.map_or(identity, |inst| inst.pose),
+                definition: &leaf.definition,
+                parent: nested.then(|| {
+                    p.name
+                        .rsplit_once('/')
+                        .map_or("world", |(parent, _)| parent)
+                }),
+                object_to_world: leaf.pose,
                 color_rgb: p.rgb,
                 summary: self.parts[p.name].solid.summary(),
                 triangles: &triangles,
@@ -245,5 +287,56 @@ impl<K: Kernel> Engine<K> {
         }
         writer.write_all(b"]}\n").map_err(error)?;
         writer.flush().map_err(error)
+    }
+}
+
+impl Preview {
+    fn displacements<'a>(&self, points: impl Iterator<Item = (&'a str, P)>) -> BTreeMap<String, P> {
+        let points = points.collect::<Vec<_>>();
+        let mut centers: BTreeMap<&str, (P, usize)> = BTreeMap::new();
+        for &(name, point) in &points {
+            for n in std::iter::once("")
+                .chain(name.match_indices('/').map(|(i, _)| &name[..i]))
+                .chain(std::iter::once(name))
+            {
+                let (sum, count) = centers.entry(n).or_default();
+                *sum = along(*sum, point, 1.);
+                *count += 1;
+            }
+        }
+        let center = |n: &str| {
+            let (sum, count) = centers[n];
+            sum.map(|v| v / count as f64)
+        };
+        points
+            .into_iter()
+            .enumerate()
+            .map(|(i, (name, _))| {
+                let mut delta = [0.; 3];
+                let mut parent = "";
+                for child in name
+                    .match_indices('/')
+                    .map(|(j, _)| &name[..j])
+                    .chain(std::iter::once(name))
+                {
+                    if let Some(mm) = self.explode
+                        && centers[parent].1 > centers[child].1
+                    {
+                        let angle = std::f64::consts::TAU * i as f64 / centers[""].1 as f64;
+                        let dir = unit(along(center(child), center(parent), -1.)).unwrap_or([
+                            angle.cos(),
+                            angle.sin(),
+                            0.,
+                        ]);
+                        delta = along(delta, dir, mm);
+                    }
+                    if let Some(offset) = self.offsets.get(child) {
+                        delta = along(delta, *offset, 1.)
+                    }
+                    parent = child;
+                }
+                (name.to_owned(), delta)
+            })
+            .collect()
     }
 }

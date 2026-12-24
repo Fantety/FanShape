@@ -12,6 +12,8 @@ use std::{
     process::{Child, ChildStdout, Command, Stdio},
 };
 const EXE: &str = env!("CARGO_BIN_EXE_fanshape");
+#[path = "workflow/assets.rs"]
+mod assets;
 #[path = "workflow/export.rs"]
 mod export;
 #[path = "workflow/paths.rs"]
@@ -23,6 +25,21 @@ mod profile;
 #[path = "workflow/reference.rs"]
 mod reference;
 const SOURCE: &str = "# 参数保留\r\nparam t = 2*3 # mm\r\nlet h=t+1\r\npart a=box(32,20,h) | hole(d=5)\r\npart b=cyl(4,5,at=(50,0,0))\r\n";
+// File indexers can briefly open a freshly written STEP without delete sharing.
+// Only retry Windows sharing violations; a retained CAD handle must still fail.
+fn remove_fixture(path: std::path::PathBuf) {
+    let mut waits = [10, 25, 50, 100, 200].into_iter();
+    loop {
+        match fs::remove_file(&path) {
+            Ok(()) => break,
+            Err(e) if cfg!(windows) && e.raw_os_error() == Some(32) && waits.len() != 0 => {
+                std::thread::sleep(std::time::Duration::from_millis(waits.next().unwrap()));
+            }
+            Err(e) => panic!("cannot remove {}: {e}", path.display()),
+        }
+    }
+    assert!(!path.try_exists().unwrap());
+}
 struct Mcp {
     child: Child,
     reader: BufReader<ChildStdout>,
@@ -1381,7 +1398,7 @@ fn read_machined_insert_and_size_an_independent_guide() {
         let report: Json = serde_json::from_slice(&cli.stdout).unwrap();
         assert_eq!(report["features"][0], slot);
         assert_eq!(report["total"], 1);
-        fs::remove_file(root.join(path)).unwrap();
+        remove_fixture(root.join(path));
     }
     // Use measured diameter and cap centers to verify clearance at both limits.
     let centers = slot["centers"].as_array().unwrap();
@@ -1569,7 +1586,7 @@ fn measured_elliptic_window_drives_colored_fixture_without_external_dependency()
     assert_eq!(inner.len(), 1);
     let port = inner[0];
     let measured = &graph["members"][0]["summary"];
-    fs::remove_file(dir.path().join("sample.step")).unwrap();
+    remove_fixture(dir.path().join("sample.step"));
     let fixture = include_str!("../../../examples/elliptic-fixture.iforge");
     let fit = m.call(
         "eval",
@@ -2044,7 +2061,7 @@ fn structure_drives_independent_mates_after_exchange_and_worker_loss() {
                     );
                 }
             }
-            fs::remove_file(root.join(file)).unwrap();
+            remove_fixture(root.join(file));
             let reload = m.call(
                 "eval",
                 json!({"file":"mate.iforge","set":{"gap":0.5},"out":["edited.step"]}),

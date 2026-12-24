@@ -31,7 +31,7 @@ cargo build --locked --offline
 
 [原生桥](../native/occt-bridge/src/bridge.cpp) 保留两个 ABI 入口，V1 在边界转换操作名，V2 直接分发编号。`operations.cpp`、`inspection.cpp`、`topology.cpp`、`overlay.cpp` 和 `sections.cpp` 分别编译。Rust 的操作枚举由同一份 `operations.inc` 生成。[适配器](../crates/fanshape-occt/src/bridge.rs) 把状态码转换为 `KernelErrorKind`，核心的 [diagnostic.rs](../crates/fanshape-core/src/diagnostic.rs) 将其映射为业务错误码，诊断文案不参与分类。
 
-[会话](../crates/fanshape-core/src/session.rs) 将构建、检查、历史和导出分开处理。`Query` 在工具入口解析，设计与外部文件共用几何查询逻辑。`Request` 与 `Response` 是进程内部协议，不是公开工具 JSON。监督进程先核对响应类别，构建成功时还核对 `BuildReport` 中的零件、校验和重建列表，再更新重放源。会话将当前源和类型化摘要一起替换；历史和检查点只保存源快照，不保存内核句柄。只读工具输出不用于恢复模型状态。
+[会话](../crates/fanshape-core/src/session.rs) 将构建、检查、历史和导出分开处理。`Query` 在工具入口解析，设计与外部文件共用几何查询逻辑。`Request` 与 `Response` 是进程内部协议，不是公开工具 JSON。监督进程先核对响应类别，构建成功时还核对 `BuildReport` 中的零件、校验和重建列表，再更新重放源。会话将当前源和类型化摘要一起替换；历史和检查点保存源、基准目录和按摘要共享的临时依赖快照引用，不保存内核句柄。主进程核对字节并按修订持有快照，隔离 Worker 只接收路径；候选试构建与布局请求不更新恢复源。最后一个引用释放时清理字节。只读工具输出不用于恢复模型状态。
 
 精确测量关闭三角网格路径。渲染网格的线性偏差设为 0.05 mm。选择器数值相等使用 10⁻⁶ 的绝对容差。回归比较基础尺寸的绝对误差 0.001 mm 和面积、体积的相对误差 10⁻⁶。
 
@@ -40,6 +40,10 @@ cargo build --locked --offline
 提交前检查单实体、重复引用、游离拓扑、边使用次数、壳闭合、B-Rep 有效性、自交和测量一致性。机械加工另检查入口、刀具残留、盲切底面与沉孔台肩。相互分离的切削实例最多每 32 个合并处理，重叠风险较高时按顺序计算。每个零件最多展开 4096 个几何表达式，另有 32768 个成本单位，包含原生操作、输入数量、阵列实例和拓扑规模。
 
 CLI 和 MCP 共用 `Session`。主进程保存源文件和修订，在同一可执行程序的隐藏子进程内运行建模。双方通过 Windows 本地命名管道或 Unix socket pair 传递长度前缀 JSON 帧，不占用 MCP 标准输出。Windows Job Object 限制私有提交内存，Linux 的 `RLIMIT_AS` 限制虚拟地址空间，macOS 每 50 ms 检测 Worker 常驻内存并在超限时退出（不是硬性分配上限）。默认 2048 MiB。用 `FANSHAPE_MEMORY_MB` 指定 128 至 65536 MiB，超出范围使用默认值。无法建立限制时返回 `E_KERNEL`。每次请求默认限时 60 秒，可用环境变量 `FANSHAPE_TIMEOUT_MS` 调整。子进程异常或超时会触发恢复，重放最后提交的源。失败请求交由调用方处理。进程隔离用于故障恢复，文件访问仍使用当前系统账户。
+
+## 外部资产回归
+
+`cargo test --offline -p fanshape-cli --test workflow assets::` 使用实际 CLI/MCP、OCCT、临时文件和隔离进程测试升级、失败恢复、跨项目迁移、刚性层级、运动、只读投影、BOM 和轻量布局。另跑 `reference::` 的混合拓扑样例。`tests/verify.ps1` 对解压后的两个发行包执行目录迁移、独立 STEP 回读和布局预览。锁定示例的换行由 `.gitattributes` 固定；更改 `examples/locating-unit.iforge` 后须显式重算父文件摘要。见[外部资产基准](../benchmarks/README.md#外部资产基准)。
 
 ## 回归与打包
 

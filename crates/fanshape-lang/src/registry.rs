@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Output {
+    External,
     Solid,
     Feature,
     Profile,
@@ -26,6 +27,8 @@ pub(super) enum Output {
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Input {
+    Text,
+    Geometry,
     Num,
     Comparable,
     Symbol,
@@ -91,6 +94,7 @@ impl Parameter {
     pub fn mismatch(&self, op: &Operation, value: Option<&Value>) -> super::Error {
         let actual = match value {
             None => "missing".to_owned(),
+            Some(Value::Text(_)) => "string".into(),
             Some(Value::Num(_)) => "number".into(),
             Some(Value::Symbol(s)) => format!("symbol {}", s.chars().take(48).collect::<String>()),
             Some(Value::List(items))
@@ -149,6 +153,8 @@ impl Parameter {
                     _ => "(0,0,1)",
                 },
             ),
+            Text => ("quoted string", r#""part.step""#),
+            Geometry => ("solid or external definition", "component"),
             Solid => ("solid", "box(8,6,2)"),
             Profile => ("profile, sketch or region", "circle(2)"),
             SweepProfile => ("profile, sketch, region or list of stations", "circle(2)"),
@@ -193,6 +199,8 @@ impl Parameter {
             Flag => matches!(v,Value::Symbol(s) if matches!(s.as_str(),"true"|"false")),
             Axis => matches!(v,Value::Symbol(s) if matches!(s.as_str(),"x"|"y"|"z")),
             Depth => matches!(v, Value::Num(_)) || matches!(v,Value::Symbol(s) if s=="through"),
+            Text => matches!(v, Value::Text(_)),
+            Geometry => v.is_solid() || v.output() == Some(Output::External),
             Solid => v.is_solid(),
             Profile => matches!(
                 v.output(),
@@ -295,14 +303,17 @@ macro_rules! op {
     };
 }
 const OPS: &[Operation] = &[
+    op!(assets, asset => External; path: Text, member: Num OneOf, sha256: Text, part: Text OneOf, assembly: Flag OneOf),
+    op!(assembly, mate_distance => Mate; a: Symbol, b: Symbol, value: Num, pa: Triple Optional, pb: Triple Optional, fa: Datum Optional, fb: Datum Optional),
+    op!(assembly, mate_frame => Mate; a: Symbol, b: Symbol, fa: Datum, fb: Datum),
     op!(assembly, place => Instance; part: Symbol, at: Triple Optional, axis: Direction Optional, angle: Num Optional, frame: Datum Optional),
     op!(assembly, ground => Mate; a: Symbol),
-    op!(assembly, mate_point => Mate; a: Symbol, b: Symbol, pa: Triple Optional, pb: Triple Optional),
-    op!(assembly, mate_plane => Mate; a: Symbol, b: Symbol, da: Direction, db: Direction, pa: Triple Optional, pb: Triple Optional, offset: Num Optional, flip: Flag Optional),
-    op!(assembly, mate_axis => Mate; a: Symbol, b: Symbol, da: Direction, db: Direction, pa: Triple Optional, pb: Triple Optional, flip: Flag Optional),
-    op!(assembly, mate_parallel => Mate; a: Symbol, b: Symbol, da: Direction, db: Direction, flip: Flag Optional),
-    op!(assembly, mate_angle => Mate; a: Symbol, b: Symbol, da: Direction, db: Direction, value: Num),
-    op!(assembly, mate_offset => Mate; a: Symbol, b: Symbol, da: Direction, value: Num, pa: Triple Optional, pb: Triple Optional),
+    op!(assembly, mate_point => Mate; a: Symbol, b: Symbol, pa: Triple Optional, pb: Triple Optional, fa: Datum Optional, fb: Datum Optional),
+    op!(assembly, mate_plane => Mate; a: Symbol, b: Symbol, da: Direction Optional, db: Direction Optional, pa: Triple Optional, pb: Triple Optional, offset: Num Optional, flip: Flag Optional, fa: Datum Optional, fb: Datum Optional),
+    op!(assembly, mate_axis => Mate; a: Symbol, b: Symbol, da: Direction Optional, db: Direction Optional, pa: Triple Optional, pb: Triple Optional, flip: Flag Optional, fa: Datum Optional, fb: Datum Optional),
+    op!(assembly, mate_parallel => Mate; a: Symbol, b: Symbol, da: Direction Optional, db: Direction Optional, flip: Flag Optional, fa: Datum Optional, fb: Datum Optional),
+    op!(assembly, mate_angle => Mate; a: Symbol, b: Symbol, da: Direction Optional, db: Direction Optional, value: Num, fa: Datum Optional, fb: Datum Optional),
+    op!(assembly, mate_offset => Mate; a: Symbol, b: Symbol, da: Direction Optional, value: Num, pa: Triple Optional, pb: Triple Optional, fa: Datum Optional, fb: Datum Optional),
     op!(motion, revolute => Mate; a: Symbol, b: Symbol, fa: Datum Optional, fb: Datum Optional, angle: Num Optional, angle_limit: List Optional),
     op!(motion, prismatic => Mate; a: Symbol, b: Symbol, fa: Datum Optional, fb: Datum Optional, travel: Num Optional, travel_limit: List Optional),
     op!(motion, cylindrical => Mate; a: Symbol, b: Symbol, fa: Datum Optional, fb: Datum Optional, angle: Num Optional, travel: Num Optional, angle_limit: List Optional, travel_limit: List Optional),
@@ -323,7 +334,7 @@ const OPS: &[Operation] = &[
         references: List Optional),
     op!(sketches, project => Projection; id: Symbol, source: Sketch, member: Symbol),
     op!(sketches, project_boundary => Projection; id: Symbol, source: Sketch, member: Symbol),
-    op!(sketches, project_edge => Projection; id: Symbol, source: Solid, selector: Selector),
+    op!(sketches, project_edge => Projection; id: Symbol, source: Geometry, selector: Selector),
     op!(sketches, pt => Point; id: Symbol, x: Num, y: Num),
     op!(sketches, segment => Curve; id: Symbol, a: Symbol, b: Symbol,
         construction: Flag Optional),
@@ -373,8 +384,9 @@ const OPS: &[Operation] = &[
     op!(profiles, arc => Segment; mid: List, end: List),
     op!(profiles, line => Segment; end: List),
     op!(profiles, datum => Datum; origin: Triple, u: Direction Optional, v: Direction Optional, space: Symbol Optional, owner: Symbol Optional),
-    op!(profiles, datum_plane => Datum; part: Solid, selector: FaceSelector, u: Direction Optional),
-    op!(profiles, datum_axis => Datum; part: Solid, selector: FaceSelector, u: Direction Optional),
+    op!(assets, datum_child => Datum; part: Geometry, name: Text),
+    op!(profiles, datum_plane => Datum; part: Geometry, selector: FaceSelector, u: Direction Optional, child: Text Optional),
+    op!(profiles, datum_axis => Datum; part: Geometry, selector: FaceSelector, u: Direction Optional, child: Text Optional),
     op!(profiles, datum_relative => Datum; base: Datum, offset: Triple Optional, axis: Direction Optional, angle: Num Optional),
     op!(profiles, datum_align => Datum; local: Datum, target: Datum),
     op!(profiles, section => Section; profile: Profile, frame: Datum Optional,

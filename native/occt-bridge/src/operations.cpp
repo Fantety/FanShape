@@ -45,6 +45,7 @@
 #include <cmath>
 
 #include <memory>
+#include <map>
 #include <sstream>
 // Only carry surviving descendants. Never persist a positional edge index.
 Shape history(BRepBuilderAPI_MakeShape &op, const Shape &src, unsigned tag,
@@ -404,7 +405,7 @@ void dispatch(Reply *res, Operation op, const Shape *const *input, size_t n,
     GProp_GProps g;
     BRepGProp::LinearProperties(sec.Shape(), g);
     data = {double(indexOf(sec.Shape(), TopAbs_EDGE).Extent()), g.Mass()};
-  } else if (op == Operation::step_scene) {
+  } else if (op == Operation::step_scene || op == Operation::step_tree) {
     // One fresh label per *occurrence*. The bodies already have their solved
     // world poses. Keep the location on the component, not the product.
     check(path && n && n <= count / 5, "invalid STEP scene");
@@ -413,6 +414,7 @@ void dispatch(Reply *res, Operation op, const Shape *const *input, size_t n,
     const auto colors = XCAFDoc_DocumentTool::ColorTool(doc->Main());
     const auto root = shapes->NewShape();
     TDataStd_Name::Set(root, "FanShape");
+    std::map<std::string, TDF_Label> groups;
     size_t cursor = 0;
     auto integer = [&](double max) {
       const auto x = v(cursor++);
@@ -439,11 +441,42 @@ void dispatch(Reply *res, Operation op, const Shape *const *input, size_t n,
       // transfer map. Copy topology only; leave analytic geometry shared.
       BRepBuilderAPI_Copy local(body.Located(TopLoc_Location()), false, false);
       shapes->SetShape(item, local.Shape());
-      const TCollection_ExtendedString label(name.c_str(), true);
+      // Group transforms arrive in world space. XCAF components instead
+      // need the local transform relative to the immediately enclosing group.
+      TopLoc_Location parentWorld;
+      auto parent = root;
+      size_t start = 0;
+      for (auto sep = name.find('/'); op == Operation::step_tree && sep != std::string::npos;
+           sep = name.find('/', start)) {
+        const auto prefix = name.substr(0, sep);
+        check(sep > start && sep + 1 < name.size() && count - cursor >= 12,
+              "invalid STEP tree path or transform");
+        const auto j = cursor;
+        cursor += 12;
+        gp_Trsf t;
+        t.SetValues(v(j+3), v(j+6), v(j+9), v(j), v(j+4), v(j+7), v(j+10),
+                    v(j+1), v(j+5), v(j+8), v(j+11), v(j+2));
+        check(!t.IsNegative() && std::abs(t.ScaleFactor() - 1) < 1e-12,
+              "invalid STEP assembly transform");
+        const TopLoc_Location world(t);
+        auto found = groups.find(prefix);
+        if (found == groups.end()) {
+          const auto group = shapes->NewShape();
+          const TCollection_ExtendedString title(name.substr(start, sep-start).c_str(), true);
+          TDataStd_Name::Set(group, title);
+          const auto location = parentWorld.Inverted() * world;
+          TDataStd_Name::Set(shapes->AddComponent(parent, group, location), title);
+          found = groups.emplace(prefix, group).first;
+        }
+        parentWorld = world;
+        parent = found->second;
+        start = sep + 1;
+      }
+      const TCollection_ExtendedString label(name.substr(start).c_str(), true);
       TDataStd_Name::Set(item, label);
       colors->SetColor(item, Quantity_Color(red, green, blue, Quantity_TOC_sRGB),
                        XCAFDoc_ColorSurf);
-      const auto child = shapes->AddComponent(root, item, body.Location());
+      const auto child = shapes->AddComponent(parent, item, parentWorld.Inverted() * body.Location());
       TDataStd_Name::Set(child, label);
     }
     check(cursor == count, "unexpected STEP styles");

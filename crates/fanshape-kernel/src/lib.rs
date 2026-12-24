@@ -350,6 +350,15 @@ pub trait Kernel {
         let compound = self.make(&Op::Compound, &shapes, 0)?;
         self.write(&compound, path, Format::Step)
     }
+    /// Hierarchical occurrences. Both leaves and parent frames are in world space.
+    fn write_step_tree(
+        &self,
+        _parts: &[StyledShape<'_, Self::Shape>],
+        _groups: &std::collections::BTreeMap<String, geometry::Frame>,
+        _path: &Path,
+    ) -> Result<()> {
+        Err("hierarchical STEP export is unavailable on this backend".into())
+    }
     fn read(&self, path: &Path, format: Format) -> Result<Self::Shape>;
     fn read_reference(&self, path: &Path, format: Format) -> Result<ReferenceFile<Self::Shape>>;
     fn reference_member(

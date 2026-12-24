@@ -1,6 +1,6 @@
 # ForgeScript v0.2
 
-ForgeScript 是有限、声明式的机械建模语言。它没有任意函数、循环、脚本执行、文件访问、Shell、Python 或动态库加载能力。一个 `.iforge` 文件包含 `param`、`let`、`part` 声明，可追加 `instance` 和 `mate` 声明；引擎对整个源文件进行确定性求值。
+ForgeScript 是有限、声明式的机械建模语言。它没有任意函数、循环、脚本执行、任意文件 I/O、Shell、Python 或动态库加载能力。一个 `.iforge` 文件包含 `param`、`let`、`external`、`part` 声明，可追加 `instance` 和 `mate` 声明；引擎对整个源文件进行确定性求值。
 
 ## 坐标和单位
 
@@ -20,6 +20,21 @@ part block = box(width, 40, 10)
 表达式支持数字、命名引用、列表、调用、`+ - * / ^`、括号以及 `sqrt`、`sin`、`cos`、`tan`、`abs`、`min`、`max`、`pi`。前向引用允许，但循环依赖和未定义引用会返回 `E_DEPENDENCY`。
 
 `param` 必须是有限数值；`let` 可为数值、点集、位置模式、轮廓或几何表达式；`part` 的结果必须是一个有效、封闭、正体积实体。
+
+## 锁定外部定义
+
+`external 名称 = asset(路径, 选择器, sha256=摘要)` 声明共享只读定义。路径和摘要使用 UTF-8 双引号字符串，转义同 JSON；例如 `"../零件 A/座.step"`、`"D:\\CAD\\座.stp"`。以下是语法模板，摘要占位符需替换为文件实际字节的 64 位十六进制 SHA-256。用 `inspect` 的 `reference` 查询复制已验证成员的 `forge_script`，或运行[可直接构建的双单元示例](../examples/paired-units.iforge)。
+
+```text
+external insert = asset("assets/insert.step",member=2,sha256="<64 hex>")
+external jaw = asset("../clamp/main.iforge",part="jaw",sha256="<64 hex>")
+external unit = asset("../unit/main.iforge",assembly=true,sha256="<64 hex>")
+```
+
+- 文件身份必须是字面量，不允许用参数计算路径、选择器或摘要。三种选择器互斥。STEP/STP/BREP `member` 是 `reference` 从 1 起的**出现序号**，不是严格读取的实体编号。成员已包含文件累计变换；单成员深检通过不代表整文件通过。`.iforge` 的 `part` 按定义名取局部实体，沿用子项目参数。`assembly=true` 可用于两类来源，要求整组可用，不删除错误成员。
+- 相对路径逐层以声明文件目录为准；内联源码和标准输入用 `base_dir` 或调用目录。允许绝对、上级及系统可访问的共享路径。新加载必须核对实际字节。编辑数字参数、撤销、回滚及进程恢复使用会话快照；[迁移或更新依赖](Agent.md#持久化外部模型)用显式操作。
+- `external` 永不自动可见。可以只摆放外部实例，也可只将外部单实体用作 `datum_plane`、`datum_axis` 和草图 `project_edge` 的精确来源。不得赋给 `part`、进入造型管道或做布尔操作数；别名也不会解除只读限制。不从测量结果隐式生成数值参数。
+- 对刚性组用 `datum_axis(unit,faces(axis=z),child="post")` 等按叶定义空间重选，再变换到组局部。`datum_child(unit,"mount")` 读取子项目命名接口；子项目中按零件定义声明的接口要用 `"实例/基准"` 区分出现。父级只约束整组，不驱动内部运动副。重复放置时叶路径如 `left_unit/post`，叶位姿是父级世界位姿与子局部位姿的乘积。
 
 ## 实例与静态配合
 
@@ -50,8 +65,12 @@ mate seat = mate_plane(lower,upper,z,(0,0,-1),(0,0,2),(0,0,-2),offset=gap)
 | `mate_parallel(a,b,da,db,flip?)` | 只对齐方向，默认同向，`flip=true` 时反向 | 2 |
 | `mate_angle(a,b,da,db,value)` | 两方向夹角 0° 至 180°，不指定转动分支 | 1；端点为 2 |
 | `mate_offset(a,b,da,value,pa?,pb?)` | `B−A` 在 A 方向的有符号投影为 `value` mm，不约束平行 | 1 |
+| `mate_distance(a,b,value,pa?,pb?)` | 两点欧氏距离，非负，0 按点重合求解；不是两实体的最小间隙 | 1；0 时为 3 |
+| `mate_frame(a,b,fa,fb)` | 整个局部坐标系对齐，原点和三个方向都重合 | 6 |
 
-限制：每个设计至多 128 个实例、256 条配合，每个连通分量最多 16 个参与迭代的刚体。无固定件的分量暂以字典序第一个实例为数值参考，诊断仍计入整体 6 个自由度。欠约束可提交，位姿不保证唯一。相同源码从相同初值重放，不把求解结果写回参数。局部数值求解不保证找到全部解或保持运动分支。请另行用 `interference` 验证指定实例对，配合成功不代表无干涉。几何导出只包含求解后的实例；只有 `.iforge` 保留定义和配合语义。
+上表所有 `mate_*` 都允许成对传 `fa`、`fb` 局部基准，代替**全部** `pa/pb/da/db`，基准原点是局部点，Z 轴是方向。`mate_frame` 必须用基准。例：`mate seat=mate_plane(lower,upper,fa=top,fb=bottom,offset=gap)`；`mate pitch=mate_angle(lower,upper,fa=left,fb=right,value=30)`。偏距有符号，点距无符号。求解后仍需另查实体净距。
+
+限制：每个设计至多 128 个顶层实例、256 条配合，每个连通分量最多 16 个参与迭代的刚体。无固定件的分量暂以字典序第一个实例为数值参考，诊断仍计入整体 6 个自由度。欠约束可提交，位姿不保证唯一。相同源码从相同初值重放，不把求解结果写回参数。局部数值求解不保证找到全部解或保持运动分支。请另行用 `interference` 验证指定实例对，配合成功不代表无干涉。几何导出只包含求解后的实例；只有 `.iforge` 保留定义和配合语义。
 
 ## 命名基准、局部偏置与接口对齐
 
@@ -102,7 +121,7 @@ instance installed = place(housing,frame=datum_align(mounting,fixture))
 mate fixed = ground(installed)
 ```
 
-- `part` 必须直接指向活动设计中的 `part` 声明；可前向引用，不能传实例、外部文件或临时实体。结果自动带 `space=part` 和该定义的 `owner`。`faces(...)` 中的方向、面积、半径与质心 `x/y/z` 都针对**定义**的精确 B-Rep，不是某个实例的求解后位置。`normal` 有方向；`axis` 匹配平行轴，选中后按给定方向决定正负，未给定时使用规范方向。圆柱的轴上点不保证在端面、孔口或圆柱中点，平面质心也可能落在孔内。
+- `part` 必须直接指向活动设计中的 `part` 或 `external` 声明；可前向引用，不能传实例、裸文件路径或临时实体。结果自动带 `space=part` 和该定义的 `owner`。`faces(...)` 中的方向、面积、半径与质心 `x/y/z` 都针对**定义**的精确 B-Rep，不是某个实例的求解后位置。`normal` 有方向；`axis` 匹配平行轴，选中后按给定方向决定正负，未给定时使用规范方向。圆柱的轴上点不保证在端面、孔口或圆柱中点，平面质心也可能落在孔内。
 - `u` 为非零且垂直于 Z 的 `x/y/z` 或三元组，确定绕轴的零角方向；省略时生成确定性的正交基，不代表装配意图。需要明确角向的接口应显式指定。派生、对齐和消费方式与普通命名基准相同。只标注所有者不读取几何；用接口驱动自身上游几何形成环时报 `E_DEPENDENCY` 并给出路径。
 - 接口必须唯一匹配，即使 `faces(...,unique=false)` 也不选首项。零匹配或多匹配报 `E_SELECTION`，返回条件、数量及最多 8 条区别证据；内核故障不是零匹配。失败保留最后一次成功修订。重建按依赖顺序重选，解析位姿变化会使下游旧几何缓存失效。每事务同一定义只加载一次接口拓扑，绑定选择器总计最多访问 1,048,576 个面次。
 - `.iforge` 只保存源规则。当前唯一不等于跨修订同一张面。用 `inspect` 的 `interfaces` 查询发现定义空间规则，用 `datums` 检查 `binding` 和指定实例的世界投影。见 [bound_interfaces.iforge](../examples/bound_interfaces.iforge)。
@@ -407,7 +426,7 @@ MCP：
 
 引擎只替换参数表达式的源范围，保留注释和其他排版。候选重建和拓扑、自交、数值及特征检查全部成功后才提交修订；错误响应含 `code`、`line`、`feature`、`reason`、`suggestion`、`revision` 和 `state_changed`。
 
-`tx` 支持 `checkpoint`、`rollback`、`undo`、`reset`。检查点保存设计源快照而不是跨会话的 OCCT 句柄。
+`tx` 支持 `checkpoint`、`rollback`、`undo`、`reset`。检查点保存设计源、来源目录和依赖字节快照的引用，不保存 OCCT 句柄；退出后用目录包跨设备重建。
 
 ## 导出和限制
 

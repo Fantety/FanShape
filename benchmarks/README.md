@@ -59,3 +59,9 @@
 ## 连续重建与故障恢复
 
 先运行 `cargo build --release --offline --locked`，再运行 `.\scripts\soak.ps1 -Rounds 500`。脚本单独启动 MCP，每轮改变孔径、尝试一次非法改参、重新检查实体，并与解析体积及固定零件比较。每 10 轮采样主进程和 Worker 的私有内存，在中点定向停止测试自身的 Worker 一次，验证下一请求失败且最后一次提交得到恢复。输出为 JSON，内存单位为字节。比较同一 Worker 内的样本趋势，跨重启分别统计。该脚本不依赖发布压缩包。
+
+## 外部资产基准
+
+Windows x64、PowerShell 7.2+：Release 构建后运行 `./scripts/benchmark-assets.ps1 -Samples 3`，读取 `target/bench/assets.json`。每轮分别放置 1、10、100 个同一 STEP 成员的新实例。记录新 Worker 的冷启动、同源热重载、仅改位姿、缓存预处理、BOM、候选试构建、正式刷新、主动终止本次测试的唯一 Worker 后首次失败与重放。另开独立进程测量无网格布局及单共享网格预览。重放必须恢复刷新后的尺寸；重复转换或重复深检、布局提交修订都会使测试失败。
+
+`elapsed_ms` 计入完整 MCP 往返，不含响应解析；恢复行的 `recovery_total_ms` 合计故障和重查两次往返（监督进程可能在返回错误前已经重放）；`snapshot_ms` 包含源文件读取、摘要和临时快照写入，`source_io` 分列磁盘输入次数、字节、读取与摘要计算时间，`load` 记录转换和深检计时及次数；`worker_peak_bytes` 是测量点所在进程自启动以来的峰值，不是该调用单独的内存分配。比较精确与布局内存请用各自首次 `cold`、`layout` 行。`calls` 和 `structured_utf8_bytes` 只描述固定回放，不代表自主 Agent 的任务成功率。新进程不清除操作系统文件缓存。

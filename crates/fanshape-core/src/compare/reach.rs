@@ -92,7 +92,7 @@ impl<K: Kernel> Engine<K> {
                 for &j in &obstacles {
                     let names = (q.objects[i].id.as_str(), q.objects[j].id.as_str());
                     let pair = match &placed {
-                        Ok(a) => measure(&self.kernel, a, &solids[j], names, q.clearance)
+                        Ok(a) => measure(self.kernel.as_ref(), a, &solids[j], names, q.clearance)
                             .unwrap_or_else(|e| unchecked(names, &e)),
                         Err(e) => unchecked(names, e),
                     };

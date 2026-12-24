@@ -1,0 +1,10 @@
+# Child project: the shoe base is at z=0. The two bodies stay rigid in a parent.
+part shoe = box(24,20,5,z0=0)
+part pin = cyl(4,12,z0=0)
+let seat = datum_plane(shoe,faces(normal=z),u=x)
+let pin_base = datum((0,0,0),space=part,owner=pin)
+let mount = datum((0,0,0),space=world)
+instance pad = place(shoe)
+instance post = place(pin)
+mate anchor = ground(pad)
+mate fixed = mate_frame(pad,post,fa=seat,fb=pin_base)

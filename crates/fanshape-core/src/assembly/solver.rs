@@ -41,6 +41,7 @@ impl System<'_> {
                         project(n, 0., ra)
                     }
                 }
+                Position::Distance(value) => project(unit(gap).unwrap_or(a.normal()), value, ra),
                 Position::Offset(d, value) => project(a.direction(d), value, delta),
                 Position::Axis(d) => {
                     let local = Frame::from_normal(ZERO, d).unwrap();
@@ -75,6 +76,12 @@ impl System<'_> {
             if target == 0. {
                 rotate(0., cross(u, t));
             }
+        }
+        if let Some((fa, fb)) = m.lock {
+            let left = a.compose(fa);
+            let twist = left.inverse().compose(b.compose(fb)).rotations()[2].to_radians();
+            let n = left.normal();
+            row(twist, ZERO, n.map(|x| -x), n);
         }
         if let Some(joint) = &m.joint {
             joint.rotations(a, b, |f, n| row(f, ZERO, n.map(|v| -v), n));
@@ -221,6 +228,15 @@ fn incompatible(m: &Mate, k: &Mate) -> bool {
         }
     }
     match (m.position, k.position) {
+        (Some(Position::Distance(x)), Some(Position::Distance(y))) if pa == m.pa && pb == m.pb => {
+            (x - y).abs() > RESIDUAL
+        }
+        (Some(Position::Distance(x)), Some(Position::Point))
+        | (Some(Position::Point), Some(Position::Distance(x)))
+            if pa == m.pa && pb == m.pb =>
+        {
+            x.abs() > RESIDUAL
+        }
         (Some(Position::Point), Some(Position::Point)) => {
             (norm(sub(m.pa, pa)) - norm(sub(m.pb, pb))).abs() > RESIDUAL
         }

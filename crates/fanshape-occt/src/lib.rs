@@ -558,6 +558,32 @@ impl Kernel for OcctKernel {
         self.call(Operation::StepScene, &input, &styles, Some(path), 0)?;
         Ok(())
     }
+    fn write_step_tree(
+        &self,
+        parts: &[StyledShape<'_, Shape>],
+        groups: &std::collections::BTreeMap<String, geometry::Frame>,
+        path: &Path,
+    ) -> Result<()> {
+        let mut styles = Vec::new();
+        let mut input = Vec::with_capacity(parts.len());
+        for part in parts {
+            input.push(part.shape);
+            styles.extend(part.rgb.map(f64::from));
+            styles.push(part.name.len() as f64);
+            styles.extend(part.name.bytes().map(f64::from));
+            for (i, _) in part.name.match_indices('/') {
+                let p = groups
+                    .get(&part.name[..i])
+                    .ok_or("missing STEP group pose")?;
+                styles.extend(p.origin());
+                styles.extend(p.u());
+                styles.extend(p.v());
+                styles.extend(p.normal());
+            }
+        }
+        self.call(Operation::StepTree, &input, &styles, Some(path), 0)?;
+        Ok(())
+    }
     fn read(&self, path: &Path, format: Format) -> Result<Shape> {
         self.call(
             match format {

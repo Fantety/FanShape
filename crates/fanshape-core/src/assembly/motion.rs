@@ -77,7 +77,8 @@ impl Assembly {
     pub(crate) fn motion<K: Kernel>(&self, engine: &Engine<K>, q: Motion) -> Result<Json> {
         let drivers = self.drivers(&q)?;
         let names = self.instances.keys().cloned().collect::<Vec<_>>();
-        let selected = q.instances.as_ref().unwrap_or(&names);
+        let all = engine.parts.keys().cloned().collect::<Vec<_>>();
+        let selected = q.instances.as_ref().unwrap_or(&all);
         if selected.len() > 1024 / q.steps || q.pairs.len() > 128 / q.steps {
             return Err(Error::new(
                 "E_BUDGET",
@@ -98,12 +99,25 @@ impl Assembly {
         }
         let mut indices = BTreeMap::new();
         for name in selected.iter().chain(q.pairs.iter().flatten()) {
-            engine.part(name)?;
-            indices.insert(name, names.binary_search(name).unwrap());
+            if !self.instances.contains_key(name) || q.pairs.iter().flatten().any(|n| n == name) {
+                engine.part(name)?;
+            }
+            let parent = name.split('/').next().unwrap();
+            indices.insert(
+                name,
+                names
+                    .binary_search_by(|s| s.as_str().cmp(parent))
+                    .map_err(|_| invalid("unknown motion instance"))?,
+            );
         }
         let colors = selected
             .iter()
-            .map(|name| (name, self.instances[name].color_rgb))
+            .map(|name| {
+                (
+                    name,
+                    self.instances[name.split('/').next().unwrap()].color_rgb,
+                )
+            })
             .collect::<BTreeMap<_, _>>();
         let grounded = self
             .instances
@@ -157,7 +171,20 @@ impl Assembly {
                     frame["poses"] = json!(
                         selected
                             .iter()
-                            .map(|n| (n, poses[indices[n]]))
+                            .map(|n| {
+                                let root = &self.instances[n.split('/').next().unwrap()];
+                                let pose = poses[indices[n]];
+                                (
+                                    n,
+                                    if n.contains('/') {
+                                        pose.compose(
+                                            root.pose.inverse().compose(engine.leaves[n].pose),
+                                        )
+                                    } else {
+                                        pose
+                                    },
+                                )
+                            })
                             .collect::<BTreeMap<_, _>>()
                     );
                     let (state, checks) = self.check_pairs(engine, &q.pairs, &poses, &indices);
@@ -191,12 +218,16 @@ impl Assembly {
         let mut solids = BTreeMap::new();
         for name in pairs.iter().flatten() {
             solids.entry(name).or_insert_with(|| {
-                let inst = &self.instances[name];
+                let inst = &self.instances[name.split('/').next().unwrap()];
                 let pose = poses[indices[name]];
                 if pose == inst.pose {
                     Ok(engine.parts[name].solid.clone())
                 } else {
-                    engine.place(&engine.definitions[&inst.definition].local.solid, pose)
+                    let leaf = &engine.leaves[name];
+                    engine.place(
+                        &leaf.local.solid,
+                        pose.compose(inst.pose.inverse().compose(leaf.pose)),
+                    )
                 }
             });
         }
@@ -204,7 +235,7 @@ impl Assembly {
         let mut checks = vec![];
         for [a, b] in pairs {
             let result = match (&solids[a], &solids[b]) {
-                (Ok(sa), Ok(sb)) => query::interference(&engine.kernel, sa, sb, (a, b)),
+                (Ok(sa), Ok(sb)) => query::interference(engine.kernel.as_ref(), sa, sb, (a, b)),
                 (Err(e), _) | (_, Err(e)) => Err(e.clone()),
             }
             .unwrap_or_else(|e| json!({"a":a,"b":b,"state":"uncertain","error":e}));

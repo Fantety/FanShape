@@ -6,7 +6,7 @@ $manifest = Get-Content -Raw -Encoding UTF8 -LiteralPath "$Package/manifest.json
 $required = @('LICENSE','licenses/LICENSE_LGPL_21.txt','SKILL.md','README.md','README.zh-CN.md','verify.ps1','examples/plate.iforge','examples/shell-tray.iforge','examples/twin-reducer.iforge','examples/fixture.iforge','examples/projected-cover.iforge',
               'examples/elliptic-aperture.iforge','examples/elliptic-lug.iforge','examples/elliptic-fixture.iforge',
               'examples/indexing-lever.iforge','examples/linear-stage.iforge','examples/travel-window.iforge',
-              'examples/relative_datums.iforge','examples/bound_interfaces.iforge',
+              'examples/relative_datums.iforge','examples/bound_interfaces.iforge','examples/locating-unit.iforge','examples/paired-units.iforge',
               'examples/guided-rotor.iforge','examples/tapered-elbow.iforge','examples/clearance-route.iforge',
               'docs/ForgeScript.md','docs/Agent.md','docs/Design.md',
               'scripts/Publish-Design.ps1','scripts/Convert-SceneToObj.ps1','docs/Build.md','grammar/ForgeScript.ebnf','licenses/cargo.json','licenses/OCCT_LGPL_EXCEPTION.txt','mcp-config.example.json')
@@ -182,6 +182,21 @@ try {
     $update = Invoke-ForgeCheck @('eval','plate.iforge','--set','width=160','--save','plate-v2.iforge','--out','plate-v2.step')
     $reload = Invoke-ForgeCheck @('inspect','plate-v2.iforge')
     if (!$update.valid -or [math]::Abs($reload.parts.plate.size[0]-160) -gt 0.001) { throw 'Parameter update failed' }
+    # Check locked imports from a different working directory, then reopen a moved bundle.
+    $tag = [guid]::NewGuid().ToString('N')
+    $unitSource = Join-Path $Package 'examples/paired-units.iforge'
+    $portable = Invoke-ForgeCheck @('export',$unitSource,'--bundle',"project-$tag")
+    if (!$portable.bundle.verified) { throw 'Project bundle not verified' }
+    Rename-Item -LiteralPath "project-$tag" -NewName "relocated-$tag"
+    $entry = "relocated-$tag/main.iforge"
+    $query = '{"kind":"bom"}'
+    if ($windows -and ($PSVersionTable.PSVersion -lt [version]'7.3' -or $PSNativeCommandArgumentPassing -eq 'Legacy')) { $query=$query.Replace('"','\"') }
+    $bom = Invoke-ForgeCheck @('inspect',$entry,'--query',$query)
+    if ($bom.quantity -ne 5 -or $bom.items.Count -ne 3) { throw 'Wrong rigid group quantities' }
+    $exact = Invoke-ForgeCheck @('eval',$entry,'--cache',"lod-$tag",'--selection','left_unit','--out',"selected-$tag.step")
+    $subset = Invoke-ForgeCheck @('inspect',"selected-$tag.step",'--against',$entry,'--part','left_unit')
+    $layout = Invoke-ForgeCheck @('eval',$entry,'--mode','layout','--cache',"lod-$tag",'--set','pitch=60','--out',"layout-$tag.png")
+    if (!$exact.valid -or !$subset.verified -or $subset.solids -ne 2 -or $layout.verified -ne $false -or $layout.profile.cad_transfers -ne 0 -or $layout.revision -ne 0) { throw 'Exact/preview asset capability mismatch' }
     # Exercise the released stdio transport, not only the development test executable.
     $messages = @(
         '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"verify","version":"1"}}}'
@@ -309,6 +324,14 @@ try {
         $messages += '{"jsonrpc":"2.0","id":' + $id + ',"method":"tools/call","params":' + $line.Replace('"examples/','"') + '}'
     }
     if ($id -ne 81) { throw 'Incomplete view example' }
+    $messages += @(
+        '{"jsonrpc":"2.0","id":82,"method":"tools/call","params":{"name":"inspect","arguments":{"topic":"assets"}}}'
+        '{"jsonrpc":"2.0","id":83,"method":"tools/call","params":{"name":"eval","arguments":{"file":"paired-units.iforge"}}}'
+        '{"jsonrpc":"2.0","id":84,"method":"tools/call","params":{"name":"inspect","arguments":{"query":{"kind":"assets"}}}}'
+        '{"jsonrpc":"2.0","id":85,"method":"tools/call","params":{"name":"inspect","arguments":{"query":{"kind":"bom"},"selection":["left_unit","right_unit/post"]}}}'
+        '{"jsonrpc":"2.0","id":86,"method":"tools/call","params":{"name":"export","arguments":{"paths":["assembly-tree.fscene","assembly-tree.step"],"selection":["left_unit","right_unit/post"]}}}'
+        '{"jsonrpc":"2.0","id":87,"method":"tools/call","params":{"name":"inspect","arguments":{"file":"assembly-tree.step","query":{"kind":"export","compare":{"selection":["left_unit","right_unit/post"]}}}}}'
+    )
     $replies = @($messages | & $exe mcp | ForEach-Object { $_ | ConvertFrom-Json })
     # notifications/initialized has no id and must not produce a reply.
     $expected = @($messages | Where-Object { $null -ne ($_ | ConvertFrom-Json).id }).Count
@@ -317,6 +340,12 @@ try {
         $reply = $replies[$i]
         if ($reply.id -ne $i+1 -or $reply.error -or ($reply.result.isError -and $reply.id -ne 6)) { throw "MCP request $($i+1) failed" }
     }
+    $guide,$mixed,$locked,$bill,$selection,$exchange = 81..86 | ForEach-Object { $replies[$_].result.structuredContent }
+    $tree = Get-Content -Raw -Encoding UTF8 -LiteralPath assembly-tree.fscene | ConvertFrom-Json
+    if ($guide.spec -notmatch 'asset_diff' -or !$mixed.valid -or $locked.assets.unit.file_status -ne 'pinned' -or $bill.quantity -ne 3 -or
+        $selection.exports.Count -ne 2 -or !$exchange.verified -or $tree.schema -ne 'fanshape.render_scene.v2' -or $tree.objects.Count -ne 3 -or
+        !$tree.groups_to_world.left_unit) { throw 'Packaged asset workflow failed' }
+    Write-Host 'PASS locked projects, layout, migration, BOM and selective STEP/scene through CLI and MCP'
     if ($replies[0].result.serverInfo.version -cne $manifest.version) { throw 'MCP version disagrees with package manifest' }
     if ($replies[1].result.tools.Count -ne 4 -or $replies[2].result.content[1].data -notlike 'iVBOR*') { throw 'MCP tools or inline preview missing' }
     if (!$replies[5].result.isError -or $replies[5].result.structuredContent.state_changed -or $replies[6].result.structuredContent.params.width -ne 180) { throw 'Failed edit changed state' }

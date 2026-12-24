@@ -8,12 +8,13 @@ use fanshape_kernel::{
 };
 use serde_json::{Value as Json, json};
 
-struct Surfaces {
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(crate) struct Surfaces {
     faces: Vec<Face>,
     axes: BTreeMap<u32, Point3>,
 }
 impl Surfaces {
-    fn load<K: Kernel>(kernel: &K, solid: &ValidatedSolid<K::Shape>) -> Result<Self> {
+    pub(crate) fn load<K: Kernel>(kernel: &K, solid: &ValidatedSolid<K::Shape>) -> Result<Self> {
         let topology = kernel.topology(solid.shape()).map_err(query_error)?;
         let axes = topology
             .faces
@@ -23,7 +24,7 @@ impl Surfaces {
         let faces = topology.faces.into_iter().map(|f| f.face).collect();
         Ok(Self { faces, axes })
     }
-    fn resolve(&self, c: &Call, name: &str) -> Result<(Frame, Json)> {
+    pub(crate) fn resolve(&self, c: &Call, name: &str) -> Result<(Frame, Json)> {
         let plane = c.name == "datum_plane";
         let kind = if plane {
             SurfaceKind::Plane
@@ -121,22 +122,18 @@ impl Bindings {
         let surfaces = match self.surfaces.entry(name.clone()) {
             Entry::Occupied(e) => e.into_mut(),
             Entry::Vacant(e) => {
-                let surfaces = if let Some(links) = links {
-                    let definition =
-                        links
-                            .get(&std::ptr::from_ref(source.call()?))
-                            .ok_or_else(|| {
-                                Error::new(
-                                    "E_DEPENDENCY",
-                                    format!("unresolved source definition {name}"),
-                                )
-                            })?;
+                let key = std::ptr::from_ref(source.call()?);
+                let surfaces = if let Some(definition) = links.and_then(|l| l.get(&key)) {
                     Surfaces::load(kernel, &definition.local.solid)?
                 } else {
                     // Draft inspection has no committed model. Build just the
                     // reachable source, as for project_edge, using earlier frames.
+                    if source.call()?.name == "asset" {
+                        return Err(invalid("use child=... for an assembly interface"));
+                    }
                     let sketches = crate::sketch::Cache::default();
                     let mut builder = build::Builder::isolated(kernel, frames, &sketches, 32768, 0);
+                    builder.links = links;
                     let shape = builder.solid(source)?;
                     let solid = ValidatedSolid::check(kernel, shape, builder.cache.count)?;
                     Surfaces::load(kernel, &solid)?
@@ -154,9 +151,6 @@ impl Bindings {
     /// Compare resolved results as well as structural expressions. If any
     /// binding moves, cached feature prefixes cannot mask that change.
     pub fn key(&self, expr: &Value, frames: &Reader) -> Result<Vec<Frame>> {
-        if self.surfaces.is_empty() {
-            return Ok(vec![]);
-        }
         let mut key = vec![];
         for step in build::dependencies::order(&BTreeMap::new(), std::iter::once(expr))? {
             if let build::dependencies::Step::Datum(c) = step

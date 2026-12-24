@@ -17,6 +17,8 @@ impl Timer {
 #[derive(Default, Serialize)]
 pub(crate) struct Build {
     pub compile_ms: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub assets: Option<Json>,
     pub geometry_ms: f64,
     pub sketch_solve_ms: f64,
     pub assembly_solve_ms: f64,

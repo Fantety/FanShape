@@ -165,7 +165,7 @@ impl<K: Kernel> Engine<K> {
                 let names = (name, other.as_str());
                 pairs.push(
                     compare::measure(
-                        &self.kernel,
+                        self.kernel.as_ref(),
                         solid,
                         &self.part(other)?.solid,
                         names,

@@ -68,6 +68,7 @@ enum Position {
     Point,
     Axis(Vector3),
     Offset(Vector3, f64),
+    Distance(f64),
 }
 #[derive(Clone, Copy)]
 struct Angle {
@@ -87,6 +88,7 @@ struct Mate {
     position: Option<Position>,
     angle: Option<Angle>,
     joint: Option<Joint>,
+    lock: Option<(Frame, Frame)>,
 }
 fn point(c: &Call, key: &str) -> Result<Point3> {
     let p = vector(c, key, ZERO)?;
@@ -124,12 +126,25 @@ impl Mate {
         } else {
             ids[c.arg("b")?.symbol()?]
         };
-        let da = direction(c, "da")?;
-        let db = direction(c, "db")?;
+        let paired = if c.name.starts_with("mate_") && c.args.contains_key("fa") {
+            Some((
+                frames.required(c.arg("fa")?.call()?)?,
+                frames.required(c.arg("fb")?.call()?)?,
+            ))
+        } else {
+            None
+        };
+        let da = paired.map_or(direction(c, "da")?, |(a, _)| a.normal());
+        let db = paired.map_or(direction(c, "db")?, |(_, b)| b.normal());
         let flip = c.symbol("flip", "false")? == "true";
         let joint = Joint::parse(c, frames)?;
         let position = match c.name.as_str() {
-            "mate_point" => Some(Position::Point),
+            "mate_point" | "mate_frame" => Some(Position::Point),
+            "mate_distance" => match c.num("value")? {
+                0. => Some(Position::Point),
+                d if (0.0..=1e9).contains(&d) => Some(Position::Distance(d)),
+                _ => return Err(invalid("distance outside 0..1e9 mm")),
+            },
             "mate_plane" => Some(Position::Offset(da, c.default_num("offset", 0.)?)),
             "mate_axis" => Some(Position::Axis(da)),
             "mate_offset" => Some(Position::Offset(da, c.num("value")?)),
@@ -138,7 +153,12 @@ impl Mate {
         if matches!(position,Some(Position::Offset(_,d)) if d.abs()>1e9) {
             return Err(invalid("offset outside ±1e9 mm"));
         }
-        let angle = if c.args.contains_key("db") {
+        let angle = if c.args.contains_key("db")
+            || (paired.is_some()
+                && !matches!(
+                    c.name.as_str(),
+                    "mate_point" | "mate_distance" | "mate_offset"
+                )) {
             let degrees = if c.name == "mate_angle" {
                 c.num("value")?
             } else if (c.name == "mate_plane") != flip {
@@ -163,8 +183,15 @@ impl Mate {
             line: c.line,
             a,
             b,
-            pa: joint.as_ref().map_or(point(c, "pa")?, |j| j.fa.origin()),
-            pb: joint.as_ref().map_or(point(c, "pb")?, |j| j.fb.origin()),
+            pa: paired.map_or(
+                joint.as_ref().map_or(point(c, "pa")?, |j| j.fa.origin()),
+                |(a, _)| a.origin(),
+            ),
+            pb: paired.map_or(
+                joint.as_ref().map_or(point(c, "pb")?, |j| j.fb.origin()),
+                |(_, b)| b.origin(),
+            ),
+            lock: paired.filter(|_| c.name == "mate_frame"),
             position: joint.as_ref().map(Joint::position).or(position),
             angle: joint.as_ref().and_then(Joint::alignment).or(angle),
             joint,

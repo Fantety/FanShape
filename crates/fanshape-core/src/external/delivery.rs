@@ -41,16 +41,20 @@ pub(super) fn check<K: Kernel>(
         if kind == ExportFormat::Stl {
             return Err(invalid("compare requires an exact STEP/BREP file"));
         }
-        if let Some(name) = &compare.part {
-            targets.push((name.as_str(), engine.part(name)?.solid.summary()));
-        } else {
-            targets.extend(
-                engine
-                    .parts
-                    .iter()
-                    .map(|(name, p)| (name.as_str(), p.solid.summary())),
-            );
+        if compare.selection.as_ref().is_some_and(Vec::is_empty) {
+            return Err(invalid("selection cannot be empty"));
         }
+        let names = engine.selection(
+            compare.part.as_deref(),
+            compare.selection.as_deref().unwrap_or_default(),
+        )?;
+        targets.extend(
+            engine
+                .parts
+                .iter()
+                .filter(|(name, _)| names.binary_search(name).is_ok())
+                .map(|(name, p)| (name.as_str(), p.solid.summary())),
+        );
         if targets.is_empty() {
             return Err(invalid(
                 "compare requires an active design or CLI --against SOURCE.iforge",
@@ -66,8 +70,8 @@ pub(super) fn check<K: Kernel>(
     let file = pinned_copy(path, expected, 64 * MIB, ext)?;
     let mut report = match kind {
         ExportFormat::Stl => stl::check_stl(&fs::read(&file.copy).map_err(asset_error)?),
-        ExportFormat::Step => exact(&engine.kernel, &file, Format::Step, &targets)?,
-        ExportFormat::Brep => exact(&engine.kernel, &file, Format::Brep, &targets)?,
+        ExportFormat::Step => exact(engine.kernel.as_ref(), &file, Format::Step, &targets)?,
+        ExportFormat::Brep => exact(engine.kernel.as_ref(), &file, Format::Brep, &targets)?,
     };
     report["schema"] = json!("fanshape.export_check.v1");
     report["mode"] = json!("export_check");

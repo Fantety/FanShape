@@ -63,6 +63,7 @@ pub(crate) fn same(a: &Value, b: &Value) -> bool {
     while let Some((a, b)) = pairs.pop() {
         match (a, b) {
             (Value::Num(x), Value::Num(y)) if x.to_bits() == y.to_bits() => (),
+            (Value::Text(x), Value::Text(y)) if x == y => (),
             (Value::Symbol(x), Value::Symbol(y)) if x == y => (),
             (Value::List(x), Value::List(y)) if x.len() == y.len() => {
                 if lists.insert((Arc::as_ptr(x), Arc::as_ptr(y))) {
@@ -74,8 +75,10 @@ pub(crate) fn same(a: &Value, b: &Value) -> bool {
                     continue;
                 }
                 if x.name != y.name
-                    || (matches!(x.name.as_str(), "datum_plane" | "datum_axis")
-                        && x.references.get("part") != y.references.get("part"))
+                    || (matches!(
+                        x.name.as_str(),
+                        "datum_plane" | "datum_axis" | "datum_child"
+                    ) && x.references.get("part") != y.references.get("part"))
                     || x.line != y.line
                     || x.input.is_some() != y.input.is_some()
                     || !x.args.keys().eq(y.args.keys())
@@ -83,7 +86,30 @@ pub(crate) fn same(a: &Value, b: &Value) -> bool {
                     return false;
                 }
                 pairs.extend(x.input.iter().zip(y.input.iter()));
-                pairs.extend(x.args.values().zip(y.args.values()));
+                if x.name == "asset" {
+                    // File identity includes the format, but not the presenting path.
+                    let format = |c: &Call| {
+                        c.args["path"]
+                            .text()
+                            .unwrap()
+                            .rsplit('.')
+                            .next()
+                            .unwrap()
+                            .to_ascii_lowercase()
+                            .replace("stp", "step")
+                    };
+                    if format(x) != format(y) {
+                        return false;
+                    }
+                    pairs.extend(
+                        x.args
+                            .iter()
+                            .filter(|(k, _)| k.as_str() != "path")
+                            .map(|(k, v)| (v, &y.args[k])),
+                    );
+                } else {
+                    pairs.extend(x.args.values().zip(y.args.values()));
+                }
             }
             _ => return false,
         }

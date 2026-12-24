@@ -7,6 +7,7 @@
 | 想做什么 | 先查哪个主题 | 如何复核 |
 |---|---|---|
 | 创建基本实体、组合或切除材料 | `core` | 用摘要比对尺寸和体积，用 `section` 检查截面 |
+| 锁定外部零件、升级依赖、复用刚性组、打包和缓存 | `assets` | [持久化外部模型](#持久化外部模型)：核对摘要、接口、BOM 和精确交付范围 |
 | 确定主导约束、处理估算、选择验证与改参复查方式 | `design` | 依照[设计方法与完整案例](Design.md)比对关键要求、实测结果和未验证项 |
 | 保留尺寸关系、迭代改参和恢复版本 | `parameters` | 检查 `changed`、`rebuilt` 和修订号，详见[增量求解](#关联改参与增量求解)与[可选计时](#性能统计与增量复用) |
 | 拉伸、旋转、带孔放样、导轨扭转或变截面扫掠 | `profiles` | 检查端面和中间截面，见[扫掠选型](#扫掠选型和复核) |
@@ -136,6 +137,43 @@ fanshape inspect examples/linear-stage.iforge --query '{"kind":"motion","steps":
 
 `interference` 使用当前两个不同命名零件的固定位姿，不传 `part`。返回最小距离 `distance`、公共实体体积 `common_volume`、积分误差估计 `volume_error` 和 `state`。包围盒能证明分离时跳过布尔求交，否则检查精确公共体，包括完全包含。`separated` 表示间隙超过容差，`contact` 表示内核报告零距离且未检出公共实体，`penetrating` 表示检出可测公共体积，`uncertain` 表示微小非零间距或数值判定不明确。接触结论受内核容差限制，不能排除低于分辨率的微小交叠。这不是配合求解或连续碰撞检测。
 
+## 持久化外部模型
+
+临时 `inspect` 只回答这次查询；要让接口、投影和配合随模型重建，才在 `.iforge` 写入 [external 声明](ForgeScript.md#锁定外部定义)。以下是可直接执行的 PowerShell 示例。在新目录名下创建缓存和项目包，避免覆盖已有交付物。
+
+```powershell
+fanshape inspect examples/paired-units.iforge --query '{"kind":"assets"}' --json
+fanshape eval examples/paired-units.iforge --profile --cache unit-cache --out all.step --out all.fscene --json
+fanshape inspect examples/paired-units.iforge --query '{"kind":"bom","hierarchical":true}' --json
+fanshape export examples/paired-units.iforge --selection left_unit --selection right_unit/post --out subset.step --json
+fanshape eval examples/paired-units.iforge --mode layout --cache unit-cache --set pitch=60 --out layout.png --json
+fanshape export examples/paired-units.iforge --bundle delivered --json
+fanshape inspect all.step --against delivered/main.iforge --json
+```
+
+**从供应商文件开始。** 用 `inspect {"file":"item.step","query":{"kind":"reference","member":1}}`。只有 `verified` 返回可复制的 `members[].forge_script`。改成合适的定义名和相对路径，保留成员号和摘要；`unchecked` 必须深检，`reference_only` 和 `unavailable` 不可装配。文件可含未选中的坏成员，留意 `aggregate_verified`。对于 `.iforge`，锁定的是整个源文件字节，包含换行；选择 `part="名称"` 或 `assembly=true`。每个子项目独立求解。
+
+**定义空间与世界空间。** `eval` 接受 `file` 或 `code`；后者可带 `base_dir`（CLI `--base-dir` 也适用于标准输入）。在 `inspect.query` 传 `{"kind":"interfaces","definition":"unit","child":"post"}` 找基准，或 `{"kind":"definition","name":"unit","child":"post","detail":{"kind":"features"}}` 查局部几何。单体省略 `child`，不必先摆放。`detail` 也支持 faces、edges、adjacency、structure、relations、thickness、section。`datum_child`、`datum_plane/axis` 与局部 `fa/fb` 让配合跟随接口；`project_edge` 可驱动本地草图。世界检查改用真实叶路径，如 `part="left_unit/post"`。分别检查 `assembly`、`interference`、`motion`，约束收敛不代表净距合格，离散采样不证明连续无碰撞。
+
+**检查和升级。** 下面每行是一次 MCP 调用，假定活动源码有名为 `pin` 的 CAD 定义。路径相对声明目录；最后一行的摘要必须从实际报告取得，不能照抄占位符。
+
+```jsonl
+{"name":"inspect","arguments":{"query":{"kind":"assets"}}}
+{"name":"eval","arguments":{"asset_updates":{"pin":{"path":"new/old.step"}}}}
+{"name":"inspect","arguments":{"query":{"kind":"asset_diff","name":"pin","path":"new/rev2.step","member":3}}}
+{"name":"eval","arguments":{"asset_updates":{"pin":{"path":"new/rev2.step","sha256":"<64 hex>","member":3}},"out":["updated.iforge"]}}
+```
+
+- `assets` 可单独传顶层 `file="broken.iforge"`，不需要活动模型或成功求解。按声明路径列出能解析的直接和间接依赖。`status` 是几何验证状态，`file_status=pinned/changed/unavailable` 是磁盘现状，二者独立；检查 `actual_sha256`、`locked_bytes` 和 `users`，`users_known=false` 表示依赖图未能编译。缺失或被替换的子项目没有可用锁定快照时不会擅自沿新版递归。
+- `asset_diff` 试构建顶层候选，不修改修订。核对 `candidate_sha256`、`candidate_bytes`、`before/after`、`changes`、`buildable` 或 `diagnostic`；`old_available=false` 时没有可靠的旧几何差异。特征摘要不是完整的拓扑等价证明。成员换序时先查新版 `reference`，核对路径、名称、质心、体积、接口匹配和配合；不要自动接受同一序号。跨项目可传 `part` 试选其他定义。
+- `asset_updates` 只改指定声明的字面量。仅移位时不换摘要；刷新 CAD 单件必须显式给新摘要和成员号，同路径的声明需一并更新。修改嵌套项目应从内到外另存并逐层更新摘要。CLI 对应 `eval source.iforge --asset-updates '{"pin":{"path":"new/old.step"}}' --save moved.iforge`。重建失败保留旧修订。历史、检查点和 Worker 恢复使用会话快照，不依赖仍存在的原件；重开文件重新查验磁盘。
+
+**交付和数量。** `assembly` 默认展开刚性组的 `groups`、`leaves` 和 `relationships`，`expanded=false` 只看父级刚体和求解。`bom` 按定义身份统计叶片，`hierarchical=true` 按父路径分组。查看 `quantity`、`paths`、`source`、`volume` 和 `total_volume`；同位实例也逐件计数。`part` 选单件或整组，`selection` 数组可混选组和叶，二者互斥，重叠路径只导出一次。活动摘要、`scene`、`bom` 也支持多选。CLI 可重复 `--selection`，包括 `inspect ... --against ...`。独立回读用 `query={"kind":"export","compare":{"selection":["left_unit","right_unit/post"]}}`。PNG 的 `preview.explode`（毫米）、`offsets`、`hide`、`ghost` 不改变正式位姿。`.iforge` 始终另存全部源码并重算相对路径，不复制依赖，不能覆盖当前输入或依赖。离线交付用 `export {"bundle":"delivered"}`，从快照递归生成 `main.iforge`、`assets/`、`projects/` 和 `manifest.json`，子项目路径改写后自底向上重算摘要。目录必须不存在，临时目录重建成功后才交付。加载预算：每份源码 1 MiB、CAD 128 MiB、16 层、512 条引用、累计快照 512 MiB、混合场景最多 256 叶。
+
+**性能复核。** `eval` 指定 `profile=true` 时，`profile.asset_io` 是本次读取原始依赖的文件数、字节、读取与摘要时间；`profile.assets` 记录本次转换目录数、验证成员数、共享定义数及耗时。区分新增工作与 `pinned_files` 仍保有的快照数。
+
+**轻量重开。** 正式 `eval` 指定 `cache` 为新目录，一次精确预处理保存版本化索引、各定义叶的独立 BREP、包围盒、接口、特征及两档网格。再用同一源码、缓存和 `mode="layout"` 求布局，可调整只影响位姿的参数，按需加载 PNG 所选叶的预览网格。`profile.source_bytes_hashed` 是校验读取量，`cad_transfers=0` 表示不执行原始 CAD 转换。文件缺失可离线查看，见 `unavailable_sources`；摘要冲突、定义变化、索引或所需网格损坏时重新精确构建新缓存。结果永远 `verified=false`，不提交，不替换既有正式修订。后续 `inspect/export` 仍针对旧正式修订；要投影、测距、干涉或交换导出，必须去掉 `mode=layout`，用同一参数重新精确构建并通过验证。缓存和近似包络都不是设计源。
+
 ## 外部 CAD 只读检查
 
 ```powershell
@@ -251,7 +289,7 @@ fanshape inspect examples/travel-window.iforge --query '{"kind":"reach","objects
 | `repetition` | 两个成员为 `pair`，多个可为 `array` 或 `discrete`。`base` 描述基元，`origin` 为其锚点。`orientation=fixed` 的完整阵列可按锚点平移；其他情形以 `transforms` 的 3×4 行矩阵 `[R \| t]` 直接作用于基元世界坐标。镜像不是刚体复制。`patch` 指由单个支撑面封闭内环隔离的未命名局部面组（边界最多 64 边，面组最多 64 面），其 `boundary_edges` 可经面邻接追查。见[凸台及加强结构](../examples/repeated-bosses.iforge)和[多槽镶板](../examples/repeated-seats.iforge)。 |
 | `thickness` | 一条关系是一个测点，`members` 为起点面和出口面；失败时只保留起点面及原因。`thickness_summary` 汇总默认采样范围。 |
 
-**按布局重建。** 直线用 `origin + i × pitch × direction`；矩形用 `origin + i × pitch[0] × u + j × pitch[1] × v`。注意 ForgeScript `grid` 的参数是两端**总跨度**，不是相邻孔距。圆周用 `center + pcd/2 × (cos(θ) × start_direction + sin(θ) × (axis × start_direction))`，θ 为 `i × step_deg`。不能假设首孔沿世界 X 轴。所有坐标以毫米表示，角度以度表示。先转换到目标工作面，再加明确的配合间隙。例如衬套内径为实测轴径加两倍径向间隙。用独立 `.iforge` 保存设计，逐孔核对位置、尺寸、使用范围，再在共同坐标系内复核距离及公共体积。外部只读文件不能直接作为活动装配的零件名。
+**按布局重建。** 直线用 `origin + i × pitch × direction`；矩形用 `origin + i × pitch[0] × u + j × pitch[1] × v`。注意 ForgeScript `grid` 的参数是两端**总跨度**，不是相邻孔距。圆周用 `center + pcd/2 × (cos(θ) × start_direction + sin(θ) × (axis × start_direction))`，θ 为 `i × step_deg`。不能假设首孔沿世界 X 轴。所有坐标以毫米表示，角度以度表示。先转换到目标工作面，再加明确的配合间隙。例如衬套内径为实测轴径加两倍径向间隙。用独立 `.iforge` 保存设计，逐孔核对位置、尺寸、使用范围，再在共同坐标系内复核距离及公共体积。裸路径不能直接作为装配的零件名；需要持久关联时使用 `external`。
 
 **复测局部壁厚。** 自动模式 `samples=1..256`，可用 `face` 限定；读取 `samples` 数组中的有效 `face` 和 `point` 后，发送 `{"kind":"thickness","face":12,"point":[20,10,12]}`（替换成实际值，不能同时指定 `samples`）。有效点须在裁剪面内部，质心可能在孔洞内。沿内法向 `direction` 对精确实体求交并分类，只量到首个真实出口 `exit_point`，不累计空气间隙后的材料。相切、边界或奇异法向无法排除歧义时不返回厚度。查 `measured_faces`、`unmeasured_faces`、`valid` 和 `failed`；`min_sample`、`max_sample` 给出可直接复测的样本，`min_sampled/max_sampled` 仅代表有效样本，不是全局最薄或最厚值，也不构成强度证明。见[变厚壳体](../examples/variable-casing.iforge)。
 
@@ -391,7 +429,7 @@ fanshape inspect examples/sketch-sector.iforge --query '{"kind":"sketch","name":
 {"name":"inspect","arguments":{"query":{"kind":"assembly"}}}
 ```
 
-**外部渲染接口**：`.fscene` 是 UTF-8 JSON，`schema=fanshape.render_scene.v1`，右手系、Z 向上，单位 mm。`objects[]` 按可见名排列，每项含 `name`、`definition`、`color_rgb`、`object_to_world`、精确实体摘要 `summary`，以及独立三角化的 `triangles`（每个三角形为三个 XYZ 点，合计最多 1,000,000 个）。顶点已经在世界坐标系，**不要再次应用位姿**。`relationships` 只保留端点均在导出范围的已声明装配关系，不推断接触。`mesh_tolerance_mm` 是离散化设置，不是实测误差上限。只用于下游表达，不可作为设计源、导入实体或交付合格证明。
+**外部渲染接口**：`.fscene` 是 UTF-8 JSON，平面场景为 `schema=fanshape.render_scene.v1`，含子级路径时为 `fanshape.render_scene.v2`（`groups_to_world` 记录组位姿，`parent` 给出叶片的父路径），右手系、Z 向上，单位 mm。`objects[]` 按可见名排列，每项含 `name`、`definition`、`color_rgb`、`object_to_world`、精确实体摘要 `summary`，以及独立三角化的 `triangles`（每个三角形为三个 XYZ 点，合计最多 1,000,000 个）。顶点已经在世界坐标系，**不要再次应用位姿**。`relationships` 只保留端点均在导出范围的已声明装配关系，不推断接触。`mesh_tolerance_mm` 是离散化设置，不是实测误差上限。只用于下游表达，不可作为设计源、导入实体或交付合格证明。
 
 **可选批量脚本**：包根目录下运行，源码树中脚本在 `skills/fanshape/scripts`，需另传 `-Cli` 给发布脚本。目标目录必须是新路径。不依赖 Python、Blender 或联网服务。
 
@@ -442,7 +480,7 @@ fanshape inspect pin.brep --against scene.iforge --part pin_b --json
 
 ## CLI
 
-`fanshape --help` 列出命令，`fanshape inspect --help` 等子命令帮助说明参数。`doctor --json` 检查内核和交换格式。`eval` 支持 `.iforge`、`--code` 或标准输入，可重复传 `--set` 和 `--out`。`--save` 生成可供下次调用的完整 `.iforge`，也计入输出数量。外部 CAD 只能交给 `inspect`，不能作为 `eval` 或 `export` 的设计源。
+`fanshape --help` 列出命令，`fanshape inspect --help` 等子命令帮助说明参数。`doctor --json` 检查内核和交换格式。`eval` 支持 `.iforge`、`--code` 或标准输入，可重复传 `--set` 和 `--out`。`--save` 生成可供下次调用的完整 `.iforge`，也计入输出数量。外部 CAD 可独立 `inspect`，或由 `.iforge` 的 `external` 引用；不能把 CAD 文件本身作为可编辑设计源。
 
 ```powershell
 'part p = cyl(10, 12)' | .\fanshape.exe eval - --json

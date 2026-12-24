@@ -252,13 +252,25 @@ impl Drop for Process {
 #[derive(Default)]
 pub struct Isolated {
     process: Option<Process>,
-    committed: Option<String>,
+    committed: Option<(
+        String,
+        std::collections::BTreeMap<String, std::path::PathBuf>,
+    )>,
 }
 impl Isolated {
     fn start(&mut self) -> Result<()> {
         let mut p = Process::spawn().map_err(fault)?;
-        if let Some(src) = &self.committed {
-            p.exchange(Request::Build(src.clone()))?;
+        if let Some((src, files)) = &self.committed {
+            p.exchange(if files.is_empty() {
+                Request::Build(src.clone())
+            } else {
+                Request::Project {
+                    source: src.clone(),
+                    files: files.clone(),
+                    profile: false,
+                    trial: false,
+                }
+            })?;
         }
         self.process = Some(p);
         Ok(())
@@ -270,7 +282,15 @@ impl Backend for Isolated {
             self.start()?
         }
         let next = match &r {
-            Request::Build(s) | Request::ProfileBuild(s) => Some(Some(s.clone())),
+            Request::Build(s) | Request::ProfileBuild(s) => {
+                Some(Some((s.clone(), Default::default())))
+            }
+            Request::Project {
+                source,
+                files,
+                trial: false,
+                ..
+            } => Some(Some((source.clone(), files.clone()))),
             Request::Clear => Some(None),
             _ => None,
         };

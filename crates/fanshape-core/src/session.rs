@@ -1,4 +1,5 @@
 //! Durable transaction boundary. Snapshots contain sources, not native handles.
+pub(crate) mod assets;
 mod backend;
 mod eval;
 mod export;
@@ -22,9 +23,11 @@ struct Active {
     report: BuildReport,
 }
 #[derive(Clone)]
-struct Snapshot {
+pub(crate) struct Snapshot {
     source: Arc<str>,
     origin: Option<PathBuf>,
+    base: PathBuf,
+    pins: Arc<assets::Pins>,
 }
 pub struct Session<B> {
     backend: B,

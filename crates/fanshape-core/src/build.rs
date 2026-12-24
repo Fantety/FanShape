@@ -195,6 +195,11 @@ impl<'a, K: Kernel> Builder<'a, K> {
             self.charge(def.cost)?;
             (def.local.solid.clone(), def.local.tags.clone())
         } else {
+            if source.call()?.name == "asset" {
+                return Err(invalid(
+                    "project_edge needs a single solid, not a rigid group",
+                ));
+            }
             let mut child = Self::isolated(
                 self.kernel,
                 self.frames,

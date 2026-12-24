@@ -138,16 +138,12 @@ impl<K: Kernel> Engine<K> {
         let mode = request.mode.unwrap_or(AnalysisMode::Full);
         let compact = mode == AnalysisMode::Compact;
         let definition = request.definition.clone();
+        let child = request.child.clone();
         let filter = request.filter()?;
-        let part = self.definitions.get(&definition).ok_or_else(|| {
-            Error::new(
-                "E_DEPENDENCY",
-                format!("expected part definition: {definition}"),
-            )
-        })?;
+        let part = self.definition_part(&definition, child.as_deref())?;
         let topology = self
             .kernel
-            .topology(part.local.solid.shape())
+            .topology(part.solid.shape())
             .map_err(query_error)?;
         let faces: Vec<_> = topology.faces.iter().map(|f| f.face.clone()).collect();
         let selected: std::collections::BTreeSet<_> = filter
@@ -168,9 +164,14 @@ impl<K: Kernel> Engine<K> {
             };
             entry["space"] = json!("part");
             entry["owner"] = json!(definition);
-            if let Some(expr) = expression(&definition, &entry)
+            if let Some(mut expr) = expression(&definition, &entry)
                 && entry["datum"].is_object()
             {
+                if let Some(child) = &child {
+                    expr.pop();
+                    expr.push_str(&format!(",child={})", json!(child)));
+                    entry["child"] = json!(child);
+                }
                 entry["forge_script"] = json!(expr);
             }
             if compact {
@@ -211,21 +212,35 @@ impl<K: Kernel> Engine<K> {
         }))
     }
 
-    pub(super) fn scene_inspect(&self, part: Option<&str>) -> Result<Json> {
+    pub(super) fn scoped_relationships(&self, part: Option<&str>) -> Vec<Json> {
+        self.relationships()
+            .into_iter()
+            .filter(|r| {
+                part.is_none_or(|p| {
+                    r["endpoints"].as_array().unwrap().iter().any(|n| {
+                        n.as_str().is_some_and(|s| {
+                            crate::assets::matches(s, p) || crate::assets::matches(p, s)
+                        })
+                    })
+                })
+            })
+            .collect()
+    }
+    pub(super) fn scene_inspect(&self, part: Option<&str>, names: &[String]) -> Result<Json> {
         let face_count: u64 = self
             .parts
             .iter()
-            .filter(|(name, _)| part.is_none_or(|p| p == *name))
+            .filter(|(name, _)| names.binary_search(name).is_ok())
             .map(|(_, p)| u64::from(p.solid.summary().faces))
             .sum();
         if face_count > MAX_FACES {
             return Err(Error::new("E_BUDGET", "scene candidate budget: 1024 faces")
                 .with_suggestion("focus one instance or part using part; inspect features/adjacency in pages for larger solids"));
         }
-        let identity = Frame::new([0.; 3], [1., 0., 0.], [0., 1., 0.]).expect("identity frame");
+
         let mut objects = BTreeMap::new();
         for (name, p) in &self.parts {
-            if part.is_some_and(|selected| selected != name) {
+            if names.binary_search(name).is_err() {
                 continue;
             }
             let s = p.solid.summary();
@@ -235,7 +250,8 @@ impl<K: Kernel> Engine<K> {
                 .assembly
                 .as_ref()
                 .and_then(|scene| scene.instances.get(name));
-            let frame = instance.map_or(identity, |i| i.pose);
+            let leaf = &self.leaves[name];
+            let frame = leaf.pose;
             let topology = self.kernel.topology(p.solid.shape()).map_err(query_error)?;
             let faces: Vec<_> = topology.faces.iter().map(|f| f.face.clone()).collect();
             let mut semantic_anchors = Vec::new();
@@ -245,8 +261,8 @@ impl<K: Kernel> Engine<K> {
                 }
             }
             objects.insert(name.clone(), json!({
-                "kind":if instance.is_some() {"instance"} else {"part"},
-                "parent":"world", "definition":instance.map_or(name.as_str(), |i| i.definition.as_str()),
+                "kind":if instance.is_some() || name.contains('/') {"instance"} else {"part"},
+                "parent":name.rsplit_once('/').map_or("world",|(p,_)|p),"definition":leaf.definition,"source":leaf.source,
                 "frame":frame,"frame_mapping":"object_to_world",
                 "anchors":{
                     "origin":{"space":"world","point":frame.origin()},
@@ -266,7 +282,7 @@ impl<K: Kernel> Engine<K> {
         let mut result = json!({
             "schema":"fanshape.scene.v1",
             "coordinate_system":{"units":"mm","angles":"deg","handedness":"right","up":"z"},
-            "world":{"frame":identity,"anchors":{
+            "world":{"frame":crate::assets::identity(),"anchors":{
                 "origin":{"space":"world","point":[0.,0.,0.]},
                 "axis_x":{"space":"world","direction":[1.,0.,0.]},
                 "axis_y":{"space":"world","direction":[0.,1.,0.]},
@@ -280,15 +296,22 @@ impl<K: Kernel> Engine<K> {
             },
             "source_graph":{"declarations":self.sources.nodes.len(),"edges":self.sources.edges.len(),"query":"dependencies"},
             "datum_warnings":self.datum_warnings,
-            "limitations":["source-named parts and instances only; nested subassemblies are not supported",
+            "limitations":["rigid group poses are composed into leaf world coordinates",
                 "anchors are read-only geometric evidence, not ForgeScript persistent references",
                 "axis-aligned bounding boxes are not principal axes",
                 "check each space/owner; use datums with instance for solved world projection",
                 "datum_align gives a placement seed, not a dynamic assembly constraint"]
         });
         if let Some(scene) = &self.assembly {
-            result["assembly"] = scene.inspect(part);
-            result["relationships"] = scene.relationships(part);
+            result["assembly"] = scene.inspect(part.map(|p| p.split('/').next().unwrap()));
+            result["relationships"] = json!(
+                self.scoped_relationships(part)
+                    .into_iter()
+                    .filter(|r| r["endpoints"].as_array().unwrap().iter().any(|p| names
+                        .iter()
+                        .any(|name| crate::assets::matches(name, p.as_str().unwrap()))))
+                    .collect::<Vec<_>>()
+            );
         }
         Ok(result)
     }

@@ -201,6 +201,8 @@ pub struct ExportCheck {
 #[serde(deny_unknown_fields)]
 pub struct ExportComparison {
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub selection: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub part: Option<String>,
 }
 
@@ -224,6 +226,32 @@ pub struct PathQuery {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
 pub enum Query {
+    Definition {
+        name: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        child: Option<String>,
+        detail: Json,
+    },
+    Assets {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        file: Option<PathBuf>,
+    },
+    #[serde(rename = "asset_diff")]
+    AssetDiff {
+        name: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        path: Option<PathBuf>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        member: Option<u32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        part: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        file: Option<PathBuf>,
+    },
+    Bom {
+        #[serde(default)]
+        hierarchical: bool,
+    },
     Reference(Reference),
     Compare(Compare),
     Reach(Reach),
@@ -280,7 +308,10 @@ pub enum Query {
         #[serde(skip_serializing_if = "Option::is_none")]
         samples: Option<usize>,
     },
-    Assembly {},
+    Assembly {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        expanded: Option<bool>,
+    },
     /// Agent-oriented scene graph with stable frames and semantic anchors.
     Scene {},
     Interfaces(InterfaceQuery),
@@ -465,6 +496,8 @@ impl Direction {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct InterfaceQuery {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub child: Option<String>,
     pub definition: String,
     #[serde(default)]
     pub offset: usize,

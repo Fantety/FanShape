@@ -5,20 +5,33 @@ use super::*;
 pub(super) struct Export {
     #[serde(default)]
     profile: bool,
+    #[serde(default)]
     paths: Vec<PathBuf>,
+    bundle: Option<PathBuf>,
+    selection: Option<Vec<String>>,
     part: Option<String>,
     view: Option<String>,
     preview: Option<Box<crate::Preview>>,
     size: Option<usize>,
 }
 pub(super) struct Options {
-    part: Option<String>,
-    view: String,
-    preview: Option<Box<crate::Preview>>,
-    size: usize,
+    pub selection: Vec<String>,
+    pub part: Option<String>,
+    pub view: String,
+    pub preview: Option<Box<crate::Preview>>,
+    pub size: usize,
     profile: bool,
 }
 impl Options {
+    pub fn set_selection(&mut self, names: Option<Vec<String>>) -> Result<()> {
+        if let Some(v) = names {
+            if self.part.is_some() || v.is_empty() || v.len() > 256 {
+                return Err(invalid("selection needs 1..256 names and excludes part"));
+            }
+            self.selection = v;
+        }
+        Ok(())
+    }
     pub(super) fn new(
         part: Option<String>,
         view: Option<String>,
@@ -47,6 +60,7 @@ impl Options {
             p.validate(&view)?;
         }
         Ok(Self {
+            selection: vec![],
             preview,
             part,
             view,
@@ -60,10 +74,10 @@ fn export_error(e: impl ToString) -> Error {
 }
 impl<B: Backend> Session<B> {
     pub(super) fn export(&mut self, args: Export) -> Result<Json> {
-        if args.paths.is_empty() {
+        if args.paths.is_empty() && args.bundle.is_none() {
             return Err(invalid("paths must not be empty"));
         }
-        let options = Options::new(
+        let mut options = Options::new(
             args.part,
             args.view,
             args.preview,
@@ -71,7 +85,11 @@ impl<B: Backend> Session<B> {
             &args.paths,
             args.profile,
         )?;
+        options.set_selection(args.selection)?;
         let mut reply = json!({});
+        if let Some(dir) = args.bundle {
+            reply["bundle"] = self.bundle(&dir)?;
+        }
         self.outputs(&mut reply, &args.paths, &options);
         Ok(reply)
     }
@@ -119,9 +137,7 @@ impl<B: Backend> Session<B> {
         ) {
             return Err(export_error("unsupported extension"));
         }
-        if cur.origin.is_some() && cur.origin == path.canonicalize().ok() {
-            return Err(export_error("refusing to overwrite input; save a copy"));
-        }
+        cur.protect(path)?;
         let parent = path
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
@@ -133,13 +149,14 @@ impl<B: Backend> Session<B> {
             .map_err(export_error)?
             .into_temp_path();
         let mesh = if extension == "iforge" {
-            fs::write(&tmp, cur.source.as_bytes()).map_err(export_error)?;
+            fs::write(&tmp, cur.rebase(parent)?).map_err(export_error)?;
             a.profile.then_some(0.)
         } else {
             self.backend
                 .request(Request::Export {
                     path: tmp.to_path_buf(),
                     part: a.part.clone(),
+                    selection: a.selection.clone(),
                     view: a.view.clone(),
                     preview: if extension == "png" {
                         a.preview.clone()
