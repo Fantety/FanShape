@@ -16,6 +16,7 @@ $plate = Get-Content -Raw -Encoding UTF8 "$root/examples/plate.iforge"
 $sector = Get-Content -Raw -Encoding UTF8 "$root/examples/sketch-sector.iforge"
 $tray = Get-Content -Raw -Encoding UTF8 "$root/examples/shell-tray.iforge"
 $elbow = Get-Content -Raw -Encoding UTF8 "$root/examples/tapered-elbow.iforge"
+$route = Get-Content -Raw -Encoding UTF8 "$root/examples/clearance-route.iforge"
 $adapter = Get-Content -Raw -Encoding UTF8 "$root/examples/twin-reducer.iforge"
 $insert = Get-Content -Raw -Encoding UTF8 "$root/examples/machined-insert.iforge"
 $aperture = Get-Content -Raw -Encoding UTF8 "$root/examples/elliptic-aperture.iforge"
@@ -46,7 +47,7 @@ function Invoke-Protocol([string]$Method, [hashtable]$Parameters, [string]$Label
         if (!$data.result.isError -or $data.result.structuredContent.state_changed) { throw 'invalid design committed' }
         $stats.expectedFailures++
     } elseif ($data.result.isError) { throw $data.result.content[0].text }
-    if ($Label -in 'firstEval','edit','invalid','featuresCold','featuresWarm','structureCold','structureWarm','structureFull','compoundSlot','adjacency','externalFeatures','referencePage','comparePinned','sketchDraft','sectorEdit','shellModel','loftPassages','sweepBuild','sweepEdit','assemblyBuild','assemblyEdit','assemblyInspect','motionPoses','motionPairs','coverBuild','coverEdit','coverMove','apertureBuild','apertureEdit','apertureInspect' -and !$messages.Contains($Label)) {
+    if ($Label -in 'firstEval','edit','invalid','featuresCold','featuresWarm','structureCold','structureWarm','structureFull','compoundSlot','adjacency','externalFeatures','referencePage','comparePinned','sketchDraft','sectorEdit','shellModel','loftPassages','sweepBuild','sweepEdit','pathFrames','reachPairs','assemblyBuild','assemblyEdit','assemblyInspect','motionPoses','motionPairs','coverBuild','coverEdit','coverMove','apertureBuild','apertureEdit','apertureInspect' -and !$messages.Contains($Label)) {
         $messages[$Label] = $data.result.content[0].text
         $structured = ConvertTo-Json -InputObject $data.result.structuredContent -Depth 20 -Compress
         $structuredBytes[$Label] = [Text.Encoding]::UTF8.GetByteCount($structured)
@@ -157,6 +158,14 @@ try {
         $unit = [math]::PI * [math]::PI * 1.5 / 2
         if ([math]::Abs($tube.parts.reducer.volume/($unit*32*12.5)-1) -gt 1e-6 -or
             [math]::Abs($resized.parts.reducer.volume/($unit*36*13.5)-1) -gt 1e-6) { throw 'Variable sweep volume mismatch' }
+        $frames = Invoke-Tool inspect @{part='reducer';query=@{kind='path';samples=9;min_radius=37}} pathFrames
+        if ($frames.revision -ne $resized.revision -or $frames.failed_segments[0] -ne 0 -or $frames.frames.Count -ne 9 -or
+            [math]::Abs($frames['length']-18*[math]::PI) -gt 1e-6) { throw 'Path length or bend check mismatch' }
+        $crossing = Invoke-Tool eval @{code=$route} ''
+        $reach = Invoke-Tool inspect @{query=@{kind='reach';objects=@(@{id='a';part='traveler'},@{id='b';part='stop'});moving=@('a');clearance=0.5;
+            trajectory=@{type='translate';delta=@(0,24,0);steps=7}}} reachPairs
+        if ($reach.revision -ne $crossing.revision -or $reach.first_issue.index -ne 3 -or $reach.failed -ne 1 -or
+            $reach.unresolved -ne 0 -or $reach.continuous_verified -ne $false) { throw 'Prescribed motion mismatch' }
         $placed = Invoke-Tool eval @{code=$fixture} assemblyBuild
         if ($placed.assembly.instances -ne 3 -or $placed.assembly.dof -ne 2 -or $placed.rebuilt.Count -ne 2) { throw 'Assembly definition/instance mismatch' }
         $lifted = Invoke-Tool eval @{set=@{lift=3}} assemblyEdit

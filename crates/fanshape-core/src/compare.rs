@@ -1,4 +1,5 @@
 //! Temporary world-space comparisons. No reference handle survives the request.
+mod reach;
 use crate::{
     Engine, ValidatedSolid,
     diagnostic::query_error,
@@ -16,20 +17,20 @@ use std::{
     path::Path,
 };
 
-fn pairs(q: &Compare) -> Result<Vec<[usize; 2]>> {
-    let count = q.objects.len();
-    if !(2..=16).contains(&count) || q.pairs.as_ref().map_or(count * (count - 1) / 2, Vec::len) > 64
-    {
-        return Err(Error::new(
-            "E_BUDGET",
-            "compare requires 2..16 objects and at most 64 pairs",
-        ));
-    }
-    if !(0.0..=1e9).contains(&q.clearance) {
+pub(super) fn check_clearance(clearance: f64) -> Result<()> {
+    if !(0.0..=1e9).contains(&clearance) {
         return Err(invalid("clearance must be in 0..=1e9 mm"));
     }
+    Ok(())
+}
+
+fn object_ids(objects: &[CompareObject], clearance: f64) -> Result<BTreeMap<&String, usize>> {
+    if !(2..=16).contains(&objects.len()) {
+        return Err(Error::new("E_BUDGET", "expected 2..16 objects"));
+    }
+    check_clearance(clearance)?;
     let mut ids = BTreeMap::new();
-    for (i, item) in q.objects.iter().enumerate() {
+    for (i, item) in objects.iter().enumerate() {
         if item.id.trim().is_empty()
             || item.id.len() > 128
             || item.id.chars().any(char::is_control)
@@ -39,6 +40,15 @@ fn pairs(q: &Compare) -> Result<Vec<[usize; 2]>> {
                 "expected distinct nonempty object ids up to 128 bytes",
             ));
         }
+    }
+    Ok(ids)
+}
+
+fn pairs(q: &Compare) -> Result<Vec<[usize; 2]>> {
+    let ids = object_ids(&q.objects, q.clearance)?;
+    let count = ids.len();
+    if q.pairs.as_ref().map_or(count * (count - 1) / 2, Vec::len) > 64 {
+        return Err(Error::new("E_BUDGET", "compare supports at most 64 pairs"));
     }
     let Some(requested) = &q.pairs else {
         return Ok((0..count)
@@ -82,7 +92,7 @@ fn transform(item: &CompareObject) -> Result<Option<Frame>> {
         .ok_or_else(|| invalid("invalid frame mapping"))
 }
 
-fn measure<K: Kernel>(
+pub(super) fn measure<K: Kernel>(
     k: &K,
     a: &ValidatedSolid<K::Shape>,
     b: &ValidatedSolid<K::Shape>,
@@ -92,13 +102,21 @@ fn measure<K: Kernel>(
     let closest = k.closest(a.shape(), b.shape()).map_err(query_error)?;
     let distance = closest.distance;
     let [p, q] = closest.points;
-    if (norm(sub(p, q)) - distance).abs() > TOL.position(distance) {
+    if distance < 0. || (norm(sub(p, q)) - distance).abs() > TOL.position(distance) {
         return Err(Error::new(
             "E_MEASUREMENT",
             "distance witness disagrees with measurement",
         ));
     }
-    let mut result = query::classify_interference(k, a, b, names, distance)?;
+    // Distance and common volume are separate observations. An overlap
+    // failure must not silently remove the closest pose from a trajectory.
+    let mut result = query::classify_interference(k, a, b, names, distance).unwrap_or_else(|e| {
+        let mut partial = unchecked(names, &e);
+        partial["distance"] = json!(distance);
+        partial["length_tolerance"] = json!(TOL.length);
+        partial["distance_only"] = json!(true);
+        partial
+    });
     let meets = match result["state"].as_str() {
         Some("penetrating") => Some(false),
         Some("contact") => Some(clearance == 0.),
@@ -112,19 +130,23 @@ fn measure<K: Kernel>(
     Ok(result)
 }
 
+pub(super) fn unchecked(names: (&str, &str), error: &Error) -> Json {
+    json!({"a":names.0, "b":names.1, "state":"unchecked", "meets_clearance":null, "error":error})
+}
+
+struct Scene<S> {
+    solids: Vec<ValidatedSolid<S>>,
+    objects: Vec<Json>,
+}
+
 impl<K: Kernel> Engine<K> {
-    pub(super) fn compare(&self, request: Compare) -> Result<Json> {
-        let pairs = pairs(&request)?;
-        let transforms = request
-            .objects
-            .iter()
-            .map(transform)
-            .collect::<Result<Vec<_>>>()?;
+    fn prepare_scene(&self, items: &[CompareObject], clearance: f64) -> Result<Scene<K::Shape>> {
+        let transforms = items.iter().map(transform).collect::<Result<Vec<_>>>()?;
         let mut catalogs = BTreeMap::<&Path, Catalog<K::Shape>>::new();
         let mut remaining = 256 * 1024 * 1024;
         let mut solids = Vec::new();
         let mut objects = Vec::new();
-        for (item, pose) in request.objects.iter().zip(transforms) {
+        for (item, pose) in items.iter().zip(transforms) {
             let (solid, source) = match (
                 &item.part,
                 item.file.as_deref(),
@@ -142,7 +164,7 @@ impl<K: Kernel> Engine<K> {
                             if count >= 4 {
                                 return Err(Error::new(
                                     "E_BUDGET",
-                                    "compare supports up to four files",
+                                    "expected at most four reference files",
                                 ));
                             }
                             let file = Catalog::read(&self.kernel, path, Some(hash), remaining)
@@ -177,8 +199,8 @@ impl<K: Kernel> Engine<K> {
             };
             let bbox = solid.summary().bbox;
             let keepout = [
-                bbox[0].map(|x| x - request.clearance),
-                bbox[1].map(|x| x + request.clearance),
+                bbox[0].map(|x| x - clearance),
+                bbox[1].map(|x| x + clearance),
             ];
             objects.push(json!({
                 "id":item.id, "source":source, "transform":pose, "bbox":bbox,
@@ -186,6 +208,11 @@ impl<K: Kernel> Engine<K> {
             }));
             solids.push(solid);
         }
+        Ok(Scene { objects, solids })
+    }
+    pub(super) fn compare(&self, request: Compare) -> Result<Json> {
+        let pairs = pairs(&request)?;
+        let Scene { objects, solids } = self.prepare_scene(&request.objects, request.clearance)?;
         let mut results = Vec::new();
         for [i, j] in pairs {
             let names = (
@@ -199,11 +226,7 @@ impl<K: Kernel> Engine<K> {
                 names,
                 request.clearance,
             );
-            results.push(pair.unwrap_or_else(|e| {
-                json!({
-                    "a":names.0, "b":names.1, "state":"unchecked", "meets_clearance":null, "error":e
-                })
-            }));
+            results.push(pair.unwrap_or_else(|e| unchecked(names, &e)));
         }
         let unresolved = results
             .iter()

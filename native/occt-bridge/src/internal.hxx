@@ -107,6 +107,7 @@ TopoDS_Shape loftSolid(const std::vector<TopoDS_Face> &, bool ruled,
 TopoDS_Shape guidedSweep(const std::vector<TopoDS_Face> &, const Data &,
                          const Policy &);
 TopoDS_Shape sweepSolid(const TopoDS_Face &, const Data &, const Policy &);
+Data pathInfo(const Data &, const Policy &);
 Data overlayQuery(Operation op, const TopoDS_Shape &, const TopoDS_Shape &,
                   const Data &, const Policy &, bool detailed);
 void dispatch(Reply *, Operation, const Shape *const *, size_t, const double *,

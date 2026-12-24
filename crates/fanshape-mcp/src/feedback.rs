@@ -406,6 +406,38 @@ pub(super) fn assembly(data: &Value) -> String {
     text
 }
 pub(super) fn inspect(data: &Value) -> Option<String> {
+    if data["mode"] == "reach" {
+        let mut text = format!(
+            "{} discrete poses, {} failed pairs, {} unresolved ({} unchecked); min measured gap={} mm. Not continuous proof.",
+            data["frames"].as_array()?.len(),
+            data["failed"],
+            data["unresolved"],
+            data["unchecked"],
+            data["min_measured_clearance"]
+        );
+        if let Some(index) = data["first_issue"]["index"].as_u64() {
+            let p = &data["first_issue"]["pair"];
+            text.push_str(&format!(
+                "\nFirst issue at {index}: {} / {}: {}. See structuredContent for ranges and witnesses.",
+                p["a"].as_str()?, p["b"].as_str()?, p["state"].as_str()?
+            ));
+        }
+        return Some(text);
+    }
+    if data["mode"] == "path" {
+        return Some(format!(
+            "{} mm, {} segments, min bend radius={} mm (null: straight). Required radius={} (null: not checked); failures {}, unresolved {}. Neighbor pairs: {} requested, {} failed, {} unresolved. See structuredContent for discrete design frames, not measured sections.",
+            data["length"],
+            data["segments"].as_array()?.len(),
+            data["min_radius"],
+            data["required_min_radius"],
+            data["failed_segments"],
+            data["unresolved_segments"],
+            data["pairs"].as_array()?.len(),
+            data["failed_pairs"],
+            data["unresolved_pairs"]
+        ));
+    }
     if data["mode"] == "reference" {
         let mut text = format!(
             "{} reference: {} occurrences, aggregate not verified; sha256={}",

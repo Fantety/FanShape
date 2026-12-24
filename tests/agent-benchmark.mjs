@@ -40,6 +40,7 @@ test('protocol policy rejects file access, exports and read-only edits', () => {
     {name:'eval',arguments:{code:pin,out:['a.step']}}, {name:'inspect',arguments:{file:'a.brep'}},
     query('sketch',{name:'s',code:'draft'}), {name:'inspect',arguments:{query:[]}},
     query('compare',{objects:[{id:'a',file:'secret.step',member:1,sha256:'0'.repeat(64)}]}),
+    query('reach',{objects:[{id:'a',file:'secret.step',member:1,sha256:'0'.repeat(64)}]}),
     query('reference',{detail:{kind:'sketch',file:'secret.iforge'}}),
     query('sketch',{name:'s',file:'secret.iforge'})]) assert.equal(allowed(action,false),false);
   assert.equal(allowed(submit(pin),true),false);

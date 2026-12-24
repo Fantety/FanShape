@@ -50,6 +50,17 @@ fn page_size() -> usize {
     32
 }
 
+/// Append one index per affected frame, in sampling order.
+pub(crate) fn add_sample(ranges: &mut Vec<[usize; 2]>, index: usize) {
+    if let Some([_, end]) = ranges.last_mut()
+        && *end + 1 == index
+    {
+        *end = index;
+    } else {
+        ranges.push([index, index]);
+    }
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Drive {
@@ -140,6 +151,49 @@ pub struct Compare {
     pub clearance: f64,
 }
 
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "lowercase", deny_unknown_fields)]
+pub enum Trajectory {
+    Translate {
+        delta: Vector3,
+        steps: usize,
+    },
+    Rotate {
+        origin: Vector3,
+        axis: Vector3,
+        angle: f64,
+        steps: usize,
+    },
+    Poses {
+        poses: Vec<Alignment>,
+    },
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Reach {
+    pub objects: Vec<CompareObject>,
+    pub moving: Vec<String>,
+    pub trajectory: Trajectory,
+    #[serde(default)]
+    pub clearance: f64,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PathQuery {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub samples: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub min_radius: Option<f64>,
+    #[serde(default)]
+    pub neighbors: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub clearance: Option<f64>,
+}
+
 /// The same schema is used for direct calls, active models and external files.
 /// Empty struct variants (rather than unit variants) reject stray fields too.
 #[derive(Debug, Serialize, Deserialize)]
@@ -147,6 +201,8 @@ pub struct Compare {
 pub enum Query {
     Reference(Reference),
     Compare(Compare),
+    Reach(Reach),
+    Path(PathQuery),
     Faces(FaceQuery),
     Adjacency {
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -690,6 +746,8 @@ mod tests {
         for q in [
             json!({"kind":"reference","member":1,"detail":{"kind":"faces"}}),
             json!({"kind":"compare","objects":[{"id":"a","part":"body","to":{"origin":[1,2,3]}}]}),
+            json!({"kind":"reach","objects":[],"moving":["body"],"trajectory":{"type":"poses","poses":[{"origin":[0,0,0]}]}}),
+            json!({"kind":"path","name":"route","min_radius":5}),
             json!("edges"),
             json!({"kind":"assembly"}),
             json!({"kind":"scene"}),
@@ -723,6 +781,9 @@ mod tests {
         }
         for q in [
             json!({"kind":"motion","steps":2,"duration":1,"drives":[{"joint":"j","coordinate":"travel","from":0,"to":1,"rate":null}]}),
+            json!({"kind":"path","name":"route","samples":null}),
+            json!({"kind":"path","name":"route","file":"x"}),
+            json!({"kind":"reach","objects":[],"moving":[],"trajectory":{"type":"poses","poses":[],"steps":2}}),
             json!({"kind":"motion","steps":2,"duration":1,"drives":[{"joint":"j","coordinate":"travel","from":0,"to":1,"speed":1}]}),
             json!({"kind":"structure","mode":"fast"}),
             json!({"kind":"structure","detail":true}),

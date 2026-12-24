@@ -59,7 +59,13 @@ impl<K: Kernel> Builder<'_, K> {
             Some((axis, angle)) => self.rotate(s, axis, angle),
         }
     }
-    pub(super) fn aligned(&self, s: &K::Shape, i: usize, f: f64, target: f64) -> Result<K::Shape> {
+    pub(super) fn aligned(
+        &mut self,
+        s: &K::Shape,
+        i: usize,
+        f: f64,
+        target: f64,
+    ) -> Result<K::Shape> {
         let position = |a: &k::ShapeSummary| a.bbox[0][i] + f * a.size[i];
         let mut shift = [0.; 3];
         shift[i] = target - position(&self.info(s)?);
@@ -70,6 +76,7 @@ impl<K: Kernel> Builder<'_, K> {
                 "alignment failed support verification",
             ));
         }
+        self.cache.pending_alignment = Some(shift);
         Ok(moved)
     }
 }

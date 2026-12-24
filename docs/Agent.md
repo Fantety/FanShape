@@ -19,6 +19,7 @@
 | 按几何或特征来源选边、选面 | `selectors` | 只在当前修订查看候选与 `tags`，不要保存拓扑编号 |
 | 复用实例、定位、配合和冗余分析 | `assembly` | 用 `assembly` 核对世界位姿和自由度，按实例名检查干涉 |
 | 运动副、限位、多驱动采样 | `motion` | 用 `motion` 指定 `pairs`，检查离散帧及失败区间，不推断连续安全 |
+| 临时运动、弯曲半径、截面方向与扫掠净距 | `paths` | 用 `reach` 测指定运动，用 `path` 查曲线与扫掠实体；[改参复验](#临时运动与路径几何) |
 | 读取外部 CAD、识别机械特征、面邻接和测量 | `inspection` | 先确认零件或文件成员，再逐页读取 `features`、`adjacency` 等结果 |
 | 读取混合拓扑、对齐外部成员、跨文件或与当前模型测距 | `reference` | 用参考编号和摘要锁定成员，核对[检查对象、坐标和未决结果](#跨模型空间检查) |
 | 识别同轴段、孔系、对称与重复结构，设计配套件 | `structure` | 先查 `structure`，再用 `relations` 追查证据、`thickness` 复测局部壁厚 |
@@ -182,6 +183,47 @@ fanshape inspect plate.brep --query '{"kind":"reference"}' --json
 - `objects` 需要 2–16 个不同 `id`。外部对象必须同时给出 `file`、`sha256` 和**参考** `member`，本次请求重新核验摘要和单体，不采信上次的状态。每批最多 4 个文件、共 256 MiB。同一路径共用一份临时快照；ID、文件或实体不可用则整批拒绝，不以缺项的结果代替。`pairs` 省略时检查全部无序对，或用 `[["lower","upper"]]` 显式指定 1–64 对，不得重复或自配对。
 - 不传 `to` 表示使用已有世界或文件坐标。指定 `to` 时可同时传 `from`，以 `to × inverse(from)` 变换整个对象。两者均为 `{"origin":[x,y,z]}` 加可选的正交向量 `u`、`v`（同时给出或同时省略，默认 X、Y）；`from` 默认原点和标准轴。例：`"from":{"origin":[20,0,0]},"to":{"origin":[30,0,0],"u":[0,1,0],"v":[-1,0,0]}` 将原基准移到目标并绕 Z 转 90°。输入及映射后原点在 ±10⁹ mm 内。只做刚体对齐，不翻法线、不缩放、不求解装配。
 - `clearance` 默认 0，范围 0–10⁹ mm。`objects[].bbox` 为变换后的轴对齐包围盒，`keepout_bbox` 在每侧扩展指定净距，只供避让规划。`pairs[].closest` 按 `a,b` 顺序提供一组世界坐标见证点，不保证唯一，也不是穿透深度。检查 `state`、`distance`、`common_volume`、`volume_error` 及 `meets_clearance`。穿透不通过，接触仅满足零净距。测量失败（`unchecked`，见 `error`）、`uncertain` 或分离距离在正阈值的长度容差内，结论为 `null`，计入 `unresolved`。`unresolved=0` 不代表全部通过。结果只针对选中的对象对和固定位姿，不证明沿途可达。
+
+若最近点和距离复核通过，但公共体积计算失败，`compare`、`reach` 和 `path` 的对应对象对仍保留 `distance`、`closest`，并给出 `distance_only:true`、`state:"unchecked"` 和具体错误。距离计入已测最小值，但 `meets_clearance:null`，尤其不能把零距离直接解释为接触而非穿透。
+
+## 临时运动与路径几何
+
+先区分问题：固定位置用 `compare`，需要运动副和限位求解用 `motion`，已知刚体怎么移动用 `reach`，检查设计曲线或扫掠件本身用 `path`。后两种都只读，不创建配合，不提交临时位姿，也不影响撤销、修订或导出。帮助：`fanshape spec --topic paths` 或 `inspect {"topic":"paths"}`。
+
+### 从初检到改参复验
+
+[示例](../examples/clearance-route.iforge)有三个独立实体，没有装配约束。要求转弯半径至少 12 mm，轨迹构件与固定物间距至少 1 mm，移动体沿世界 Y 前进 24 mm 时与固定物保持 0.5 mm。`bend` 同时驱动三点圆弧与末端直线，`lift` 控制固定物高度。以下是同一 MCP 会话的 `tools/call` 参数：
+
+<!-- path-checks -->
+```jsonl
+{"name":"eval","arguments":{"file":"examples/clearance-route.iforge"}}
+{"name":"inspect","arguments":{"query":{"kind":"path","name":"route","samples":2}}}
+{"name":"inspect","arguments":{"part":"track","query":{"kind":"path","samples":3,"min_radius":12,"neighbors":["stop"],"clearance":1}}}
+{"name":"inspect","arguments":{"query":{"kind":"reach","objects":[{"id":"a","part":"traveler"},{"id":"b","part":"stop"}],"moving":["a"],"trajectory":{"type":"translate","delta":[0,24,0],"steps":7},"clearance":0.5}}}
+{"name":"eval","arguments":{"set":{"bend":14,"lift":8}}}
+{"name":"inspect","arguments":{"part":"track","query":{"kind":"path","samples":3,"min_radius":12,"neighbors":["stop"],"clearance":1}}}
+{"name":"inspect","arguments":{"query":{"kind":"reach","objects":[{"id":"a","part":"traveler"},{"id":"b","part":"stop"}],"moving":["a"],"trajectory":{"type":"translate","delta":[0,24,0],"steps":7},"clearance":0.5}}}
+```
+
+初始中心线长 `20 + 5π` mm。实体间距 2 mm 合格，但第 1 段半径只有 10 mm。移动体起点和终点各有 9 mm 间距，第 3 帧（平移 12 mm）穿透。改参后应复核**两项**：弯曲半径变为 14 mm、实体间距 6 mm，移动体对固定物的 7 帧中最小实测间距 2 mm。未选中的对象对、帧间运动和工艺适用性仍未验证。
+
+### `reach`：指定运动而不是求解运动
+
+- `objects`、初始 `from`/`to` 对齐、文件摘要、预算和净距判据同[跨模型空间检查](#跨模型空间检查)。`moving` 是非空且不重复的对象 ID 列表；其余对象是障碍，至少一个。每帧检查全部移动体与障碍的组合，不检查组内，不传 `pairs`。装配以当前世界位姿起步，临时变换**不执行配合或限位**。`objects` 的包围盒是初始状态，不是全程包络。
+- `trajectory` 选一种。`translate` 的 `delta` 是总位移（mm）；`{"type":"rotate","origin":[5,0,0],"axis":[0,0,1],"angle":90,"steps":9}` 绕经过指定点的世界轴按右手规则转动（非零，±1440° 以内）。两者均匀采样，含首尾。`{"type":"poses","poses":[{"origin":[0,0,0]},{"origin":[0,0,5],"u":[0,1,0],"v":[-1,0,0]}]}` 按顺序逐帧检查，不插值、不补初始帧。所有移动体共用世界变换，每帧直接作用于已对齐的初始实体，不累积。2–128 帧，帧数 × 移动体数 × 障碍数 ≤ 128。
+- `first_issue` 给出首个失败或未决的帧号、变换和对象对，不是精确碰撞时刻。`min_measured_clearance` 为有测量结果的最小非负距离，无数据时为 `null`；`minimum` 给出对应帧和对象对，零距离应结合公共体积判断。`failed`、`unresolved` 按帧内对象对计数，`unchecked` 为其中放置或测量失败的未决项。`failed_ranges`、`unresolved_ranges` 是从 0 起的连续采样编号闭区间，两者可重叠。复查 `frames[].pairs`，按需要在问题附近加密采样。`continuous_verified:false` 始终成立。
+
+### `path`：曲线、标架和实体证据
+
+- 二选一：`query.name` 指向当前设计的 `let ... = path(...)`，只给源坐标中心线、默认输运标架和 `centerline_bbox`；顶层 `part` 指向单个 `sweep` 零件或已解算实例，返回世界坐标和实际 `solid_bbox`。支持单个 `at` 或 `z0` 以及后续 `move`、`rotate`、`align`。多副本、镜像、布尔或其他后处理不猜测对应路径，请查命名路径并另用 `compare` 检查成品。中心线遵循扫掠的相切与闭合要求。
+- `segments` 从 0 编号，含起终点、累计弧长区间 `s`、长度、半径和曲率大小（1/mm）。直线曲率为 0、半径为 `null`；全直线的 `min_radius` 也为 `null`。传入正的 `min_radius` 才判断是否符合要求，检查 `failed_segments` 和阈值容差内的 `unresolved_segments`。长度和半径来自解析直线和圆弧，不是采样折线。
+- `frames` 默认按弧长等分取 9 点，`samples` 可设 2–128，另补主路径、导轨分段点及变截面站位。`t` 为弧长占比，`frame.normal` 为切向，`u,v` 是局部截面 X、Y。`twist_deg` 是按弧长分配的指定扭转，`roll_deg` 为包含导轨影响、相对平行输运的有符号角（±180° 折返，不能直接相减求多圈转角）。这些是设计标架，**不是**扫掠完成后逐截面的实测结果。
+- 只有实体查询可选 `neighbors`（至多 15 个不重复的其他活动零件或实例）及 `clearance`（默认 0 mm）。`pairs` 为固定位姿下的精确实体距离、最近点和干涉，结合 `failed_pairs`、`unresolved_pairs` 判断；不是包围盒或中心线距离。`clearance` 不能单独传。
+
+```powershell
+fanshape inspect examples/guided-rotor.iforge --part vane_b --query '{"kind":"path","samples":5,"min_radius":18}' --json
+fanshape inspect examples/travel-window.iforge --query '{"kind":"reach","objects":[{"id":"s","part":"slider"},{"id":"g","part":"gate"}],"moving":["s"],"trajectory":{"type":"translate","delta":[60,0,0],"steps":7},"clearance":1}' --json
+```
 
 ## 结构理解与配套设计
 

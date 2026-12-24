@@ -5,7 +5,7 @@ mod loft;
 mod machining;
 mod pattern;
 mod primitive;
-mod profile;
+pub(crate) mod profile;
 mod selection;
 mod shell;
 mod workplane;

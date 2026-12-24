@@ -1,0 +1,10 @@
+# Independent bodies, no mates. Check the bend and a temporary crossing.
+# Requirement: radius >= 12; sweep-to-stop gap >= 1; moving-to-stop gap >= 0.5.
+# The initial end poses are clear but the middle is blocked. See docs/Agent.md.
+param bend = 10
+param lift = 4
+let route = path([(0,0,0), (10,0,0),
+    arc((10+0.6*bend,0.2*bend,0),(10+bend,bend,0)), (10+bend,bend+10,0)])
+part track = sweep(circle(1),route,xdir=z)
+part stop = box(2,4,2,at=(5,0,lift))
+part traveler = box(2,2,2,at=(5,-12,4))

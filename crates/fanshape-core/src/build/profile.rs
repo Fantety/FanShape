@@ -29,74 +29,115 @@ impl<K: Kernel> Builder<'_, K> {
         }
         self.translate(&shape, frame.origin())
     }
-    fn sweep_path(&self, path: &Call) -> Result<k::SweepPath> {
-        let points = path.arg("points")?.list()?;
-        if !(2..=129).contains(&points.len()) {
-            return Err(invalid("path needs a start and 1..128 segments").at(path.line, "path"));
-        }
-        self.charge(points.len() * points.len())?;
-        let (start, segments) = segments(points, point)?;
-        Ok(k::SweepPath {
-            start,
-            segments,
-            closed: path.symbol("closed", "false")? == "true",
-        })
+}
+
+pub(crate) fn sweep_path(
+    path: &Call,
+    charge: impl Fn(usize) -> Result<()>,
+) -> Result<k::SweepPath> {
+    let points = path.arg("points")?.list()?;
+    if !(2..=129).contains(&points.len()) {
+        return Err(invalid("path needs a start and 1..128 segments").at(path.line, "path"));
     }
-    pub(super) fn sweep(&self, c: &Call) -> Result<K::Shape> {
-        let spine = self.sweep_path(c.arg("path")?.call()?)?;
-        let guide = c
-            .args
-            .get("guide")
-            .map(|v| self.sweep_path(v.call()?))
-            .transpose()?;
-        let xdir = c
-            .args
-            .get("xdir")
-            .map(|v| match v {
-                // Preserve the original XY shorthand for a sweep's initial direction.
-                Value::List(a) if a.len() == 2 => point(v),
-                _ => crate::datum::direction(c, "xdir", [0.; 3]),
-            })
-            .transpose()?;
-        if xdir.is_some_and(|[x, y, z]| x.hypot(y).hypot(z) < k::TOL.fuzzy) {
-            return Err(invalid("sweep xdir must be nonzero"));
-        }
-        if let Some(g) = &guide
-            && (xdir.is_some() || g.closed != spine.closed)
-        {
+    charge(points.len() * points.len())?;
+    let (start, segments) = segments(points, point)?;
+    Ok(k::SweepPath {
+        start,
+        segments,
+        closed: path.symbol("closed", "false")? == "true",
+    })
+}
+pub(crate) fn sweep_route(c: &Call, charge: impl Fn(usize) -> Result<()>) -> Result<k::SweepRoute> {
+    let spine = sweep_path(c.arg("path")?.call()?, &charge)?;
+    let guide = c
+        .args
+        .get("guide")
+        .map(|v| sweep_path(v.call()?, charge))
+        .transpose()?;
+    let xdir = c
+        .args
+        .get("xdir")
+        .map(|v| match v {
+            // Preserve the original XY shorthand for a sweep's initial direction.
+            Value::List(a) if a.len() == 2 => point(v),
+            _ => crate::datum::direction(c, "xdir", [0.; 3]),
+        })
+        .transpose()?;
+    if xdir.is_some_and(|[x, y, z]| x.hypot(y).hypot(z) < k::TOL.fuzzy) {
+        return Err(invalid("sweep xdir must be nonzero"));
+    }
+    if let Some(g) = &guide
+        && (xdir.is_some() || g.closed != spine.closed)
+    {
+        return Err(invalid(
+            "guide defines local X instead of xdir; both paths must have the same closed flag",
+        ));
+    }
+    let twist_deg = c.default_num("twist", 0.)?;
+    if twist_deg.abs() > 1440. {
+        return Err(invalid("sweep twist must be within ±1440 degrees"));
+    }
+    let smooth = c.symbol("smooth", "false")? == "true";
+    let profile = c.arg("profile")?;
+    let stations = if let Value::List(items) = profile {
+        if !(2..=32).contains(&items.len()) || spine.closed {
             return Err(invalid(
-                "guide defines local X instead of xdir; both paths must have the same closed flag",
+                "variable sweep needs 2..32 stations on an open path",
             ));
         }
-        let twist_deg = c.default_num("twist", 0.)?;
-        if twist_deg.abs() > 1440. {
-            return Err(invalid("sweep twist must be within ±1440 degrees"));
+        let positions = items
+            .iter()
+            .map(|v| v.call()?.num("t"))
+            .collect::<Result<Vec<_>>>()?;
+        if positions[0] != 0.
+            || positions.last() != Some(&1.)
+            || positions.windows(2).any(|pair| pair[0] >= pair[1])
+        {
+            return Err(invalid(
+                "station t must increase strictly from 0 to 1 (arc length fraction)",
+            ));
         }
-        let smooth = c.symbol("smooth", "false")? == "true";
+        positions
+    } else {
+        if smooth {
+            return Err(invalid("smooth requires a list of sweep stations"));
+        }
+        vec![0.]
+    };
+    Ok(k::SweepRoute {
+        spine,
+        guide,
+        xdir,
+        twist_deg,
+        stations,
+        smooth,
+    })
+}
+
+pub(crate) fn single_offset(c: &Call) -> Result<Point3> {
+    let offsets = pattern(c.args.get("at"))?;
+    match offsets.as_slice() {
+        [offset] => Ok(*offset),
+        _ => Err(invalid(
+            "multiple sweep copies; inspect the named path instead",
+        )),
+    }
+}
+
+impl<K: Kernel> Builder<'_, K> {
+    pub(super) fn sweep(&self, c: &Call) -> Result<K::Shape> {
+        let k::SweepRoute {
+            spine,
+            guide,
+            xdir,
+            twist_deg,
+            stations,
+            smooth,
+        } = sweep_route(c, |cost| self.charge(cost))?;
         let profile = c.arg("profile")?;
-        let (stations, faces) = if let Value::List(items) = profile {
-            if !(2..=32).contains(&items.len()) || spine.closed {
-                return Err(invalid(
-                    "variable sweep needs 2..32 stations on an open path",
-                ));
-            }
-            let positions = items
-                .iter()
-                .map(|v| v.call()?.num("t"))
-                .collect::<Result<Vec<_>>>()?;
-            if positions[0] != 0.
-                || positions.last() != Some(&1.)
-                || positions.windows(2).any(|pair| pair[0] >= pair[1])
-            {
-                return Err(invalid(
-                    "station t must increase strictly from 0 to 1 (arc length fraction)",
-                ));
-            }
-            (positions, self.section_matrix(items)?)
+        let faces = if let Value::List(items) = profile {
+            self.section_matrix(items)?
         } else {
-            if smooth {
-                return Err(invalid("smooth requires a list of sweep stations"));
-            }
             if !spine.closed && guide.is_none() && twist_deg == 0. {
                 let face = self.profile(profile, true)?;
                 return self.op(
@@ -115,12 +156,9 @@ impl<K: Kernel> Builder<'_, K> {
                     "sweep requires a local XY profile without a sketch frame",
                 ));
             }
-            (
-                vec![0.],
-                std::iter::once(loops.outer)
-                    .chain(loops.holes.into_iter().map(|(_, s)| s))
-                    .collect(),
-            )
+            std::iter::once(loops.outer)
+                .chain(loops.holes.into_iter().map(|(_, s)| s))
+                .collect()
         };
         self.charge(
             faces.len()

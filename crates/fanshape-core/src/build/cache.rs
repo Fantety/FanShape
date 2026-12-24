@@ -6,6 +6,7 @@ use super::*;
 pub(crate) struct Node<S> {
     expr: Value,
     shape: S,
+    alignment: Option<Point3>,
     before: BTreeMap<String, u32>,
     after: BTreeMap<String, u32>,
     subtree: usize,
@@ -17,6 +18,10 @@ pub(crate) struct FeatureCache<'a, S> {
     pub nodes: Vec<Node<S>>,
     pub reused: usize,
     pub count: usize,
+    // Actual support-based translations in execution order, including reused
+    // operations. Never infer these shifts from the final, possibly rotated box.
+    pub alignments: Vec<Point3>,
+    pub(super) pending_alignment: Option<Point3>,
 }
 impl<'a, S> FeatureCache<'a, S> {
     pub fn new(old: &'a [Node<S>]) -> Self {
@@ -25,6 +30,8 @@ impl<'a, S> FeatureCache<'a, S> {
             nodes: Vec::new(),
             reused: 0,
             count: 0,
+            alignments: vec![],
+            pending_alignment: None,
         }
     }
 }
@@ -50,18 +57,19 @@ impl<K: Kernel> Builder<'_, K> {
                 return Err(Error::new("E_BUDGET", "geometry operation limit"));
             }
             self.cache.reused += node.subtree;
+            let subtree = &self.cache.old[end + 1 - node.subtree..=end];
+            self.cache
+                .alignments
+                .extend(subtree.iter().filter_map(|n| n.alignment));
             let space = LIMIT - self.cache.nodes.len();
-            self.cache.nodes.extend(
-                self.cache.old[end + 1 - node.subtree..=end]
-                    .iter()
-                    .take(space)
-                    .cloned(),
-            );
+            self.cache.nodes.extend(subtree.iter().take(space).cloned());
             return Ok(node.shape.clone());
         }
         self.charge(1)?;
         let before = (start < LIMIT).then(|| self.tags.clone());
         let result = self.execute(c).map_err(|e| e.at(c.line, &c.name))?;
+        let alignment = self.cache.pending_alignment.take();
+        self.cache.alignments.extend(alignment);
         self.cache.count += 1;
         if self.cache.count > 4096 {
             return Err(Error::new("E_BUDGET", "geometry operation limit"));
@@ -70,6 +78,7 @@ impl<K: Kernel> Builder<'_, K> {
             self.cache.nodes.push(Node {
                 expr: v.clone(),
                 shape: result.clone(),
+                alignment,
                 before: before.unwrap_or_default(),
                 after: self.tags.clone(),
                 subtree: self.cache.count - start,

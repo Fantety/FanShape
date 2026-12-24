@@ -148,13 +148,7 @@ impl Assembly {
             let state = match Self::resolve(&groups, &mates, &grounded, &names, &mut poses) {
                 Err(e) => {
                     frame["error"] = json!(e);
-                    if let Some([_, end]) = failures.last_mut()
-                        && *end + 1 == index
-                    {
-                        *end = index;
-                    } else {
-                        failures.push([index, index]);
-                    }
+                    query::add_sample(&mut failures, index);
                     "failed"
                 }
                 Ok((components, _)) => {

@@ -258,6 +258,7 @@ impl OcctKernel {
             Operation::Thickness => !data.is_empty() && data.len().is_multiple_of(12),
             Operation::Distance => data.len() == 1,
             Operation::Closest => data.len() == 7,
+            Operation::PathInfo => data.len() >= 9,
             Operation::Section | Operation::Footprint | Operation::Overlap => data.len() == 2,
             Operation::Nesting => data.len() == input.len() * 2,
             Operation::Faces => data.len().is_multiple_of(11),

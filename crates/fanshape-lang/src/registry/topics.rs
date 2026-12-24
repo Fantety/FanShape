@@ -20,7 +20,7 @@ const TOPICS: &[Topic] = &[
         summary: "Prioritize constraints, choose evidence and recheck intent after changes.",
         details: "Start with the outcome. Separate required limits and interfaces from preferences. Record the unit, frame and source of critical dimensions. A measured feature is not a specified fit; keep estimates adjustable and ask if an unknown blocks a decision.\n\
             Model the controlling constraint first (function, interface, shape or available space). Use param for inputs, let or projected references for relationships. Allow for required access and intermediate states, not just occupied volume.\n\
-            Use the smallest relevant check: compare summary dimensions and validation to the requirement; for local shape inspect faces or section. For multiple objects check world poses (assembly) and interference, including distance vs required gap. For changing poses sample motion with explicit pairs. Unchecked is not clear; samples do not prove continuous safety.\n\
+            Use the smallest relevant check: compare summary dimensions and validation to the requirement; for local shape inspect faces or section. Check world poses and interference, including distance vs required gap. Use motion with explicit pairs for joints, reach for prescribed poses or path for bend and sweep geometry (topic=paths). Unchecked is not clear; samples do not prove continuous safety.\n\
             After an edit trace affected dependencies, exercise a representative parameter change on a copy, recheck preserved constraints and regenerate stale outputs. Report key results, assumptions and unverified limits separately. Export success is not file validation. See docs/Design.md for worked changes.",
     },
     Topic {
@@ -87,6 +87,15 @@ const TOPICS: &[Topic] = &[
         details: "mate hinge=revolute(base,arm,fa=datum((5,0,0)),angle=30,angle_limit=[0,120]). fa,fb are local frames (default identity). B relative to A: travel along Z, x/y in plane (mm), right-handed angle about Z (deg), spherical Rz(yaw) Ry(pitch) Rx(roll), pitch strictly inside +/-90. Omit coordinates for free DOF. Optional [min,max] limits per coordinate. See topic=assembly; read mates[name].joint.coordinates.\n\
             Read-only query: {\"kind\":\"motion\",\"steps\":5,\"duration\":2,\"drives\":[{\"joint\":\"hinge\",\"coordinate\":\"angle\",\"from\":0,\"to\":120}],\"instances\":[\"arm\"],\"pairs\":[[\"arm\",\"stop\"]]}\n\
             2..128 samples including endpoints; duration in positive seconds. 1..16 distinct drives override script coordinates. Use rate per second instead of to. instances filters returned poses only (steps x instances <=1024); steps x pairs <=128. No pairs means unchecked. Check first_issue, failed_ranges and remaining DOF; indices start at 0. Samples never commit or certify continuous clearance.",
+    },
+    Topic {
+        name: "paths",
+        summary: "Sample temporary rigid movement (reach); analyze path bends, section orientation and sweep clearance (path).",
+        details: r#"Read-only inspect. Use motion for joint solves; reach does NOT enforce mates. Example (examples/clearance-route.iforge):
+{"query":{"kind":"reach","objects":[{"id":"a","part":"traveler"},{"id":"b","part":"stop"}],"moving":["a"],"trajectory":{"type":"translate","delta":[0,24,0],"steps":7},"clearance":0.5}}
+Use compare objects and gap rules (topic=reference): 2..16 IDs, active parts, solved instances or pinned external members. Check every moving ID against all others outside the group. After initial alignment, each pose transforms the original group in world space, never cumulatively. Alternatives: {"type":"rotate","origin":[5,0,0],"axis":[0,0,1],"angle":90,"steps":9} (degrees, ±1440); {"type":"poses","poses":[{"origin":[0,0,0]},{"origin":[0,0,5]}]} (optional u,v; no interpolation). 2..128 samples including endpoints; samples × moving × obstacles <=128. Read first_issue, min_measured_clearance, failed_ranges and unresolved_ranges (inclusive, zero-based), frames[].pairs. Unchecked or uncertain is not clear. No continuous proof.
+{"part":"track","query":{"kind":"path","min_radius":12,"samples":5,"neighbors":["stop"],"clearance":1}}
+Or {"query":{"kind":"path","name":"route"}} for source centerline only. For a single sweep (optional move/rotate/align) use part or instance, world coordinates, optional 1..15 distinct neighbors for fixed B-Rep gap checks. See segments (mm, curvature 1/mm, straight radius=null), failed_segments, unresolved_segments around the limit, envelope, pairs. Frames: 2..128 uniform arc-length samples (default 9) plus joins and stations; normal=tangent, u=section X, twist_deg commanded, roll_deg relative to parallel transport (wrapped ±180). Design frames, not measured sections. CLI: inspect SOURCE [--part NAME] --query '<query object>' --json; omit SOURCE only for all-file reach."#,
     },
     Topic {
         name: "inspection",

@@ -243,6 +243,7 @@ pub struct Design {
     pub instances: BTreeMap<String, Value>,
     /// Source-named datum expressions, retained independently of their consumers.
     pub datums: BTreeMap<String, Value>,
+    pub paths: BTreeMap<String, Value>,
     /// Named sketches and selected regions share nodes with their actual consumers.
     pub sketches: BTreeMap<String, Value>,
     /// In declaration order for deterministic redundancy diagnostics.
@@ -601,6 +602,7 @@ pub fn compile(source: String) -> Result<Design> {
     let mut parts = BTreeMap::new();
     let mut instances = BTreeMap::new();
     let mut datums = BTreeMap::new();
+    let mut paths = BTreeMap::new();
     let mut sketches = BTreeMap::new();
     let mut mates = vec![];
     let graph = SourceGraph::collect(&g);
@@ -670,6 +672,9 @@ pub fn compile(source: String) -> Result<Design> {
             "let" if v.output() == Some(registry::Output::Datum) => {
                 datums.insert(key.clone(), v);
             }
+            "let" if v.output() == Some(registry::Output::Path) => {
+                paths.insert(key.clone(), v);
+            }
             _ => (),
         }
     }
@@ -684,6 +689,7 @@ pub fn compile(source: String) -> Result<Design> {
         parts,
         instances,
         datums,
+        paths,
         sketches,
         mates,
     })

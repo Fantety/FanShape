@@ -64,7 +64,7 @@ enum Command {
     },
     /// Measure a design or inspect external STEP/BREP geometry read-only.
     Inspect {
-        /// .iforge or .step/.stp/.brep. Omit only for file-to-file compare (topic=reference).
+        /// .iforge or .step/.stp/.brep. Omit only for file-to-file compare or reach.
         source: Option<PathBuf>,
         /// Strict mode only: select one external solid (1-based). Reference uses query.member.
         #[arg(long)]
@@ -228,9 +228,11 @@ fn run(cmd: Command) -> Result<Option<(Value, bool)>, String> {
                 if member.is_some()
                     || sha256.is_some()
                     || part.is_some()
-                    || !query.as_ref().is_some_and(|q| q["kind"] == "compare")
+                    || !query
+                        .as_ref()
+                        .is_some_and(|q| matches!(q["kind"].as_str(), Some("compare" | "reach")))
                 {
-                    return Err("supply a source file or --query with kind=compare".into());
+                    return Err("supply a source file or --query with kind=compare or reach".into());
                 }
                 return Ok(Some((
                     session.call("inspect", json!({"query":query})),

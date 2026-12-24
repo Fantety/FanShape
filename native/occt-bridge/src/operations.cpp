@@ -387,6 +387,8 @@ void dispatch(Reply *res, Operation op, const Shape *const *input, size_t n,
     data = readReference(result, path, v(0) == 1);
   } else if (op == Operation::reference_member) {
     data = referenceMember(shape(0), v(0), result);
+  } else if (op == Operation::path_info) {
+    data = pathInfo(args, policy);
   } else if (op == Operation::distance || op == Operation::closest) {
     BRepExtrema_DistShapeShape d(shape(0).body, shape(1).body);
     check(d.IsDone(), "distance failed");

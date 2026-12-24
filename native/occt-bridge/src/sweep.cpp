@@ -1,6 +1,8 @@
 #include "internal.hxx"
 #include <BRepAdaptor_Curve.hxx>
 #include <BRepAdaptor_Surface.hxx>
+#include <BRepBndLib.hxx>
+#include <Bnd_Box.hxx>
 #include <BRepBuilderAPI_MakeEdge.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRepBuilderAPI_MakeSolid.hxx>
@@ -459,16 +461,14 @@ TopoDS_Shape sweepSolid(const TopoDS_Face &profile, const Data &args,
 
 // V2 operation 46: xdir[3], closed, twist degrees, smooth, station count,
 // station fractions, counted spine, optional counted guide. Faces are row-major.
-TopoDS_Shape guidedSweep(const std::vector<TopoDS_Face> &faces, const Data &args,
-                         const Policy &p) {
+static Route readRoute(const Data &args, const Policy &p) {
   check(args.size() >= 7 && std::all_of(args.begin(), args.end(), [](double v) {
           return std::isfinite(v);
         }), Status::Feature, "invalid sweep data");
   const gp_Vec x(args[0], args[1], args[2]);
-  const size_t n = count(args[6], 32), width = faces.size() / n;
+  const size_t n = count(args[6], 32);
   check((args[3] == 0 || args[3] == 1) && (args[5] == 0 || args[5] == 1) &&
-            std::abs(args[4]) <= 1440 && width >= 1 && width <= 64 &&
-            width * n == faces.size() && args.size() >= 7 + n,
+            std::abs(args[4]) <= 1440 && args.size() >= 7 + n,
         Status::Feature, "invalid sweep section matrix or options");
   Route route{{}, {}, args[4] * pi / 180, args[3] != 0, args[5] != 0,
               Data(args.begin() + 7, args.begin() + 7 + n), p};
@@ -488,6 +488,58 @@ TopoDS_Shape guidedSweep(const std::vector<TopoDS_Face> &faces, const Data &args
   if (route.closed)
     check(route.frame(0).XDirection().IsEqual(route.frame(1).XDirection(), p.direction),
           Status::Feature, "closed path has residual seam rotation");
+  return route;
+}
+
+// Read the same analytic curves and design frames as sweep. The uniform
+// samples supplement (never replace) section stations and curve boundaries.
+Data pathInfo(const Data &args, const Policy &p) {
+  const size_t samples = count(args.at(0), 128);
+  check(samples >= 2, Status::Feature, "expected at least two samples");
+  const auto route = readRoute(Data(args.begin() + 1, args.end()), p);
+  const auto &spine = route.spine;
+  Bnd_Box box;
+  BRepBndLib::AddOptimal(spine.wire, box, false, false);
+  Data out{spine.length, route.guide.length, 0, 0, 0, 0, 0, 0, double(spine.spans.size())};
+  box.Get(out[2], out[3], out[4], out[5], out[6], out[7]);
+  auto xyz = [&](const auto &v) { out.insert(out.end(), {v.X(), v.Y(), v.Z()}); };
+  for (const auto &span : spine.spans) {
+    out.push_back(span.length);
+    out.push_back(span.angle ? span.curve.Circle().Radius() : 0.);
+    xyz(span.curve.Value(span.curve.FirstParameter()));
+    xyz(span.curve.Value(span.curve.LastParameter()));
+  }
+  std::set<double> cuts(route.stations.begin(), route.stations.end());
+  spine.breaks(cuts);
+  route.guide.breaks(cuts);
+  for (size_t i = 0; i < samples; ++i) {
+    const double t = double(i) / double(samples - 1);
+    const auto next = cuts.lower_bound(t - 1.e-14);
+    if (next == cuts.end() || *next > t + 1.e-14 || i + 1 == samples)
+      cuts.insert(t);
+  }
+  for (double t : cuts) {
+    const auto f = route.frame(t);
+    out.push_back(t);
+    xyz(f.Location());
+    xyz(f.XDirection());
+    xyz(f.YDirection());
+    // Signed roll relative to parallel transport, wrapped to +/-180 degrees.
+    const auto &span = spine.at(t);
+    const gp_Vec ref(span.transport(span.fraction(t * spine.length)));
+    const gp_Vec x(f.XDirection());
+    out.push_back(std::atan2(ref.Crossed(x).Dot(gp_Vec(f.Direction())), ref.Dot(x)) * 180 / pi);
+  }
+  return out;
+}
+
+TopoDS_Shape guidedSweep(const std::vector<TopoDS_Face> &faces, const Data &args,
+                         const Policy &p) {
+  const auto route = readRoute(args, p);
+  const auto &ts = route.stations;
+  const size_t n = ts.size(), width = faces.size() / n;
+  check(width >= 1 && width <= 64 && width * n == faces.size(),
+        Status::Feature, "invalid sweep section matrix or options");
   // Retain analytic cylinders/tori for untwisted planar loops.
   if (route.closed && !route.guide.length && !route.twist && route.spine.planar(p)) {
     // A closed hollow pipe needs two distinct shells, not an open pipe's

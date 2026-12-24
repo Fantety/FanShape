@@ -41,6 +41,32 @@ fn encode_segments(v: &mut Vec<f64>, p: &Point3, segs: &[Segment], path: bool) -
     Ok(())
 }
 
+fn encode_route(
+    spine: &SweepPath,
+    guide: Option<&SweepPath>,
+    xdir: Option<Vector3>,
+    twist: f64,
+    smooth: bool,
+    stations: &[f64],
+) -> Result<Vec<f64>> {
+    if guide.is_some_and(|g| g.closed != spine.closed || xdir.is_some()) {
+        return Err("guide must match spine closure and excludes xdir".into());
+    }
+    let mut v = xdir.unwrap_or_default().to_vec();
+    v.extend([
+        spine.closed as u8 as f64,
+        twist,
+        smooth as u8 as f64,
+        stations.len() as f64,
+    ]);
+    v.extend(stations);
+    for path in std::iter::once(spine).chain(guide) {
+        v.push(path.segments.len() as f64);
+        encode_segments(&mut v, &path.start, &path.segments, true)?;
+    }
+    Ok(v)
+}
+
 impl Kernel for OcctKernel {
     type Shape = Shape;
     fn make(&self, op: &Op, input: &[&Shape], feature: u32) -> Result<Shape> {
@@ -93,24 +119,7 @@ impl Kernel for OcctKernel {
                 stations,
                 smooth,
             } => {
-                if guide
-                    .as_ref()
-                    .is_some_and(|g| g.closed != spine.closed || xdir.is_some())
-                {
-                    return Err("guide must match spine closure and excludes xdir".into());
-                }
-                let mut v = xdir.unwrap_or_default().to_vec();
-                v.extend([
-                    spine.closed as u8 as f64,
-                    *twist_deg,
-                    *smooth as u8 as f64,
-                    stations.len() as f64,
-                ]);
-                v.extend(stations);
-                for path in std::iter::once(spine).chain(guide) {
-                    v.push(path.segments.len() as f64);
-                    encode_segments(&mut v, &path.start, &path.segments, true)?;
-                }
+                let v = encode_route(spine, guide.as_ref(), *xdir, *twist_deg, *smooth, stations)?;
                 (Operation::GuidedSweep, v)
             }
             Op::Extrude(v) => (Operation::Extrude, v.to_vec()),
@@ -414,6 +423,68 @@ impl Kernel for OcctKernel {
         Ok(Closest {
             distance: d[0],
             points: [point(&d[1..]), point(&d[4..])],
+        })
+    }
+    fn path_info(&self, r: &SweepRoute, samples: usize) -> Result<PathInfo> {
+        let mut args = encode_route(
+            &r.spine,
+            r.guide.as_ref(),
+            r.xdir,
+            r.twist_deg,
+            r.smooth,
+            &r.stations,
+        )?;
+        args.insert(0, samples as f64);
+        let d = self.data(Operation::PathInfo, &[], &args)?;
+        let n = r.spine.segments.len();
+        let offset = 9 + n * 8;
+        if d[0] <= 0.
+            || d[1] < 0.
+            || (d[1] > 0.) != r.guide.is_some()
+            || d[8] != n as f64
+            || d.len() < offset + 22
+            || !(d.len() - offset).is_multiple_of(11)
+            || d.len() > offset + 11 * (samples + 32 + 2 * 128)
+        {
+            return Err("invalid path info layout".into());
+        }
+        let mut spans = Vec::with_capacity(n);
+        for row in d[9..offset].as_chunks::<8>().0 {
+            if row[0] <= 0. || row[1] < 0. {
+                return Err("invalid path span".into());
+            }
+            spans.push(PathSpan {
+                length: row[0],
+                radius: (row[1] > 0.).then_some(row[1]),
+                start: point(&row[2..]),
+                end: point(&row[5..]),
+            });
+        }
+        let mut frames = Vec::new();
+        let mut previous = -1.;
+        for row in d[offset..].as_chunks::<11>().0 {
+            let t = row[0];
+            if !(0.0..=1.0).contains(&t) || t <= previous || (frames.is_empty() && t != 0.) {
+                return Err("invalid path sample".into());
+            }
+            previous = t;
+            let frame = geometry::Frame::new(point(&row[1..]), point(&row[4..]), point(&row[7..]))
+                .ok_or("invalid path frame")?;
+            frames.push(PathFrame {
+                t,
+                frame,
+                roll_deg: row[10],
+            });
+        }
+        if previous != 1. {
+            return Err("missing path endpoint".into());
+        }
+        Ok(PathInfo {
+            length: d[0],
+            guide_length: (d[1] > 0.).then_some(d[1]),
+            bbox: [point(&d[2..]), point(&d[5..])],
+            spans,
+            frames,
         })
     }
     fn read_reference(&self, path: &Path, format: Format) -> Result<ReferenceFile<Shape>> {

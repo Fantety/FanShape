@@ -8,7 +8,8 @@ mod query;
 mod scene;
 pub use query::{
     Alignment, AnalysisMode, Axis, Compare, CompareObject, DependencyDirection, Drive, FaceQuery,
-    FeatureType, InterfaceQuery, Motion, Query, Reference, RelationType,
+    FeatureType, InterfaceQuery, Motion, PathQuery, Query, Reach, Reference, RelationType,
+    Trajectory,
 };
 use session::BuildReport;
 mod sketch;
@@ -16,6 +17,7 @@ mod validation;
 use validation::ValidatedSolid;
 mod build;
 mod compare;
+mod path;
 use fanshape_kernel::{Format, Kernel, KernelError, MESH_TOL, Op};
 use fanshape_lang::{Error, Result, Value, compile, invalid};
 use serde_json::{Value as Json, json};
@@ -26,6 +28,7 @@ struct Definition<S> {
     expr: Value,
     cost: usize,
     features: Vec<build::cache::Node<S>>,
+    alignments: Vec<fanshape_kernel::Point3>,
     sketches: sketch::Entries,
     local: Part<S>,
 }
@@ -42,6 +45,7 @@ pub struct Engine<K: Kernel> {
     definitions: BTreeMap<String, Rc<Definition<K::Shape>>>,
     assembly: Option<assembly::Assembly>,
     datums: datum::Named,
+    paths: BTreeMap<String, Value>,
     sources: fanshape_lang::SourceGraph,
     sketch_sources: sketch::Committed,
     datum_warnings: Vec<Json>,
@@ -55,6 +59,7 @@ impl<K: Kernel> Engine<K> {
             definitions: BTreeMap::new(),
             assembly: None,
             datums: BTreeMap::new(),
+            paths: BTreeMap::new(),
             sources: Default::default(),
             sketch_sources: Default::default(),
             datum_warnings: vec![],
@@ -158,7 +163,7 @@ impl<K: Kernel> Engine<K> {
                     rebuilt.push(name.clone());
                     reused.insert(name.clone(), b.cache.reused);
                     let cost = 32768 - b.budget.get();
-                    let (features, tags) = (b.cache.nodes, b.tags);
+                    let (features, tags, alignments) = (b.cache.nodes, b.tags, b.cache.alignments);
                     let (sketches, stats) = sketches.finish();
                     if stats.solved_components + stats.reused_components > 0 {
                         sketch_solve.insert(name.clone(), stats);
@@ -169,6 +174,7 @@ impl<K: Kernel> Engine<K> {
                         cost,
                         expr: expr.clone(),
                         features,
+                        alignments,
                         local: Part {
                             solid,
                             tags,
@@ -228,6 +234,7 @@ impl<K: Kernel> Engine<K> {
         self.assembly = assembly;
         self.parts = visible;
         self.datums = datums;
+        self.paths = d.paths;
         // Use this compilation's identities even when definition geometry was reused.
         self.sketch_sources = if d.sketches.is_empty() {
             Default::default()
@@ -364,6 +371,13 @@ impl<K: Kernel> Engine<K> {
         }
         match q {
             Query::Reference(_) => Err(invalid("reference requires an external file")),
+            Query::Path(request) => self.path_report(part, request),
+            Query::Reach(request) => {
+                if part.is_some() {
+                    return Err(invalid("reach uses objects instead of part"));
+                }
+                self.reach(request)
+            }
             Query::Compare(request) => {
                 if part.is_some() {
                     return Err(invalid("compare uses objects instead of part"));

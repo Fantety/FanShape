@@ -164,6 +164,33 @@ pub struct SweepPath {
     pub segments: Vec<Segment>,
     pub closed: bool,
 }
+/// Design inputs for inspecting a spine without constructing section faces.
+pub struct SweepRoute {
+    pub spine: SweepPath,
+    pub guide: Option<SweepPath>,
+    pub xdir: Option<Vector3>,
+    pub twist_deg: f64,
+    pub stations: Vec<f64>,
+    pub smooth: bool,
+}
+pub struct PathSpan {
+    pub length: f64,
+    pub radius: Option<f64>,
+    pub start: Point3,
+    pub end: Point3,
+}
+pub struct PathFrame {
+    pub t: f64,
+    pub frame: geometry::Frame,
+    pub roll_deg: f64,
+}
+pub struct PathInfo {
+    pub length: f64,
+    pub guide_length: Option<f64>,
+    pub bbox: [Point3; 2],
+    pub spans: Vec<PathSpan>,
+    pub frames: Vec<PathFrame>,
+}
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Op {
     Box(Vector3),
@@ -307,6 +334,7 @@ pub trait Kernel {
     fn overlap(&self, a: &Self::Shape, b: &Self::Shape) -> Result<(f64, f64)>;
     fn distance(&self, a: &Self::Shape, b: &Self::Shape) -> Result<f64>;
     fn closest(&self, a: &Self::Shape, b: &Self::Shape) -> Result<Closest>;
+    fn path_info(&self, route: &SweepRoute, samples: usize) -> Result<PathInfo>;
     fn section(&self, s: &Self::Shape, point: Point3, normal: Vector3) -> Result<(usize, f64)>;
     /// Full section area of a tool and area covered by the stock on this plane.
     fn footprint(

@@ -101,7 +101,10 @@ impl<B: Backend> Session<B> {
                 .request(Request::Sketch { source, name })?
                 .report();
         }
-        if matches!(query, Some(Query::Compare(_) | Query::Reference(_))) {
+        if matches!(
+            query,
+            Some(Query::Compare(_) | Query::Reference(_) | Query::Reach(_))
+        ) {
             return self
                 .backend
                 .request(Request::Inspect { part, lint, query })?

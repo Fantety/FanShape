@@ -1,6 +1,6 @@
 use super::*;
 impl<K: Kernel> Builder<'_, K> {
-    pub(super) fn primitive(&self, c: &Call) -> Result<K::Shape> {
+    pub(super) fn primitive(&mut self, c: &Call) -> Result<K::Shape> {
         let name = c.name.as_str();
         let basic = |op| self.op(op, &[], 0);
         let mut s = match name {

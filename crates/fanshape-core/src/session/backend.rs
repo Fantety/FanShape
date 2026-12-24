@@ -162,6 +162,7 @@ impl<K: Kernel> Backend for Engine<K> {
                 self.parts.clear();
                 self.definitions.clear();
                 self.datums.clear();
+                self.paths.clear();
                 self.sources = Default::default();
                 self.sketch_sources = Default::default();
                 self.datum_warnings.clear();

@@ -7,7 +7,7 @@ $required = @('LICENSE','licenses/LICENSE_LGPL_21.txt','SKILL.md','README.md','R
               'examples/elliptic-aperture.iforge','examples/elliptic-lug.iforge','examples/elliptic-fixture.iforge',
               'examples/indexing-lever.iforge','examples/linear-stage.iforge','examples/travel-window.iforge',
               'examples/relative_datums.iforge','examples/bound_interfaces.iforge',
-              'examples/guided-rotor.iforge','examples/tapered-elbow.iforge',
+              'examples/guided-rotor.iforge','examples/tapered-elbow.iforge','examples/clearance-route.iforge',
               'docs/ForgeScript.md','docs/Agent.md','docs/Design.md',
               'docs/Build.md','grammar/ForgeScript.ebnf','licenses/cargo.json','licenses/OCCT_LGPL_EXCEPTION.txt','mcp-config.example.json')
 switch ($manifest.kind) {
@@ -114,6 +114,7 @@ try {
         $guide = & $exe spec --topic $topic
         if ($topic -eq 'design') { $designGuide = $guide -join "`n" }
         if ($topic -eq 'reference') { $referenceGuide = $guide -join "`n" }
+        if ($topic -eq 'paths') { $pathsGuide = $guide -join "`n" }
         if ($LASTEXITCODE -or !$guide) { throw "Missing topic guide: $topic" }
     }
     $probe = Invoke-ForgeCheck @('doctor')
@@ -243,6 +244,19 @@ try {
         $messages += '{"jsonrpc":"2.0","id":' + $id + ',"method":"tools/call","params":' + $request + '}'
     }
     if ($id -ne 61) { throw 'Incomplete reference example' }
+    $pathCase = [regex]::Match($agentDoc, '(?ms)^<!-- path-checks -->\r?\n```jsonl\r?\n(.*?)^```')
+    if (!$pathsGuide -or !$pathCase.Success) { throw 'Missing paths guide or walkthrough' }
+    $messages += '{"jsonrpc":"2.0","id":62,"method":"tools/call","params":{"name":"inspect","arguments":{"topic":"paths"}}}'
+    $id = 62
+    foreach ($line in ($pathCase.Groups[1].Value.Trim() -split '\r?\n')) {
+        $call = $line | ConvertFrom-Json
+        if ($call.name -notin 'eval','inspect' -or $call.arguments.out -or $call.arguments.code -or
+            ($call.arguments.file -and $call.arguments.file -ne 'examples/clearance-route.iforge') -or
+            ($call.name -eq 'inspect' -and $call.arguments.query.kind -notin 'path','reach')) { throw 'Unexpected path example request' }
+        $id++
+        $messages += '{"jsonrpc":"2.0","id":' + $id + ',"method":"tools/call","params":' + $line.Replace('"examples/','"') + '}'
+    }
+    if ($id -ne 69) { throw 'Incomplete path example' }
     $replies = @($messages | & $exe mcp | ForEach-Object { $_ | ConvertFrom-Json })
     # notifications/initialized has no id and must not produce a reply.
     $expected = @($messages | Where-Object { $null -ne ($_ | ConvertFrom-Json).id }).Count
@@ -387,6 +401,28 @@ try {
             [math]::Abs($pair.distance - (61-$i)) -gt 1e-6) { throw 'Pinned STEP/BREP clearance mismatch' }
     }
     Write-Host 'PASS reference member and cross-file clearance recheck'
+    $guideReply = $replies[61].result.structuredContent
+    if ($guideReply.spec.Replace("`r`n","`n") -cne $pathsGuide -or $guideReply.revision -ne $revision) { throw 'Paths topic mismatch' }
+    $route = $replies[63].result.structuredContent
+    if ($route.envelope.kind -ne 'centerline_bbox' -or $route.frames.Count -ne 4 -or
+        $route.revision -ne $replies[62].result.structuredContent.revision -or
+        [math]::Abs($route.length - (20+5*[math]::PI)) -gt 1e-6) { throw 'Analytic path mismatch' }
+    foreach ($i in 64,67) {
+        $swept = $replies[$i].result.structuredContent
+        $travel = $replies[$i+1].result.structuredContent
+        $rev = $replies[$i-1].result.structuredContent.revision
+        if ($swept.revision -ne $rev -or $travel.revision -ne $rev -or $swept.frames.Count -ne 5 -or
+            $swept.frames[0].frame.u[2] -ne 1 -or $swept.pairs[0].meets_clearance -ne $true -or
+            $travel.continuous_verified -ne $false -or $travel.unresolved -ne 0 -or $travel.frames.Count -ne 7 -or
+            $travel.frames[0].state -ne 'clear' -or $travel.frames[6].state -ne 'clear') { throw 'Path evidence or revision mismatch' }
+        if ($i -eq 64) {
+            if ($swept.failed_segments[0] -ne 1 -or [math]::Abs($swept.pairs[0].distance-2) -gt 1e-6 -or
+                $travel.first_issue.index -ne 3 -or $travel.first_issue.pair.state -ne 'penetrating') { throw 'Missed path violation' }
+        } elseif ($swept.failed_segments.Count -ne 0 -or $swept.unresolved_segments.Count -ne 0 -or
+            [math]::Abs($swept.min_radius-14) -gt 1e-6 -or [math]::Abs($swept.pairs[0].distance-6) -gt 1e-6 -or
+            $travel.failed -ne 0 -or [math]::Abs($travel.min_measured_clearance-2) -gt 1e-6) { throw 'Path edit recheck failed' }
+    }
+    Write-Host 'PASS analytic bends, sweep clearance and temporary motion before/after edits'
     Write-Host "PASS design examples and STEP/BREP readback: $exchangeChecks/$($examples.Count*2) files"
     Write-Host "PASS $($manifest.kind): $($manifest.files.Count) checksums, spec, doctor, $($examples.Count) examples, parameter replay, MCP. Output $work"
 } finally {
