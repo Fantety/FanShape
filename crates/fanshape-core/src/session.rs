@@ -7,7 +7,8 @@ mod history;
 mod inspect;
 #[cfg(test)]
 mod tests;
-pub use backend::{Backend, BuildReport, Request, Response};
+use crate::acceptance::Clearance;
+pub use backend::{Backend, BuildInput, BuildReport, Request, Response};
 use fanshape_lang::{Error, Result, invalid};
 use serde::Deserialize;
 use serde_json::{Value as Json, json};
@@ -25,6 +26,7 @@ struct Active {
 #[derive(Clone)]
 pub(crate) struct Snapshot {
     source: Arc<str>,
+    checks: Arc<[Clearance]>,
     origin: Option<PathBuf>,
     base: PathBuf,
     pins: Arc<assets::Pins>,

@@ -59,7 +59,7 @@ impl<B: Backend> Session<B> {
                 let report = self
                     .backend
                     .request(snapshot.request(false, false))?
-                    .built()?;
+                    .built(&snapshot.checks, false)?;
                 Some(Active { snapshot, report })
             }
             None => {

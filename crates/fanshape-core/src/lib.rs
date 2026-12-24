@@ -1,3 +1,4 @@
+mod acceptance;
 mod analysis;
 mod assembly;
 mod assets;
@@ -117,20 +118,24 @@ impl<K: Kernel> Engine<K> {
     }
     /// Parse, rebuild and validate a complete ForgeScript transactionally.
     pub fn rebuild(&mut self, source: String) -> Result<Json> {
-        Ok(json!(self.build(source, false)?))
-    }
-    fn build(&mut self, source: String, profile: bool) -> Result<BuildReport> {
         let base = std::env::current_dir().map_err(external::asset_error)?;
         let pins = session::assets::Pins::load(&source, &base, None, None, None, None)?;
-        self.project(source, profile, &mut assets::Loader::new(&pins.files()))
+        Ok(json!(self.project(
+            source,
+            false,
+            &mut assets::Loader::new(&pins.files()),
+            &[]
+        )?))
     }
     fn project(
         &mut self,
         source: String,
         profile: bool,
         loader: &mut assets::Loader<'_, K>,
+        checks: &[acceptance::Clearance],
     ) -> Result<BuildReport> {
         let start = Timer::start(profile);
+        let plan = acceptance::Plan::new(checks)?;
         let d = compile(source)?;
         let refs = if d.source.contains("external") {
             fanshape_lang::assets(&d.source)?
@@ -379,34 +384,23 @@ impl<K: Kernel> Engine<K> {
 
             None
         };
-        // Publish geometry, assembly and source datums together; no partial scene survives.
         if visible.len() > 256 && !assets.is_empty() {
             return Err(Error::new("E_BUDGET", "maximum 256 visible leaves"));
         }
-        self.assets = assets;
-        self.leaves = leaves;
-        self.asset_report = asset_report.clone();
-        self.definitions = next;
-        self.assembly = assembly;
-        self.parts = visible;
-        self.datums = datums;
-        self.paths = d.paths;
-        // Use this compilation's identities even when definition geometry was reused.
-        self.sketch_sources = if d.sketches.is_empty() {
-            Default::default()
-        } else {
-            sketch::Committed {
-                profiles: d.sketches,
-                parts: d.parts,
-            }
-        };
-        self.sources = d.graph;
-        self.sources.edges.extend(uses);
-        self.sources.edges.sort();
-        self.sources.edges.dedup();
-        self.datum_warnings = datum_warnings.clone();
-        Ok(BuildReport {
-            assets: asset_report.into(),
+        // Only candidate world geometry participates, even when no definition
+        // was rebuilt. An empty plan invokes neither closure.
+        let passes = plan.evaluate(
+            |name| {
+                assembly
+                    .as_ref()
+                    .is_some_and(|s| s.instances.contains_key(name))
+                    && visible.contains_key(name)
+            },
+            |a, b| proximity::measure(self.kernel.as_ref(), &visible[a].solid, &visible[b].solid),
+        )?;
+        let report = BuildReport {
+            checks: passes,
+            assets: asset_report.clone().into(),
             profile: timing.map(|mut t| {
                 t.build_ms = start.ms();
                 if !refs.is_empty() {
@@ -414,24 +408,55 @@ impl<K: Kernel> Engine<K> {
                 }
                 json!(t)
             }),
-            datum_warnings,
+            datum_warnings: datum_warnings.clone(),
             valid: true,
             assembly: summary,
             params: d.params,
             rebuilt,
             reused_features: reused,
             sketch_solve,
-            parts: self
-                .parts
+            parts: visible
                 .iter()
                 .map(|(name, p)| (name.clone(), p.solid.summary().clone()))
                 .collect(),
-            validation: self
-                .parts
+            validation: visible
                 .iter()
                 .map(|(name, p)| (name.clone(), p.solid.report().clone()))
                 .collect(),
-        })
+        };
+        if !checks.is_empty() && !report.accepts(plan, profile) {
+            return Err(Error::new("E_KERNEL", "incomplete candidate receipt"));
+        }
+        // Use this compilation's identities even when definition geometry was reused.
+        let sketch_sources = if d.sketches.is_empty() {
+            Default::default()
+        } else {
+            sketch::Committed {
+                profiles: d.sketches,
+                parts: d.parts,
+            }
+        };
+        let mut sources = d.graph;
+        sources.edges.extend(uses);
+        sources.edges.sort();
+        sources.edges.dedup();
+        // No fallible operation after this point. Move the candidate into place
+        // in one step, retaining only the kernel and deliberately reused handles.
+        *self = Self {
+            kernel: self.kernel.clone(),
+            assets,
+            leaves,
+            asset_report,
+            definitions: next,
+            assembly,
+            parts: visible,
+            datums,
+            paths: d.paths,
+            sketch_sources,
+            sources,
+            datum_warnings,
+        };
+        Ok(report)
     }
     fn place(
         &self,

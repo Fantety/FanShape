@@ -240,18 +240,14 @@ fn relative(target: &Path, dir: &Path) -> String {
 }
 impl Snapshot {
     pub fn request(&self, profile: bool, trial: bool) -> Request {
-        let source = self.source.to_string();
-        if trial || !self.pins.blobs.is_empty() {
-            Request::Project {
-                source,
+        Request::Build {
+            input: Arc::new(BuildInput {
+                source: self.source.to_string(),
                 files: self.pins.files(),
-                profile,
-                trial,
-            }
-        } else if profile {
-            Request::ProfileBuild(source)
-        } else {
-            Request::Build(source)
+                checks: self.checks.clone(),
+            }),
+            profile,
+            trial,
         }
     }
     pub fn protect(&self, path: &Path) -> Result<()> {
@@ -381,14 +377,7 @@ impl<B: Backend> Session<B> {
         )
         .map_err(asset_error)?;
         let pins = Pins::load(&text, root, None, None, None, None)?;
-        self.backend
-            .request(Request::Project {
-                source: text,
-                files: pins.files(),
-                profile: false,
-                trial: true,
-            })?
-            .report()?;
+        Self::try_project(&mut self.backend, text, &pins, &cur.checks)?;
         crate::assets::publish_directory(root, path)
             .map_err(|e| asset_error(format!("publishing bundle {}: {e}", path.display())))?;
         Ok(json!({"path":path,"entry":"main.iforge","verified":true,"dependencies":files.len()}))
@@ -430,7 +419,11 @@ impl<B: Backend> Session<B> {
         let prior_copy = active.map(|c| c.snapshot.clone());
         let prior = prior_copy.as_ref();
         let old = if let Some(old) = prior {
-            Some(self.backend.request(old.request(false, true))?.report()?)
+            Some(
+                self.backend
+                    .request(old.request(false, true))?
+                    .trial(&old.checks)?,
+            )
         } else {
             self.trial(&source, &base, None, None).ok()
         };
@@ -491,14 +484,26 @@ impl<B: Backend> Session<B> {
             updates,
             None,
         )?;
-        self.backend
-            .request(Request::Project {
-                source: source.to_owned(),
-                files: pins.files(),
+        let checks = old.map(|s| s.checks.clone()).unwrap_or_default();
+        Self::try_project(&mut self.backend, source.to_owned(), &pins, &checks)
+    }
+    fn try_project(
+        backend: &mut B,
+        source: String,
+        pins: &Pins,
+        checks: &Arc<[Clearance]>,
+    ) -> Result<Json> {
+        backend
+            .request(Request::Build {
+                input: Arc::new(BuildInput {
+                    source,
+                    files: pins.files(),
+                    checks: checks.clone(),
+                }),
                 profile: false,
                 trial: true,
             })?
-            .report()
+            .trial(checks)
     }
 }
 

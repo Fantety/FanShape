@@ -1,15 +1,31 @@
 //! Serializable worker protocol. Only state-changing requests produce a commit receipt.
-use crate::{Engine, Kernel, Query};
+use crate::{
+    Engine, Kernel, Query,
+    acceptance::{Clearance, Pass, Plan},
+};
 use fanshape_kernel::{ShapeSummary, ValidationReport};
 use fanshape_lang::{Error, Params, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as Json, json};
-use std::{collections::BTreeMap, path::PathBuf};
+use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
+
+/// One replayable input for plain, profiled, pinned and trial builds. Profiling
+/// and trial mode are execution options, never part of the committed input.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BuildInput {
+    pub(super) source: String,
+    pub(super) files: BTreeMap<String, PathBuf>,
+    #[serde(default, skip_serializing_if = "<[Clearance]>::is_empty")]
+    pub(super) checks: Arc<[Clearance]>,
+}
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct BuildReport {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) checks: Vec<Pass>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub assets: std::sync::Arc<BTreeMap<String, Json>>,
+    pub assets: Arc<BTreeMap<String, Json>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<Json>,
     pub valid: bool,
@@ -29,6 +45,11 @@ pub struct BuildReport {
 #[derive(Debug, Serialize, Deserialize)]
 pub enum Response {
     Built(BuildReport),
+    Trial {
+        build: BuildReport,
+        interfaces: Json,
+        features: BTreeMap<String, Json>,
+    },
     Cleared,
     Exported(Option<f64>),
     // Read-only presentation payloads are never used to recover model state.
@@ -36,8 +57,15 @@ pub enum Response {
 }
 impl BuildReport {
     // A receipt must describe the whole committed model, not a partial diff.
-    fn complete(&self) -> bool {
+    fn complete(&self, checks: &[Clearance], profile: bool) -> bool {
+        Plan::new(checks).is_ok_and(|plan| self.accepts(plan, profile))
+    }
+    pub(crate) fn accepts(&self, plan: Plan<'_>, profile: bool) -> bool {
         if !self.valid
+            || profile != self.profile.is_some()
+            || self.profile.as_ref().is_some_and(|p| !p.is_object())
+            || (!self.checks.is_empty() && self.assembly.is_none())
+            || !plan.verified(&self.checks, &self.parts)
             || self.parts.is_empty()
             || !self.parts.keys().eq(self.validation.keys())
             || !self.rebuilt.iter().eq(self.reused_features.keys())
@@ -87,9 +115,21 @@ impl Response {
             _ => Err(Self::mismatch()),
         }
     }
-    pub(super) fn built(self) -> Result<BuildReport> {
+    pub(super) fn built(self, checks: &[Clearance], profile: bool) -> Result<BuildReport> {
         match self {
-            Self::Built(r) if r.complete() => Ok(r),
+            Self::Built(r) if r.complete(checks, profile) => Ok(r),
+            _ => Err(Self::mismatch()),
+        }
+    }
+    pub(super) fn trial(self, checks: &[Clearance]) -> Result<Json> {
+        match self {
+            Self::Trial {
+                build,
+                interfaces,
+                features,
+            } if build.complete(checks, false) => Ok(
+                json!({"build":build,"interfaces":interfaces,"assets":build.assets,"features":features}),
+            ),
             _ => Err(Self::mismatch()),
         }
     }
@@ -115,14 +155,11 @@ pub enum Request {
         dir: PathBuf,
     },
     Layout(Box<crate::layout::Layout>),
-    Build(String),
-    Project {
-        source: String,
-        files: BTreeMap<String, PathBuf>,
+    Build {
+        input: Arc<BuildInput>,
         profile: bool,
         trial: bool,
     },
-    ProfileBuild(String),
     Sketch {
         files: BTreeMap<String, PathBuf>,
         source: String,
@@ -155,49 +192,50 @@ pub enum Request {
         profile: bool,
     },
 }
+impl BuildInput {
+    fn accepts(&self, r: &BuildReport, profile: bool) -> bool {
+        if !r.complete(&self.checks, profile) {
+            return false;
+        }
+        if !self.source.contains("external") {
+            return r.assets.is_empty();
+        }
+        fanshape_lang::assets(&self.source).is_ok_and(|deps| {
+            deps.len() == r.assets.len()
+                && deps.iter().all(|(name, a)| {
+                    self.files.contains_key(&a.sha256)
+                        && r.assets.get(name).is_some_and(|row| {
+                            row["identity"] == a.key() && row["status"] == "verified"
+                        })
+                })
+        })
+    }
+}
 impl Request {
     /// Verify the receipt before the supervisor updates its replay source.
     pub fn check_response(&self, response: Response) -> Result<Response> {
         let valid = match (self, &response) {
             (
-                Self::Project {
-                    source,
-                    files,
+                Self::Build {
+                    input,
                     profile,
                     trial: false,
                 },
                 Response::Built(r),
-            ) => {
-                r.complete()
-                    && *profile == r.profile.is_some()
-                    && r.profile.as_ref().is_none_or(Json::is_object)
-                    && fanshape_lang::assets(source).is_ok_and(|deps| {
-                        deps.len() == r.assets.len()
-                            && deps.iter().all(|(name, a)| {
-                                files.contains_key(&a.sha256)
-                                    && r.assets.get(name).is_some_and(|row| {
-                                        row["identity"] == a.key() && row["status"] == "verified"
-                                    })
-                            })
-                    })
-            }
-            (Self::Project { trial: true, .. }, Response::Report(r)) => {
-                r["build"]["valid"] == true
-                    && r["build"]["parts"]
-                        .as_object()
-                        .is_some_and(|p| !p.is_empty())
-            }
+            )
+            | (
+                Self::Build {
+                    input,
+                    profile,
+                    trial: true,
+                },
+                Response::Trial { build: r, .. },
+            ) => input.accepts(r, *profile),
             (Self::Layout(_), Response::Report(r)) => {
                 r["mode"] == "layout"
                     && r["verified"] == false
                     && r["read_only"] == true
                     && r["capabilities"]["exact"] == false
-            }
-            (Self::Build(_), Response::Built(report)) => {
-                report.complete() && report.profile.is_none()
-            }
-            (Self::ProfileBuild(_), Response::Built(report)) => {
-                report.complete() && report.profile.as_ref().is_some_and(Json::is_object)
             }
             (Self::Clear, Response::Cleared) => true,
             (Self::Export { profile, .. }, Response::Exported(ms)) => {
@@ -226,20 +264,21 @@ pub trait Backend {
 impl<K: Kernel> Backend for Engine<K> {
     fn request(&mut self, r: Request) -> Result<Response> {
         match r {
-            Request::Project {
-                source,
-                files,
+            Request::Build {
+                input,
                 profile,
                 trial,
             } => {
+                let BuildInput {
+                    source,
+                    files,
+                    checks,
+                } = Arc::unwrap_or_clone(input);
+                let mut loader = crate::assets::Loader::new(&files);
                 if trial {
                     let mut candidate = Self::shared(self.kernel.clone());
-                    let report = candidate.project(
-                        source,
-                        profile,
-                        &mut crate::assets::Loader::new(&files),
-                    )?;
-                    let mut features = std::collections::BTreeMap::new();
+                    let build = candidate.project(source, profile, &mut loader, &checks)?;
+                    let mut features = BTreeMap::new();
                     for name in candidate.assets.keys() {
                         if let Some(def) = candidate.definitions.get(name) {
                             let p = &def.local;
@@ -248,14 +287,16 @@ impl<K: Kernel> Backend for Engine<K> {
                                 .analysis
                                 .query(candidate.kernel.as_ref(), &p.solid, q, name)
                                 .unwrap_or_else(|e| json!({"error":e}));
-                            features.insert(name, r);
+                            features.insert(name.clone(), r);
                         }
                     }
-                    Ok(Response::Report(
-                        json!({"build":report,"interfaces":candidate.datums,"assets":candidate.asset_report,"features":features}),
-                    ))
+                    Ok(Response::Trial {
+                        build,
+                        interfaces: json!(candidate.datums),
+                        features,
+                    })
                 } else {
-                    self.project(source, profile, &mut crate::assets::Loader::new(&files))
+                    self.project(source, profile, &mut loader, &checks)
                         .map(Response::Built)
                 }
             }
@@ -264,8 +305,6 @@ impl<K: Kernel> Backend for Engine<K> {
             }
             Request::Layout(args) => args.run().map(Response::Report),
             Request::Probe => self.probe().map(Response::Report),
-            Request::Build(s) => self.build(s, false).map(Response::Built),
-            Request::ProfileBuild(s) => self.build(s, true).map(Response::Built),
             Request::Sketch {
                 source,
                 name,

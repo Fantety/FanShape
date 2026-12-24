@@ -1,4 +1,5 @@
 //! Protocol faults must not publish a candidate, pop undo, or clear checkpoints.
+mod acceptance;
 use super::*;
 use fanshape_kernel::{MeasurementReport, ShapeSummary, ValidationReport};
 
@@ -31,6 +32,7 @@ fn receipt(t: f64) -> BuildReport {
         warnings: vec![],
     };
     BuildReport {
+        checks: vec![],
         assets: Default::default(),
         profile: None,
         datum_warnings: vec![],
@@ -44,11 +46,23 @@ fn receipt(t: f64) -> BuildReport {
         sketch_solve: BTreeMap::new(),
     }
 }
+fn build_request(profile: bool) -> Request {
+    Request::Build {
+        input: Arc::new(BuildInput {
+            source: String::new(),
+            files: BTreeMap::new(),
+            checks: Arc::default(),
+        }),
+        profile,
+        trial: false,
+    }
+}
 #[test]
 fn invalid_arguments_never_reach_worker() {
     let mut session = Session::new(Scripted::default());
     for (name, args) in [
         ("eval", json!({"code":"part p=box(1,1,1)","paths":[]})),
+        ("eval", json!({"code":"part p=box(1,1,1)","checks":[]})),
         ("export", json!({"paths":["x.step"],"out":[]})),
         (
             "inspect",
@@ -110,7 +124,7 @@ fn wrong_receipts_preserve_diff_and_undo_sources() {
 #[test]
 fn worker_does_not_accept_a_different_response_kind() {
     assert!(
-        Request::Build(String::new())
+        build_request(false)
             .check_response(Response::Cleared)
             .is_err()
     );
@@ -124,7 +138,7 @@ fn worker_does_not_accept_a_different_response_kind() {
             .check_response(Response::Report(Json::Null))
             .is_err()
     );
-    let request = Request::Build(String::new());
+    let request = build_request(false);
     let data = serde_json::to_vec(&Response::Built(receipt(1.))).unwrap();
     assert!(
         request
@@ -146,7 +160,7 @@ fn assembly_receipts_separate_rebuilt_definitions_and_changed_instances() {
         drift_dof: 6,
         redundant: vec![],
     }));
-    let request = Request::Build(String::new());
+    let request = build_request(false);
     let check = |r: &BuildReport| {
         let copy = serde_json::from_value(json!(r)).unwrap();
         request.check_response(Response::Built(copy)).is_ok()
@@ -164,8 +178,8 @@ fn assembly_receipts_separate_rebuilt_definitions_and_changed_instances() {
 
 #[test]
 fn worker_must_echo_the_profile_mode_before_publishing_a_build() {
-    let timed = Request::ProfileBuild(String::new());
-    let normal = Request::Build(String::new());
+    let timed = build_request(true);
+    let normal = build_request(false);
     assert!(timed.check_response(Response::Built(receipt(1.))).is_err());
     let mut r = receipt(1.);
     r.profile = Some(json!(false));
@@ -178,11 +192,14 @@ fn worker_must_echo_the_profile_mode_before_publishing_a_build() {
 #[test]
 fn missing_or_mismatched_asset_receipts_cannot_replace_the_replay_source() {
     let sha = "a".repeat(64);
-    let request = Request::Project {
-        source: format!(
-            r#"external pin=asset("a.step",member=1,sha256="{sha}");part p=box(1,1,1)"#
-        ),
-        files: BTreeMap::from([(sha.clone(), "unused.step".into())]),
+    let request = Request::Build {
+        input: Arc::new(BuildInput {
+            checks: Arc::default(),
+            source: format!(
+                r#"external pin=asset("a.step",member=1,sha256="{sha}");part p=box(1,1,1)"#
+            ),
+            files: BTreeMap::from([(sha.clone(), "unused.step".into())]),
+        }),
         profile: false,
         trial: false,
     };

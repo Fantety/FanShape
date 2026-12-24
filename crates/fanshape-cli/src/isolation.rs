@@ -2,7 +2,7 @@
 //! never receives MCP stdio. A bounded wait covers both writing and reading.
 use fanshape_core::{
     Engine,
-    session::{Backend, Request, Response},
+    session::{Backend, BuildInput, Request, Response},
 };
 use fanshape_lang::{Error, Result};
 use fanshape_occt::OcctKernel;
@@ -11,8 +11,9 @@ use std::os::fd::{AsFd, OwnedFd};
 use std::{
     fs::File,
     io::{self, Read, Write},
+    path::Path,
     process::{Child, Command, Stdio},
-    sync::mpsc,
+    sync::{Arc, mpsc},
     thread,
     time::Duration,
 };
@@ -206,9 +207,9 @@ struct Process {
     rx: mpsc::Receiver<io::Result<Result<Response>>>,
 }
 impl Process {
-    fn spawn() -> io::Result<Self> {
+    fn spawn(program: &Path) -> io::Result<Self> {
         let (mut server, client) = channel()?;
-        let mut command = Command::new(std::env::current_exe()?);
+        let mut command = Command::new(program);
         #[cfg(windows)]
         command.creation_flags(0x08000000);
         let child = command
@@ -252,28 +253,28 @@ impl Drop for Process {
 #[derive(Default)]
 pub struct Isolated {
     process: Option<Process>,
-    committed: Option<(
-        String,
-        std::collections::BTreeMap<String, std::path::PathBuf>,
-    )>,
+    committed: Option<Arc<BuildInput>>,
 }
 impl Isolated {
     fn start(&mut self) -> Result<()> {
-        let mut p = Process::spawn().map_err(fault)?;
-        if let Some((src, files)) = &self.committed {
-            p.exchange(if files.is_empty() {
-                Request::Build(src.clone())
-            } else {
-                Request::Project {
-                    source: src.clone(),
-                    files: files.clone(),
+        self.restart(&std::env::current_exe().map_err(fault)?)
+            .map(drop)
+    }
+    pub(crate) fn restart(&mut self, program: &Path) -> Result<Option<Response>> {
+        let mut p = Process::spawn(program).map_err(fault)?;
+        let replay = self
+            .committed
+            .as_ref()
+            .map(|input| {
+                p.exchange(Request::Build {
+                    input: input.clone(),
                     profile: false,
                     trial: false,
-                }
-            })?;
-        }
+                })
+            })
+            .transpose()?;
         self.process = Some(p);
-        Ok(())
+        Ok(replay)
     }
 }
 impl Backend for Isolated {
@@ -282,15 +283,11 @@ impl Backend for Isolated {
             self.start()?
         }
         let next = match &r {
-            Request::Build(s) | Request::ProfileBuild(s) => {
-                Some(Some((s.clone(), Default::default())))
-            }
-            Request::Project {
-                source,
-                files,
+            Request::Build {
+                input,
                 trial: false,
                 ..
-            } => Some(Some((source.clone(), files.clone()))),
+            } => Some(Some(input.clone())),
             Request::Clear => Some(None),
             _ => None,
         };

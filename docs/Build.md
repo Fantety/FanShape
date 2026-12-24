@@ -31,7 +31,7 @@ cargo build --locked --offline
 
 [原生桥](../native/occt-bridge/src/bridge.cpp) 保留两个 ABI 入口，V1 在边界转换操作名，V2 直接分发编号。`operations.cpp`、`inspection.cpp`、`topology.cpp`、`overlay.cpp` 和 `sections.cpp` 分别编译。Rust 的操作枚举由同一份 `operations.inc` 生成。[适配器](../crates/fanshape-occt/src/bridge.rs) 把状态码转换为 `KernelErrorKind`，核心的 [diagnostic.rs](../crates/fanshape-core/src/diagnostic.rs) 将其映射为业务错误码，诊断文案不参与分类。
 
-[会话](../crates/fanshape-core/src/session.rs) 将构建、检查、历史和导出分开处理。`Query` 在工具入口解析，设计与外部文件共用几何查询逻辑。`Request` 与 `Response` 是进程内部协议，不是公开工具 JSON。监督进程先核对响应类别，构建成功时还核对 `BuildReport` 中的零件、校验和重建列表，再更新重放源。会话将当前源和类型化摘要一起替换；历史和检查点保存源、基准目录和按摘要共享的临时依赖快照引用，不保存内核句柄。主进程核对字节并按修订持有快照，隔离 Worker 只接收路径；候选试构建与布局请求不更新恢复源。最后一个引用释放时清理字节。只读工具输出不用于恢复模型状态。
+[会话](../crates/fanshape-core/src/session.rs) 将构建、检查、历史和导出分开处理。`Query` 在工具入口解析，设计与外部文件共用几何查询逻辑。`Request` 与 `Response` 是进程内部协议，不是公开工具 JSON。普通构建、计时构建与带依赖的工程共用 `BuildInput`；试算返回独立的类型化构建回执。监督进程先核对响应类别、`BuildReport` 中的零件、校验、重建列表及请求携带的验收要求，再更新重放输入。会话将当前源和类型化摘要一起替换；历史和检查点保存源、基准目录和按摘要共享的临时依赖快照引用，不保存内核句柄。主进程核对字节并按修订持有快照，隔离 Worker 只接收路径；候选试构建与布局请求不更新恢复源。最后一个引用释放时清理字节。只读工具输出不用于恢复模型状态。
 
 精确测量关闭三角网格路径。渲染网格的线性偏差设为 0.05 mm。选择器数值相等使用 10⁻⁶ 的绝对容差。回归比较基础尺寸的绝对误差 0.001 mm 和面积、体积的相对误差 10⁻⁶。
 

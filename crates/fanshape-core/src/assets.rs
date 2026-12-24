@@ -127,7 +127,7 @@ impl<'a, K: Kernel> Loader<'a, K> {
                 }
                 self.stack.push(hash.clone());
                 let mut child = Engine::shared(k.clone());
-                child.project(source, false, self)?;
+                child.project(source, false, self, &[])?;
                 self.stack.pop();
                 self.projects.insert(hash.clone(), Rc::new(child));
             }

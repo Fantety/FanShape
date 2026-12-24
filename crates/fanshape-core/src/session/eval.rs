@@ -4,6 +4,9 @@ use fanshape_lang::{Params, set};
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Eval {
+    // Internal prototype input for full designs. Deliberately absent from the tool schema.
+    #[serde(skip)]
+    pub(super) checks: Arc<[Clearance]>,
     #[serde(default)]
     profile: bool,
     code: Option<String>,
@@ -46,6 +49,9 @@ impl BuildReport {
             }
         }
         let mut reply = json!({"valid":self.valid,"changed":params,"parts":parts,"reused_features":self.reused_features});
+        if !self.checks.is_empty() {
+            reply["checks"] = json!(self.checks);
+        }
         if !self.datum_warnings.is_empty() || !old.datum_warnings.is_empty() {
             reply["datum_warnings"] = json!(self.datum_warnings);
         }
@@ -183,13 +189,17 @@ impl<B: Backend> Session<B> {
         };
         let snapshot = Snapshot {
             source: source.into(),
+            checks: prior.map_or(args.checks, |s| s.checks.clone()),
             origin,
             base,
             pins,
         };
         let snapshot_ms = snapshot_timer.ms();
         let request = snapshot.request(args.profile, false);
-        let mut report = self.backend.request(request)?.built()?;
+        let mut report = self
+            .backend
+            .request(request)?
+            .built(&snapshot.checks, args.profile)?;
         let profile = report.profile.take();
         let mut reply = match previous {
             Some(old) => report.changes(old),

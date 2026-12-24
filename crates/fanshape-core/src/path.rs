@@ -1,5 +1,5 @@
 //! Analyze committed path expressions, not reconstructed mesh centerlines.
-use crate::{Engine, PathQuery, build::profile, compare, diagnostic::query_error, proximity};
+use crate::{Engine, PathQuery, build::profile, diagnostic::query_error, proximity};
 use fanshape_kernel::{Kernel, Point3, SweepRoute, TOL, geometry::Frame};
 use fanshape_lang::{Error, Result, invalid};
 use serde_json::{Value as Json, json};
@@ -82,7 +82,7 @@ impl<K: Kernel> Engine<K> {
             return Err(invalid("path clearance requires neighbors"));
         }
         let clearance = q.clearance.unwrap_or_default();
-        compare::check_clearance(clearance)?;
+        proximity::check_clearance(clearance)?;
         let (route, pose) = match (part, q.name.as_deref()) {
             (Some(part), None) => self.placed_sweep(part)?,
             (None, Some(name)) => {

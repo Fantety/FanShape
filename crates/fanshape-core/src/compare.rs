@@ -3,7 +3,7 @@ mod reach;
 use crate::{
     Engine, ValidatedSolid,
     external::Catalog,
-    proximity::{Measurement, measure},
+    proximity::{Measurement, check_clearance, measure},
     query::{self, Compare, CompareObject},
 };
 use fanshape_kernel::{Kernel, geometry::Frame};
@@ -13,13 +13,6 @@ use std::{
     collections::{BTreeMap, BTreeSet, btree_map::Entry},
     path::Path,
 };
-
-pub(super) fn check_clearance(clearance: f64) -> Result<()> {
-    if !(0.0..=1e9).contains(&clearance) {
-        return Err(invalid("clearance must be in 0..=1e9 mm"));
-    }
-    Ok(())
-}
 
 fn object_ids(objects: &[CompareObject], clearance: f64) -> Result<BTreeMap<&String, usize>> {
     if !(2..=16).contains(&objects.len()) {

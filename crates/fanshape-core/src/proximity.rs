@@ -4,14 +4,23 @@ use crate::{
     diagnostic::{classified, query_error},
 };
 use fanshape_kernel::{
-    Closest, Kernel, Point3, TOL,
+    Closest, Kernel, Point3, ShapeSummary, TOL,
     geometry::{norm, sub},
 };
-use fanshape_lang::{Error, Result};
+use fanshape_lang::{Error, Result, invalid};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value as Json, json};
 
+pub(super) fn check_clearance(clearance: f64) -> Result<()> {
+    if !(0.0..=1e9).contains(&clearance) {
+        return Err(invalid("clearance must be in 0..=1e9 mm"));
+    }
+    Ok(())
+}
+
 /// Declaration order is the severity order for a sampled motion frame.
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub(crate) enum State {
     Separated,
     Contact,
@@ -29,14 +38,22 @@ impl State {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct Facts {
     pub state: State,
-    distance: f64,
+    pub distance: f64,
     common_volume: f64,
     volume_error: f64,
 }
 impl Facts {
-    fn classify(distance: f64, volume: f64, error: f64, apart: bool, limit: f64) -> Result<Self> {
+    pub(crate) fn classify(
+        distance: f64,
+        volume: f64,
+        error: f64,
+        apart: bool,
+        limit: f64,
+    ) -> Result<Self> {
         if ![distance, volume, error]
             .iter()
             .all(|x| x.is_finite() && *x >= 0.)
@@ -76,10 +93,29 @@ impl Facts {
         }
     }
 
+    /// Reconstruct the classification at the worker boundary, not just a pass flag.
+    pub fn proves(&self, a: &ShapeSummary, b: &ShapeSummary, min: f64) -> bool {
+        Self::classify(
+            self.distance,
+            self.common_volume,
+            self.volume_error,
+            disjoint(a, b),
+            a.volume.min(b.volume),
+        )
+        .is_ok_and(|f| f.state == self.state && f.meets(min) == Some(true))
+    }
+
     pub fn report(&self, (a, b): (&str, &str)) -> Json {
         json!({"a":a,"b":b,"state":self.state.label(),"distance":self.distance,
             "common_volume":self.common_volume,"volume_error":self.volume_error,"length_tolerance":TOL.length})
     }
+}
+
+fn disjoint(aa: &ShapeSummary, bb: &ShapeSummary) -> bool {
+    // Only disjoint bounds can exclude containment without a common-solid check.
+    (0..3).any(|i| {
+        aa.bbox[0][i] > bb.bbox[1][i] + TOL.length || bb.bbox[0][i] > aa.bbox[1][i] + TOL.length
+    })
 }
 
 fn with_distance<K: Kernel>(
@@ -89,10 +125,7 @@ fn with_distance<K: Kernel>(
     distance: f64,
 ) -> Result<Facts> {
     let (aa, bb) = (a.summary(), b.summary());
-    // Only disjoint bounds can exclude containment without a common-solid check.
-    let apart = (0..3).any(|i| {
-        aa.bbox[0][i] > bb.bbox[1][i] + TOL.length || bb.bbox[0][i] > aa.bbox[1][i] + TOL.length
-    });
+    let apart = disjoint(aa, bb);
     let (volume, error) = if apart {
         (0., 0.)
     } else {
