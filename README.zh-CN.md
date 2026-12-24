@@ -69,6 +69,6 @@ FanShape 是面向 AI Agent 的无界面参数化 CAD 工具。通过 Skill、�
 
 ## 文档
 
-[建模示例](examples/) · [ForgeScript 语法](docs/ForgeScript.md) · [CLI 与 MCP](docs/Agent.md) · [构建与发布](docs/Build.md)
+[建模示例](examples/) · [设计与验证](docs/Design.md) · [ForgeScript 语法](docs/ForgeScript.md) · [CLI 与 MCP](docs/Agent.md) · [构建与发布](docs/Build.md)
 
 FanShape：[MIT](LICENSE) · OCCT 8.0.2：[LGPL 2.1 + Open CASCADE Exception](licenses/README.md)

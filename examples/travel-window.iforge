@@ -1,0 +1,15 @@
+# Slide under a fixed beam. Required nominal gap at crossing: 2 mm.
+# Check stroke -30..30, not just the home pose. See docs/Design.md.
+param height = 10
+param opening = 12
+param stroke = -30
+part bed = box(80,24,4,z0=-4)
+part carriage = box(10,16,height,z0=0)
+part beam = box(8,24,5,z0=0)
+instance base = place(bed)
+instance slider = place(carriage)
+instance gate = place(beam,at=(0,0,opening))
+mate anchor = ground(base)
+mate fixed_gate = ground(gate)
+let along_x = datum((0,0,0),u=y,v=z)
+mate slide = prismatic(base,slider,fa=along_x,fb=along_x,travel=stroke,travel_limit=[-30,30])

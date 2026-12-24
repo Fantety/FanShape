@@ -69,6 +69,6 @@ Add the following to your MCP client configuration. Set `command` to the absolut
 
 ## Documentation
 
-[Examples](examples/) · [ForgeScript syntax](docs/ForgeScript.md) · [CLI and MCP](docs/Agent.md) · [Build and release](docs/Build.md) (guides in Chinese)
+[Examples](examples/) · [Design and verification](docs/Design.md) · [ForgeScript syntax](docs/ForgeScript.md) · [CLI and MCP](docs/Agent.md) · [Build and release](docs/Build.md) (guides in Chinese)
 
 FanShape: [MIT](LICENSE) · OCCT 8.0.2: [LGPL 2.1 + Open CASCADE Exception](licenses/README.md)

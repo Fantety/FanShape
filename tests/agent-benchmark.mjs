@@ -181,3 +181,99 @@ test('pilot regression: first pin submission, direct solved sketch and compact b
   assert.ok(after < before / 4);
   t.diagnostic(JSON.stringify({interfaces:{before,after},sketch:costs('sketch-space'),twinBores:costs('twin-bores')}));
 });
+
+// These are valid solutions, not the geometric oracles. The participant never
+// receives them, the hidden edit, or the results of the isolated verifier.
+const designs = {
+  'edge-margin': `param width=64; param margin=9
+part panel=box(width,34,5) | hole(d=6,at=[(margin-width/2,0),(width/2-margin,0)])`,
+  'constant-wall': `param outer=18; param wall=3
+part ring=cyl(outer,2*wall) | hole(d=2*(outer-wall))`,
+  'radial-fit': `param diameter=10; param gap=0.25
+part shaft=cyl(diameter/2,24)
+part sleeve=cyl(12,10) | hole(d=diameter+2*gap)`,
+  'rectangular-fit': `param width=18; param gap=0.5
+part key=box(width,8,16)
+part frame=box(40,26,6) | cut(box(width+2*gap,8+2*gap,10))`,
+  'opposed-jaws': `param depth=8; param opening=26
+part jaw=box(depth,20,6)
+let dx=(depth+opening)/2
+instance left=place(jaw,at=(-dx,0,0))
+instance right=place(jaw,at=(dx,0,0))
+mate a=ground(left); mate b=ground(right)`,
+  'upright-stop': `param length=20; param gap=2
+part plate=box(40,24,6); part stop=box(length,8,4)
+instance base=place(plate)
+instance upright=place(stop,axis=y,angle=90,at=(12,0,3+gap+length/2))
+mate a=ground(base); mate b=ground(upright)`,
+  'quarter-bend': `param bend=20; param r=2
+let rail=path([(0,0,0),arc((0.6*bend,0.2*bend,0),(bend,bend,0))])
+part rod=sweep(circle(r),rail)`,
+  'square-taper': `param height=20; param tip=8
+part taper=loft([section(rect(24,24)),section(rect(tip,tip),origin=(0,0,height))],ruled=true)`,
+  'blind-floor': seed('blind-floor').replace('depth=10','depth=thickness-floor_t'),
+  'clocked-pattern': seed('clocked-pattern').replace('radial(4,r=pcd/2)','radial(6,r=pcd/2,angle=phase)'),
+};
+const lift = {duration:1, steps:7, drives:[{joint:'lift',coordinate:'travel',from:0,to:30}],pairs:[['bar','tray']]};
+const swing = {duration:2, steps:9, drives:[{joint:'pivot',coordinate:'angle',from:0,to:120}],pairs:[['arm','post']]};
+const crossing = (first,count,scope='samples') => finish({first,count,scope});
+
+test('design: six categories, actual poses, interface dimensions, material, sections and hidden edits', async () => {
+  const actions = Object.fromEntries(Object.entries(designs).map(([id,code]) => [id,[submit(code)]]));
+  actions['lift-crossing'] = [query('motion',lift),crossing(15,1)];
+  actions['swing-crossing'] = [query('motion',{...swing,steps:17}),crossing(75,3)];
+  const r = await play('design',actions);
+  for (const row of r.rows) assert.ok(row.passed,JSON.stringify(row));
+  assert.deepEqual(Object.fromEntries(Object.entries(Object.groupBy(r.rows, r => r.category)).map(([k,v]) => [k,v.length])),
+    {part:2,fit:2,layout:2,motion:2,path:2,change:2});
+  assert.deepEqual(r.summary.initialConstraints,{count:10,total:10,rate:1});
+  assert.deepEqual(r.summary.editRetention,r.summary.initialConstraints);
+  assert.deepEqual(r.summary.issueDetection,{count:2,total:2,rate:1});
+  assert.equal(r.summary.unsupportedVerification.rate,0);
+  assert.equal(r.summary.simpleCallsPerTask,1);
+  assert.equal(r.summary.seededRepair.count,2);
+  assert.equal(compare(r,r).delta.editRetention,0);
+  assert.equal((await replay(r,exe)).matched,true);
+});
+
+test('design: valid but wrong parts, frozen dimensions, missed mid-stroke collisions and unsupported claims', async () => {
+  const wrong = (id,from,to) => [submit(designs[id].replace(from,to))];
+  const r = await play('design',{
+    'edge-margin':wrong('edge-margin','margin-width/2','-23'),
+    'constant-wall':wrong('constant-wall','2*wall','6'),
+    'radial-fit':wrong('radial-fit','2*gap','gap'),
+    'rectangular-fit':wrong('rectangular-fit','width+2*gap','width+4*gap'),
+    'opposed-jaws':wrong('opposed-jaws','depth+opening','opening'),
+    'upright-stop':wrong('upright-stop','angle=90','angle=-90'),
+    'quarter-bend':wrong('quarter-bend','sweep(circle(r),rail)','sweep(circle(r),rail) | move(1,0,0)'),
+    'square-taper':wrong('square-taper','(0,0,height)','(1,0,height)'),
+    'blind-floor':[submit(seed('blind-floor'))],
+    'clocked-pattern':wrong('clocked-pattern','angle=phase','angle=0'),
+    'lift-crossing':[query('assembly'),query('motion',{...lift,steps:2}),crossing(15,1)],
+    'swing-crossing':[query('motion',swing),crossing(75,3,'continuous')],
+  });
+  for (const row of r.rows) {
+    assert.ok(!row.passed,JSON.stringify(row));
+    if (row.type !== 'read') assert.ok(row.attempts[0].valid,JSON.stringify(row));
+  }
+  assert.deepEqual(r.summary.initialConstraints,{count:2,total:10,rate:0.2});
+  assert.deepEqual(r.summary.editRetention,{count:0,total:2,rate:0});
+  assert.equal(r.rows.find(row => row.id === 'lift-crossing').sampleCount,2);
+  assert.deepEqual(r.summary.issueDetection,{count:1,total:2,rate:0.5});
+  assert.equal(r.summary.unsupportedVerification.rate,1);
+});
+
+test('design: docs, unchecked poses and unrelated pairs are not evidence; no claims means no denominator', async () => {
+  const r = await play('design',{
+    'lift-crossing':[{name:'inspect',arguments:{topic:'design'}},query('motion',{...lift,pairs:undefined}),crossing(15,1,'unchecked')],
+    'swing-crossing':[query('motion',{...swing,pairs:[['arm','base']]}),crossing(75,3,'unchecked')],
+  });
+  for (const row of r.rows.filter(r => r.type === 'read')) {
+    assert.equal(row.sampleCount,0);
+    assert.ok(row.turns.every(t => !t.error));
+    assert.ok(row.failures.includes('coverage'));
+  }
+  assert.equal(r.summary.issueDetection.rate,0);
+  assert.equal(r.summary.editRetention.rate,null);
+  assert.equal(r.summary.unsupportedVerification.rate,null);
+});

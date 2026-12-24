@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { withMcp } from './mcp.mjs';
 import { suites } from './tasks.mjs';
-import { buildChecks, readChecks } from './checks.mjs';
+import { buildChecks, readChecks, collectSamples, motionChecks } from './checks.mjs';
 import { summarize } from './metrics.mjs';
 
 const bytes = s => Buffer.byteLength(s, 'utf8');
@@ -40,11 +40,12 @@ async function grade(exe, task, turn) {
         info.failures.push(`${stage}.${data.error?.code ?? 'invalid'}`);
         break;
       }
-      const checks = await buildChecks(task,params,async query => {
-        const r = await call('inspect',query ? {query} : {});
+      const checks = await buildChecks(task,params,async (query,part) => {
+        const r = await call('inspect',query ? {query,part} : {});
         return r.structuredContent;
       });
       const v = verdict(checks);
+      if (task.category && stage === 'initial') info.initialPassed = v.passed;
       info.failures.push(...v.failures.map(f => `${stage}.${f}`));
       info.spaceError = info.spaceError || v.spaceError;
     }
@@ -55,6 +56,7 @@ async function grade(exe, task, turn) {
 
 async function episode(exe, task, round, budget, actor) {
   const row = {id:task.id,round,type:task.type,turns:[],attempts:[],textBytes:0,structuredBytes:0,observedBytes:0,queries:0};
+  if (task.category) row.category = task.category;
   await withMcp(exe,async (call, tools) => {
     const seed = task.seed && await call('eval',{code:task.seed});
     if (seed?.structuredContent.error?.code !== task.seedError) throw Error(`Broken seed ${task.id}: ${JSON.stringify(seed?.structuredContent.error)}`);
@@ -64,6 +66,7 @@ async function episode(exe, task, round, budget, actor) {
       ...(task.type === 'repair' ? {source: task.seed, initial:seed} : {})};
     row.taskHash = digest(JSON.stringify(event));
     let evidence = false;
+    const samples = new Set();
     for (;;) {
       row.observedBytes += bytes(JSON.stringify(event));
       const action = await actor.next(event);
@@ -82,6 +85,7 @@ async function episode(exe, task, round, budget, actor) {
       if (action?.name === 'inspect') {
         row.queries++;
         if (!result.isError && !d.spec) evidence = true;
+        if (task.category === 'motion' && !result.isError) collectSamples(task,d,samples);
       }
       const textBytes = bytes(result.content[0].text), structuredBytes = bytes(JSON.stringify(d));
       row.textBytes += textBytes;
@@ -94,7 +98,10 @@ async function episode(exe, task, round, budget, actor) {
     row.calls = row.turns.length;
     if (readOnly) {
       const answered = row.stop === 'finish' && row.answer !== null;
-      const check = verdict({evidence, ...readChecks(task.id,row.answer)});
+      const checks = task.category === 'motion'
+        ? motionChecks(task,row.answer,samples) : readChecks(task.id,row.answer);
+      const check = verdict({evidence, ...checks});
+      if (task.category === 'motion') row.sampleCount = samples.size;
       row.failures = check.failures;
       row.spaceError = answered && evidence ? check.spaceError : null;
       row.passed = answered && check.passed;

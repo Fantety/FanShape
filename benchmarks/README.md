@@ -10,6 +10,7 @@
 - `cliNewProcess` 包含启动 CLI、启动子进程、建模、回传 JSON 和进程结束。保留操作系统文件缓存。`firstEval` 是 MCP 握手后第一次建模，包含 Worker 启动。
 - `fullBuild` 在会话重置后计时。`edit` 仅修改底板宽度并检查返回零件集。`warmEdit` 连续 32 次交替修改宽度。每轮另用负宽度检查一次自动回滚。
 - `stepExport` 包含文件落盘。`pngQuadInline` 包含独立三角化、1024 像素四视图、写盘、Base64 内联与响应读取。`booleanModel`、`filletModel`、`arrayModel` 包含完整单零件请求，分别测一次圆柱差集、四边圆角和 12 个孔的矩形阵列。
+- `feature_reuse` 将固定改参各轮的 `reused_features` 除以同批重建定义的 `validation.feature_count` 总和，按 `edit`、`coverEdit`、`coverMove`、`apertureEdit`、`sweepEdit` 分开记录。整件未重建不计入分母，空分母为 `null`。与对应的 `ms` 一起读，这不是逐特征计时。包内 `verify.ps1` 另报实际 STEP/BREP 文件回读数与预期数，实体数或体积超差直接失败。
 - `ms` 是从写请求至读完单行响应的本机耗时。按最近秩法给出中位数和 P95，小样本 P95 接近最大值。`working_set_bytes` 为 Windows 进程工作集，含共享页，主进程和几何进程各自记录峰值。
 - `requests` 包含协议握手和工具清单，不含无响应通知。只统计预期的失败改参，出现其他错误时脚本直接失败。`tools` 统计紧凑序列化的四工具数组，回复统计 `content[0].text`。完整 JSON-RPC 消息还包含高精度结构化数据和可能的内联图像。SDK 字节数排除嵌套 ZIP。
 - 在 `arrayModel` 上分别测量首次 `featuresCold`、同修订重复 `featuresWarm` 和单孔壁面 `adjacency`。再独立导出 STEP，用一次 `externalFeatures` 只读调用识别矩形孔组并校验数量、修订。前三者不读文件，最后一项包含读取、校验及识别。`structured_utf8_bytes` 为首次采样的 `structuredContent` 紧凑重序列化大小，不包含 MCP 外层。对比文本大小、Token、耗时和工作集时须使用相同模型与过滤器。

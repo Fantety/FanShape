@@ -5,13 +5,18 @@ description: Create, inspect or revise parametric mechanical CAD in FanShape For
 
 # FanShape
 
-Use the bundled CLI for independent jobs or the four MCP tools for a live design. No GUI is needed. **Discover before guessing syntax:** run `fanshape spec` or call `inspect` with `{"topic":"core"}` alone, even before loading a model. For details use `spec --topic NAME` or `inspect` with `{"topic":"NAME"}`. Read only the relevant topics and examples. For `E_TYPE`, use `error.argument` when present to check the parameter, expected and actual types. Its example illustrates syntax, not design intent.
+Use the bundled CLI for independent jobs or the four MCP tools for a live design. **Discover syntax first:** `fanshape spec` or `inspect {"topic":"core"}` needs no model. Load only relevant guides with `spec --topic NAME` or `inspect {"topic":"NAME"}`. On `E_TYPE` check `error.argument` for expected and actual types; examples show syntax, not intent.
+
+## Decide what needs proof
+
+Start with the constraint that drives the design, not a fixed modeling order. Separate requirements from estimates; keep uncertain inputs adjustable. Model relationships, including access or changing poses when relevant. For simple work, compare the requested dimensions with the build summary. For coupled requirements or edits, see `topic=design`: recheck affected interfaces and preserved constraints, not just `valid`. Report material assumptions and what remains unverified. No extra files or reports by default.
 
 ## What can I do?
 
 | Topic | Choose it for | Example |
 |---|---|---|
 | `core` | Centered primitives, unions, cuts, intersections and the capability index | [Bracket](examples/bracket.iforge) |
+| `design` | Decide what to model first, verify requirements and preserve intent across changes | [Design guide](docs/Design.md), [travel window](examples/travel-window.iforge) |
 | `parameters` | Editable dimensions, derived expressions, dependencies, incremental rebuilds and checkpoints | [Plate](examples/plate.iforge) |
 | `profiles` | Define and align datums, bind planes and axes; extrude, revolve, loft and sweep | [Bound interfaces](examples/bound_interfaces.iforge), [rotor](examples/guided-rotor.iforge), [elbow](examples/tapered-elbow.iforge), [loft](examples/twin-reducer.iforge) |
 | `sketches` | Constraints, dimensions, arcs, ellipses, projected references, rigid groups, regions, draft diagnostics and solved points | [Projection](examples/elliptic-aperture.iforge), [sector](examples/sketch-sector.iforge) |
@@ -40,9 +45,9 @@ part plate = box(width,50,8)
 
 - **Edit:** preserve the user's `.iforge`, names and comments. Numeric `set` replaces the entire selected `param` expression. For other edits send the complete revised design, not a patch. `grid` takes total spans, not pitches. Use `cut` for openings that cross a boundary. Prefer `vertical`, `top_outer` or `edges(from=mounts)` over revision-local IDs.
 - **Diagnose a sketch:** `inspect` with `{"query":{"kind":"sketch","name":"s","file":"draft.iforge"}}` checks a named sketch without committing. Omit the nested file for an active sketch. Check `ready`, `dof`, `movable`, `equations`, `regions` and `profile_error` even on success.
-- **Read an external model:** call `inspect` with `{"file":"input.step"}` first. For multiple solids select a 1-based `member`; pin repeat reads with `sha256` from `asset.sha256`. Use `query.kind=structure` for layout or `query.kind=features` for individual geometry (**not** `topic=features`, which teaches machining). Follow `next_offset` until null. IDs apply only to the same digest/member or revision/part.
-- **Design a mating part:** use `relations` with `detail:true` for evidence, `adjacency` for neighbors and `thickness` for local samples. Check `partial`, `limitations` and `solid_check`. Use verified datums, axes, centers and spans in an independent design with explicit clearance. Do not infer history, fit or global wall minima. External reads never load editable geometry; verify active pairs via `distance` or `interference`.
-- **Assemble and test:** declaring any `instance` makes all parts definitions. Select by instance name. Inspect `assembly` for world poses, DOF, drift, redundant mates and joint coordinates. Use `motion` with explicit `pairs` to check discrete poses; no pairs means unchecked. Review `first_issue` and `failed_ranges`. Sampling never commits or proves continuous clearance. Rebuild and verify a desired pose before export.
+- **External CAD:** `inspect {"file":"input.step"}` first. Select a 1-based `member`, pin `asset.sha256` as `sha256` on repeat reads. Use `query.kind=structure` for layout or `features` for geometry (`topic=features` teaches machining). Follow `next_offset`; IDs are local to digest/member or revision/part.
+- **Mating design:** use `relations` with `detail:true`, `adjacency` and local `thickness`. Check `partial`, `limitations`, `solid_check`. External reads are read-only; use verified interfaces and explicit clearance in an independent design. Do not infer history, fit or global minima.
+- **Assembly:** any `instance` makes all parts definitions. Use instance names. Check `assembly` poses, DOF, drift, redundancy and joint coordinates, then `interference` for static pairs. For `motion` specify `pairs` (otherwise unchecked); inspect `first_issue` and `failed_ranges`. Samples never commit or prove continuous clearance. Rebuild a desired pose before export.
 
 ## Choose the coordinate space before reuse
 
@@ -58,13 +63,13 @@ For the [mounted pin](examples/relative_datums.iforge), pass one object below to
 | Inputs, owner and consumers | `{"kind":"dependencies","name":"pin_tip","direction":"both"}` | Direct `edges` and argument paths, not a transitive closure |
 | Solved sketch point | `{"kind":"sketch","name":"pin_base","instance":"mounted"}` | `points.center.solved_world`, not `definition` or its legacy alias `world` |
 
-For local projections require `projection.status=solved_pose_times_local` (inside the datum entry or at the sketch root). Do not guess the instance or mix `instance` with draft code/file. Sketch projections describe source points, not downstream topology. Use `assembly` to find `instances[name].definition`; use `scene` only when you need world geometry or relationships. `datums` and `dependencies` do not scan faces.
+Require `projection.status=solved_pose_times_local` for local projections. Choose the actual instance; never combine it with draft input. Solved sketch points are not downstream topology. Use `assembly` for `instances[name].definition`, `scene` for world geometry.
 
 ### Bind a plane or cylinder in the active design
 
-For [this housing](examples/bound_interfaces.iforge), query `{"kind":"interfaces","definition":"housing","mode":"compact","type":"cylinder","axis":"z"}`. Filter planes by directed `normal`, cylinders by unsigned `axis` and `radius`. Follow `next_offset`; omit `mode` for full evidence. Filtering never changes the broad rule's `resolution.count` across the definition.
+For [this housing](examples/bound_interfaces.iforge), query `{"kind":"interfaces","definition":"housing","mode":"compact","type":"cylinder","axis":"z"}`. Filter by plane `normal` or cylinder `axis` and `radius`. Follow `next_offset`; filtering does not narrow `resolution.count`.
 
-Confirm intent before using `entries[].forge_script` as a `let` expression. Prefer a parameter over a sampled dimension, e.g. `datum_axis(housing,faces(axis=z,radius=bore_d/2),u=x)`. Supply perpendicular `u` when clocking matters. Never bind world selectors, external faces or face IDs. Recheck `binding` via `datums` after edits. On `E_SELECTION` refine the rule, never pick the first candidate. A unique match is not persistent topology identity.
+Check intent before reusing `entries[].forge_script`. Prefer `datum_axis(housing,faces(axis=z,radius=bore_d/2),u=x)` over fixed measurements. Do not bind world selectors, external faces or IDs. Recheck `binding` via `datums` after edits; refine ambiguous rules instead of picking the first match. See [binding limits](docs/Agent.md).
 
 ## Run the bundled CLI
 

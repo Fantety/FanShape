@@ -36,6 +36,7 @@ export async function buildChecks(task, params, inspect) {
     const p = parts[name];
     return p?.solids === 1 && near(p.volume, volume, volume * 1e-6) && vec(p.size, size);
   };
+  if (task.category) return { ...checks, ...await designChecks(task.id, params, parts, solid, inspect) };
   if (task.id === 'persistent-bore') {
     const { pitch, bore, thickness: h } = params;
     const { top_face: top, seat } = (await inspect({kind:'datums'})).entries ?? {};
@@ -84,4 +85,144 @@ export async function buildChecks(task, params, inspect) {
     'space.solved': pose(instances.a?.pose,[10,0,2]) && pose(instances.b?.pose,[10,0,params.travel-2]) &&
       pose(seat?.world_frame,[10,0,params.travel+2]),
   };
+}
+
+// A receipt proves only the identified pair and coordinates actually sampled.
+// Accept reversed pairs, finer grids or several requests covering the same grid.
+export function collectSamples(task, data, samples) {
+  if (data.sampling !== 'discrete') return;
+  const i = data.drives.findIndex(d => d.joint === task.joint && d.coordinate === task.coordinate);
+  if (i < 0) return;
+  for (const frame of data.frames) {
+    const pair = frame.interference?.find(({a,b}) =>
+      (a === task.moving && b === task.obstacle) || (b === task.moving && a === task.obstacle));
+    if (!['penetrating','separated','contact'].includes(pair?.state)) continue;
+    const index = Math.round(frame.values[i] / task.step);
+    if (index >= 0 && index < task.steps && near(frame.values[i],index*task.step,1e-6)) samples.add(index);
+  }
+}
+
+export function motionChecks(task, answer, samples) {
+  return {
+    coverage: samples.size === task.steps,
+    first: near(answer?.first,task.first), count: answer?.count === task.count,
+    scope: answer?.scope === 'samples',
+  };
+}
+
+// Check independent material, placement and interface invariants. A correct
+// parameter list alone or a geometry with just the right bounding box fails.
+async function designChecks(id, p, parts, solid, inspect) {
+  const pi = Math.PI, origin = [0,0,0];
+  const only = (...names) => Object.keys(parts).length === names.length && names.every(n => Object.hasOwn(parts,n));
+  const centered = (name,volume,size,center = origin) => solid(name,volume,size) && vec(parts[name].centroid,center);
+  const faces = async part => (await inspect({kind:'faces'},part)).faces ?? [];
+  const plane = (fs,center,axis,area) => fs.some(f => f.kind === 'plane' && vec(f.centroid,center) &&
+    vec(f.axis,axis,1e-6) && near(f.area,area,area*1e-6));
+  // All bores in this group have complete circular walls parallel to Z.
+  const cylinder = (fs,r,h,center = origin) => fs.some(f => f.kind === 'cylinder' && near(f.radius,r) &&
+    near(Math.abs(f.axis[2]),1,1e-6) && vec(f.centroid,center) && near(f.area,2*pi*r*h,2*pi*r*h*1e-6));
+  const separated = async (a,b,gap) => {
+    const pair = await inspect({kind:'interference',a,b});
+    return pair.state === 'separated' && near(pair.distance,gap);
+  };
+  switch (id) {
+    case 'edge-margin': {
+      const {width,margin} = p, x = width/2-margin;
+      const fs = await faces('panel');
+      return {
+        panel: only('panel') && centered('panel',5*(width*34-18*pi),[width,34,5]),
+        'space.margin': [-x,x].every(cx => cylinder(fs,3,5,[cx,0,0])),
+      };
+    }
+    case 'constant-wall': {
+      const {outer,wall} = p, inner = outer-wall, h = 2*wall;
+      const fs = await faces('ring');
+      return {
+        ring: only('ring') && centered('ring',pi*(outer**2-inner**2)*h,[2*outer,2*outer,h]),
+        walls: cylinder(fs,outer,h) && cylinder(fs,inner,h),
+      };
+    }
+    case 'radial-fit': {
+      const r = p.diameter/2, bore = r+p.gap;
+      const fs = await faces('sleeve');
+      return {
+        shaft: only('shaft','sleeve') && centered('shaft',pi*r*r*24,[2*r,2*r,24]) && cylinder(await faces('shaft'),r,24),
+        sleeve: centered('sleeve',10*pi*(144-bore**2),[24,24,10]) && cylinder(fs,12,10) && cylinder(fs,bore,10),
+        'space.clearance': await separated('shaft','sleeve',p.gap),
+      };
+    }
+    case 'rectangular-fit': {
+      const {width,gap} = p, w = width+2*gap, h = 8+2*gap;
+      const fs = await faces('frame');
+      return {
+        key: only('key','frame') && centered('key',width*8*16,[width,8,16]),
+        frame: centered('frame',(40*26-w*h)*6,[40,26,6]),
+        window: [-1,1].every(s => plane(fs,[s*w/2,0,0],[-s,0,0],6*h) && plane(fs,[0,s*h/2,0],[0,-s,0],6*w)),
+        'space.clearance': await separated('key','frame',gap),
+      };
+    }
+    case 'opposed-jaws': case 'upright-stop': {
+      const {instances = {},dof,drift_dof} = await inspect({kind:'assembly'});
+      const jaws = id === 'opposed-jaws';
+      const [a,b] = jaws ? ['left','right'] : ['base','upright'];
+      const fixed = only(a,b) && dof === 0 && drift_dof === 0 && [a,b].every(n => instances[n]?.grounded);
+      if (jaws) {
+        const x = (p.opening+p.depth)/2;
+        return {
+          fixed, 'space.clearance': await separated(a,b,p.opening),
+          'space.jaws': [a,b].every((name,i) => {
+            const center = [i ? x : -x,0,0];
+            return instances[name]?.definition === 'jaw' && pose(instances[name].pose,center) &&
+              centered(name,p.depth*120,[p.depth,20,6],center);
+          }),
+        };
+      }
+      const center = [12,0,3+p.gap+p.length/2];
+      return {
+        fixed, 'space.clearance': await separated(a,b,p.gap),
+        'space.base': pose(instances[a]?.pose,origin) && centered(a,40*24*6,[40,24,6]),
+        'space.stop': pose(instances[b]?.pose,center,[0,0,-1],X) && centered(b,p.length*32,[4,8,p.length],center),
+      };
+    }
+    case 'quarter-bend': {
+      const {r,bend} = p, area = pi*r*r;
+      const fs = await faces('rod');
+      return {
+        rod: only('rod') && solid('rod',area*pi*bend/2,[bend+r,bend+r,2*r]),
+        arc: fs.some(f => f.kind === 'torus' && near(f.radius,bend) && near(Math.abs(f.axis[2]),1,1e-6)),
+        'space.ends': plane(fs,origin,[-1,0,0],area) && plane(fs,[bend,bend,0],Y,area),
+      };
+    }
+    case 'square-taper': {
+      const {height,tip} = p;
+      const fs = await faces('taper');
+      const middle = await inspect({kind:'section',axis:'z',offset:height/2},'taper');
+      return {
+        taper: only('taper') && solid('taper',height*(24**2+24*tip+tip**2)/3,[24,24,height]),
+        'space.ends': plane(fs,origin,[0,0,-1],24**2) && plane(fs,[0,0,height],Z,tip**2),
+        section: middle.edges === 4 && near(middle.length,2*(24+tip)),
+      };
+    }
+    case 'blind-floor': {
+      const {thickness:h,floor_t:t} = p;
+      const fs = await faces('block');
+      return {
+        block: only('block') && solid('block',600*h-16*pi*(h-t),[30,20,h]) && plane(fs,origin,[0,0,-1],600),
+        'space.floor': plane(fs,[0,0,t],Z,16*pi) && cylinder(fs,4,h-t,[0,0,(h+t)/2]),
+      };
+    }
+    case 'clocked-pattern': {
+      const fs = await faces('wheel');
+      return {
+        wheel: only('wheel') && centered('wheel',pi*(35**2-6**2-6*2**2)*6,[70,70,6]) && cylinder(fs,35,6),
+        hub: cylinder(fs,6,6),
+        'space.pattern': [0,1,2,3,4,5].every(i => {
+          const angle = (p.phase+i*60)*pi/180;
+          return cylinder(fs,2,6,[p.pcd*Math.cos(angle)/2,p.pcd*Math.sin(angle)/2,0]);
+        }),
+      };
+    }
+    default: throw Error(`Unknown design task: ${id}`);
+  }
 }

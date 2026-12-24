@@ -1,4 +1,4 @@
-# Agent 空间任务评测
+# Agent 空间与工程设计任务评测
 
 测量参与者能否从 FanShape 的真实 MCP 回执发现问题、选择工具、修复源并验证结果。**题目固定，动作不固定**。[任务](tasks.mjs)、[解析验收](checks.mjs)和[统计口径](metrics.mjs)独立于参测程序。CI 的固定动作只验证评分器；几何回归、动作回放和真实交互分别报告。
 
@@ -14,6 +14,14 @@
 | `spatial` | `typed-tip` | 同样的运动条件，源中声明局部基准所有者 |
 | | `seat-owner` | 修复实例所有者；保留别名、消费路径、几何和运动 |
 | | `persistent-bore` | 从 `E_SELECTION` 的多匹配修复定义空间规则；改孔距、孔径、厚度重选 |
+| `design` | `edge-margin`、`constant-wall` | 参数化单件：矩形板孔位边距、圆环壁厚与轴向尺寸 |
+| | `radial-fit`、`rectangular-fit` | 配套：轴套的径向余量、矩形窗口四侧的净空；独立检查材料和干涉 |
+| | `opposed-jaws`、`upright-stop` | 布局：对称共用定义、旋转后的支撑高度和板间距 |
+| | `lift-crossing`、`swing-crossing` | 过程：平移和转动中两端分离而中途穿透的情形 |
+| | `quarter-bend`、`square-taper` | 路径：弯杆的切线和端面，变截面的中间周长与体积 |
+| | `blind-floor`、`clocked-pattern` | 修订：盲孔保留底壁、孔阵列变更后保留原有接口与参数 |
+
+`design` 的每类任务独立验收，不要求照抄示例、固定调用顺序或阅读帮助。运动题在 `finish.answer` 中返回 `first`（行程或角度，不是帧号）、`count` 和 `scope`。必须从成功 `motion` 回执中覆盖指定驱动、目标对象对和全部题设位置；允许更细的采样、分次查询和交换对象顺序。只计题设网格，未检查、失败和不确定的帧不作证。不会因为猜对数值或查过无关对象就得分。
 
 只在双方都支持的组内比较。每题每轮启动干净的 MCP 进程与临时目录。修复题给源和初始回执，只读题不给源；初始建模不计入参与者提交。只读题至少要有一次成功的当前模型检查，文档查询不算。答案与独立解析值比较：位置和尺寸绝对误差 ≤ 0.001 mm，方向分量 ≤ 10⁻⁶，体积相对误差 ≤ 10⁻⁶。证据门槛不能证明参与者实际利用了证据。
 
@@ -26,7 +34,7 @@
 ```powershell
 cargo build --locked --offline --release
 node --test tests/agent-benchmark.mjs
-node scripts/agent-benchmark.mjs run --suite common --model participant-id --settings 'nonblind=interactive' --budget 8 --out target/agent-bench/trial.json
+node scripts/agent-benchmark.mjs run --suite design --model participant-id --settings 'nonblind=interactive' --budget 8 --out target/agent-bench/trial.json
 ```
 
 不带 `--driver` 时，标准输出每行一个 JSON 事件，标准输入每行回复一个动作。`task` 包括 `id/type/instructions/prompt/remaining/tools`，修复题另有 `source/initial`；随后 `result` 提供 `remaining` 和完整 MCP `result`（含 `content`、`structuredContent`）。以下是独立动作示例，不是完整答卷：
@@ -65,6 +73,15 @@ node scripts/agent-benchmark.mjs replay target/agent-bench/a.json --exe $oldExe
 - `spatialMisuse`：未通过至少一个空间断言 / 有可判定空间结果的有效提交，跨初始和改参阶段每次提交最多记一次；语法失败不混入此分母。`readAnswer` 以所有只读题为分母；`spatialReadError` 只计有模型证据且提交非空答案的只读题。
 - `warnings`、`mismatchWarnings`：有效提交中收到任意基准警告、收到空间/所有者错配或混用警告的比例。题目初始警告另随事件提供，不计为参与者错误；旧版没有警告不代表语义正确。
 - `totalCalls`、`queries`、`queriesPerTask`、`exhausted` 分别计工具尝试、其中的 `inspect`、每题平均查询和超限题数。`textBytes` 与 `structuredBytes` 计收费动作的首段文本与紧凑结构化 JSON 的 UTF-8 字节；`observedBytes` 计发给参与者的完整事件（包括题面、初始回执、两种工具输出及 JSON 包装，不计换行）。不等于模型 token 数，不包括答案、握手或验证开销。
+
+### `design` 专项指标
+
+- `initialConstraints`：最后一次提交在默认参数下满足全部要求的题数 / 全部建模及修复题；未正常结束或最后一次构建失败不通过。`editRetention`：其中隐藏改参后仍满足要求的比例。不得只挑改参过关的个例。
+- `issueDetection`：有完整对象对采样证据且首个穿透位置和数量均正确 / 全部运动题。范围声明独立判分，夸大证据仍会使整题失败。
+- `unsupportedVerification`：声称 `continuous` 或宣称 `samples` 却缺少应有采样证据 / 所有明确宣称验证的运动题。`unchecked` 或不答不算宣称，也不能通过；没有宣称时比率为 `null`。只度量这组可核验声明，不从自然语言猜测 Agent 的可信度。
+- `simpleCallsPerTask`：两类简单单件任务的平均工具调用次数，`compare` 的同名差值为新版每题额外调用数。构建耗时、复用率和交换文件回读另见[固定性能及打包检查](../README.md)，不增加参与者的文件权限，不把计时抖动混入动作回放。
+
+评测器本身不注入 SKILL 或强制查询 `design`。比较二进制的帮助发现效果时固定驱动与上下文；如评估完整 Skill，需由同一外部驱动在各自隔离环境加载对应包，记录版本和变动，不将结果归因于某个单一组件。历史 `common` / `spatial` 报告仍可比较，回放需使用报告生成时的评测代码及二进制。
 
 ## Windows x64 单次非盲试跑
 

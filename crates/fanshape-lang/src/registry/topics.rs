@@ -16,6 +16,14 @@ const TOPICS: &[Topic] = &[
             Read-only queries: inspect with {\"query\":{\"kind\":\"features\"}} or CLI inspect SOURCE --query '{\"kind\":\"features\"}' --json. See inspection for scope and filters. Use structuredContent or CLI --json for full precision. For typed argument errors see error.argument (operation, parameter, expected, actual, example).",
     },
     Topic {
+        name: "design",
+        summary: "Prioritize constraints, choose evidence and recheck intent after changes.",
+        details: "Start with the outcome. Separate required limits and interfaces from preferences. Record the unit, frame and source of critical dimensions. A measured feature is not a specified fit; keep estimates adjustable and ask if an unknown blocks a decision.\n\
+            Model the controlling constraint first (function, interface, shape or available space). Use param for inputs, let or projected references for relationships. Allow for required access and intermediate states, not just occupied volume.\n\
+            Use the smallest relevant check: compare summary dimensions and validation to the requirement; for local shape inspect faces or section. For multiple objects check world poses (assembly) and interference, including distance vs required gap. For changing poses sample motion with explicit pairs. Unchecked is not clear; samples do not prove continuous safety.\n\
+            After an edit trace affected dependencies, exercise a representative parameter change on a copy, recheck preserved constraints and regenerate stale outputs. Report key results, assumptions and unverified limits separately. Export success is not file validation. See docs/Design.md for worked changes.",
+    },
+    Topic {
         name: "parameters",
         summary: "Expressions, dependencies, incremental edits, checkpoints and undo.",
         details: "param width=80; let span=width-20; part p=box(width,40,6). # comments. Forward references OK; no cycles. + - * / ^ pi sqrt sin cos tan abs min max; trig takes degrees.\n\

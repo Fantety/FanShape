@@ -24,6 +24,7 @@ $lever = Get-Content -Raw -Encoding UTF8 "$root/examples/indexing-lever.iforge"
 $fixture = Get-Content -Raw -Encoding UTF8 "$root/examples/fixture.iforge"
 $scene = $plate + "`n" + (Get-Content -Raw -Encoding UTF8 "$root/examples/enclosure.iforge")
 $timings = [ordered]@{}
+$reuse = [ordered]@{}
 $messages = [ordered]@{}
 $structuredBytes = [ordered]@{}
 $stats = @{ id=0; expectedFailures=0 }
@@ -49,6 +50,20 @@ function Invoke-Protocol([string]$Method, [hashtable]$Parameters, [string]$Label
         $messages[$Label] = $data.result.content[0].text
         $structured = ConvertTo-Json -InputObject $data.result.structuredContent -Depth 20 -Compress
         $structuredBytes[$Label] = [Text.Encoding]::UTF8.GetByteCount($structured)
+    }
+    # Only rebuilt definitions contribute: unchanged parts/pose-only changes
+    # are not zero-cost feature replays and must not inflate this denominator.
+    if ($Label -in 'edit','coverEdit','coverMove','apertureEdit','sweepEdit') {
+        $d = $data.result.structuredContent
+        if (!$reuse.Contains($Label)) { $reuse[$Label] = [ordered]@{reused=0; total=0; rate=$null} }
+        $row = $reuse[$Label]
+        foreach ($part in $d.reused_features.Keys) {
+            $n = $d.validation[$part].feature_count
+            if (!$n -or $d.reused_features[$part] -gt $n) { throw "Invalid feature count: $Label $part" }
+            $row.reused += $d.reused_features[$part]
+            $row.total += $n
+        }
+        if ($row.total) { $row.rate = $row.reused / $row.total }
     }
     return $data.result
 }
@@ -200,7 +215,7 @@ $report = [ordered]@{
     bytes=[ordered]@{sdk=$bytes; zip=$archive.Length;unpacked=$unpacked}; working_set_bytes=$memory
     cover_components=[ordered]@{build=$built.sketch_solve.cover;edit=$edited.sketch_solve.cover;move=$moved.sketch_solve.cover}
     structure=[ordered]@{synthetic=$synthetic;independent=$independent}
-    ms=$metrics; messages_utf8_bytes=$lengths; messages_o200k_base=$tokens; structured_utf8_bytes=$structuredBytes
+    ms=$metrics; feature_reuse=$reuse; messages_utf8_bytes=$lengths; messages_o200k_base=$tokens; structured_utf8_bytes=$structuredBytes
     requests=$stats.id;expected_rejections=$stats.expectedFailures;unexpected_errors=0;recognition=$quality
 }
 $report | ConvertTo-Json -Depth 6 | Tee-Object -FilePath "$work/report.json" -Encoding UTF8

@@ -113,6 +113,7 @@ fn discover_guides_before_loading_a_design() {
         .collect();
     assert_eq!(topics, keys);
     assert!(topics.contains(&"core"));
+    assert!(topics.contains(&"design"));
     for topic in topics {
         let r = m.rpc(
             "tools/call",

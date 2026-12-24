@@ -5,10 +5,10 @@ $Package = (Resolve-Path -LiteralPath $Package).Path
 $manifest = Get-Content -Raw -Encoding UTF8 -LiteralPath "$Package/manifest.json" | ConvertFrom-Json
 $required = @('LICENSE','licenses/LICENSE_LGPL_21.txt','SKILL.md','README.md','README.zh-CN.md','verify.ps1','examples/plate.iforge','examples/shell-tray.iforge','examples/twin-reducer.iforge','examples/fixture.iforge','examples/projected-cover.iforge',
               'examples/elliptic-aperture.iforge','examples/elliptic-lug.iforge','examples/elliptic-fixture.iforge',
-              'examples/indexing-lever.iforge','examples/linear-stage.iforge',
+              'examples/indexing-lever.iforge','examples/linear-stage.iforge','examples/travel-window.iforge',
               'examples/relative_datums.iforge','examples/bound_interfaces.iforge',
               'examples/guided-rotor.iforge','examples/tapered-elbow.iforge',
-              'docs/ForgeScript.md','docs/Agent.md',
+              'docs/ForgeScript.md','docs/Agent.md','docs/Design.md',
               'docs/Build.md','grammar/ForgeScript.ebnf','licenses/cargo.json','licenses/OCCT_LGPL_EXCEPTION.txt','mcp-config.example.json')
 switch ($manifest.kind) {
     'portable' { $prefix = '' }
@@ -112,12 +112,14 @@ try {
         $topic = $entry.Groups[1].Value
         if (!($spec -clike "${topic}: *")) { throw "Missing topic in core: $topic" }
         $guide = & $exe spec --topic $topic
+        if ($topic -eq 'design') { $designGuide = $guide -join "`n" }
         if ($LASTEXITCODE -or !$guide) { throw "Missing topic guide: $topic" }
     }
     $probe = Invoke-ForgeCheck @('doctor')
     if ($probe.platform -cne $manifest.platform -or !$probe.ok -or !$probe.isolated -or $probe.roundtrip.Count -ne 2) { throw 'Missing STEP/BREP readback' }
     $examples = @(Get-ChildItem -LiteralPath "$Package/examples" -File -Filter '*.iforge')
     if ($examples.Count -ne @($manifest.files.path -like 'examples/*.iforge').Count) { throw 'Unexpected example set' }
+    $exchangeChecks = 0
     foreach ($example in $examples) {
         $lint = Invoke-ForgeCheck @('lint', $example.FullName)
         if (!$lint.lint) { throw "Lint failed for $example" }
@@ -150,6 +152,7 @@ try {
             for ($j=0; $j -lt $volumes.Count; ++$j) {
                 if ([math]::Abs($actualVolumes[$j]/$volumes[$j]-1) -gt 1e-6) { throw "Volume changed: $base.$format solid $j" }
             }
+            $exchangeChecks++
         }
         Write-Host "PASS $base"
     }
@@ -203,7 +206,26 @@ try {
         '{"jsonrpc":"2.0","id":42,"method":"tools/call","params":{"name":"inspect","arguments":{"part":"mounted","query":{"kind":"faces","type":"plane","normal":"y","unique":true}}}}'
         '{"jsonrpc":"2.0","id":43,"method":"tools/call","params":{"name":"eval","arguments":{"file":"bound_interfaces.iforge","set":{"bore_d":12}}}}'
         '{"jsonrpc":"2.0","id":44,"method":"tools/call","params":{"name":"inspect","arguments":{"query":{"kind":"interfaces","definition":"housing","mode":"compact","type":"cylinder","axis":"z"}}}}'
+        '{"jsonrpc":"2.0","id":45,"method":"tools/call","params":{"name":"inspect","arguments":{"topic":"design"}}}'
     )
+    # Exercise the guide's actual requests, using the re-openable source copies
+    # in the temporary output directory, not the installation directory.
+    $designDoc = Get-Content -Raw -Encoding UTF8 -LiteralPath "$Package/docs/Design.md"
+    $cases = [regex]::Matches($designDoc, '(?ms)^```jsonl\r?\n(.*?)^```')
+    if (!$designGuide -or $cases.Count -ne 2) { throw 'Missing design guide or walkthroughs' }
+    $id = 45
+    foreach ($case in $cases) {
+        foreach ($line in ($case.Groups[1].Value.Trim() -split '\r?\n')) {
+            $call = $line | ConvertFrom-Json
+            if ($call.name -notin 'eval','inspect' -or $call.arguments.out -or $call.arguments.file -and
+                $call.arguments.file -notin 'examples/projected-cover.iforge','examples/travel-window.iforge') {
+                throw 'Unexpected design example request'
+            }
+            $id++
+            $messages += '{"jsonrpc":"2.0","id":' + $id + ',"method":"tools/call","params":' + $line.Replace('"examples/','"') + '}'
+        }
+    }
+    if ($id -ne 57) { throw 'Incomplete design examples' }
     $replies = @($messages | & $exe mcp | ForEach-Object { $_ | ConvertFrom-Json })
     # notifications/initialized has no id and must not produce a reply.
     $expected = @($messages | Where-Object { $null -ne ($_ | ConvertFrom-Json).id }).Count
@@ -301,6 +323,38 @@ try {
     if ($interfaces.revision -ne $replies[42].result.structuredContent.revision -or $interfaces.total -ne 1 -or
         $interfaces.entries[0].owner -ne 'housing' -or !$interfaces.entries[0].forge_script -or
         [math]::Abs($interfaces.entries[0].evidence.radius_mm - 6) -gt 1e-6) { throw 'Edited bore interface mismatch' }
+    $topicReply = $replies[44].result.structuredContent
+    if ($topicReply.spec.Replace("`r`n","`n") -cne $designGuide -or $topicReply.revision -ne $interfaces.revision) {
+        throw 'CLI and MCP design guidance must agree without changing the revision'
+    }
+    foreach ($i in 45,48) {
+        $model = $replies[$i].result.structuredContent
+        $walls = $replies[$i+1].result.structuredContent
+        $pair = $replies[$i+2].result.structuredContent
+        $x = if ($i -eq 45) { 22 } else { 24 }
+        $r = if ($i -eq 45) { 6 } else { 7 }
+        $holes = @($walls.faces | Where-Object { [math]::Abs($_.radius-3.15) -lt 1e-6 } | Sort-Object { $_.centroid[0] })
+        $port = @($walls.faces | Where-Object { [math]::Abs($_.radius-$r) -lt 1e-6 })
+        if (!$model.valid -or $walls.revision -ne $model.revision -or $pair.revision -ne $model.revision -or
+            $holes.Count -ne 2 -or [math]::Abs($holes[0].centroid[0]+$x) -gt 0.001 -or
+            [math]::Abs($holes[1].centroid[0]-$x) -gt 0.001 -or $port.Count -ne 1 -or
+            $pair.state -ne 'separated' -or [math]::Abs($pair.distance-8) -gt 0.001) { throw 'Changed interface failed recheck' }
+    }
+    foreach ($i in 51,53,55) {
+        $model = $replies[$i].result.structuredContent
+        $pathCheck = $replies[$i+1].result.structuredContent
+        if (!$model.valid -or $pathCheck.revision -ne $model.revision -or $pathCheck.frames.Count -ne 7 -or
+            $pathCheck.frames[0].state -ne 'separated' -or $pathCheck.frames[6].state -ne 'separated') {
+            throw 'Travel endpoints or revision mismatch'
+        }
+        if ($i -eq 53) {
+            if ($pathCheck.first_issue.index -ne 3 -or $pathCheck.frames[3].state -ne 'penetrating') { throw 'Missed intermediate obstruction' }
+        } else {
+            $minimum = ($pathCheck.frames | ForEach-Object { $_.interference[0].distance } | Measure-Object -Minimum).Minimum
+            if ($pathCheck.counts.separated -ne 7 -or [math]::Abs($minimum-2) -gt 0.001) { throw 'Travel gap mismatch' }
+        }
+    }
+    Write-Host "PASS design examples and STEP/BREP readback: $exchangeChecks/$($examples.Count*2) files"
     Write-Host "PASS $($manifest.kind): $($manifest.files.Count) checksums, spec, doctor, $($examples.Count) examples, parameter replay, MCP. Output $work"
 } finally {
     foreach ($key in $oldEnvironment.Keys) { [Environment]::SetEnvironmentVariable($key, $oldEnvironment[$key]) }
