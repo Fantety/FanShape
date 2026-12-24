@@ -245,6 +245,7 @@ impl Snapshot {
                 source: self.source.to_string(),
                 files: self.pins.files(),
                 checks: self.checks.clone(),
+                radii: self.radii.clone(),
             }),
             profile,
             trial,
@@ -368,6 +369,9 @@ impl<B: Backend> Session<B> {
             fs::create_dir(root.join(name)).map_err(asset_error)?;
         }
         let cur = &self.current.as_ref().ok_or_else(no_design)?.snapshot;
+        if !cur.radii.is_empty() {
+            return Err(exact_dimensions_only());
+        }
         let text = package_source(&cur.source, root, &cur.pins, "", &mut files)?;
         fs::write(root.join("main.iforge"), &text).map_err(asset_error)?;
         let manifest = json!({"schema":"fanshape.bundle.v1","version":env!("CARGO_PKG_VERSION"),"entry":"main.iforge","sha256":digest(&text),"dependencies":files});
@@ -377,7 +381,7 @@ impl<B: Backend> Session<B> {
         )
         .map_err(asset_error)?;
         let pins = Pins::load(&text, root, None, None, None, None)?;
-        Self::try_project(&mut self.backend, text, &pins, &cur.checks)?;
+        Self::try_project(&mut self.backend, text, &pins, &cur.checks, &cur.radii)?;
         crate::assets::publish_directory(root, path)
             .map_err(|e| asset_error(format!("publishing bundle {}: {e}", path.display())))?;
         Ok(json!({"path":path,"entry":"main.iforge","verified":true,"dependencies":files.len()}))
@@ -422,7 +426,7 @@ impl<B: Backend> Session<B> {
             Some(
                 self.backend
                     .request(old.request(false, true))?
-                    .trial(&old.checks)?,
+                    .trial(&old.checks, &old.radii)?,
             )
         } else {
             self.trial(&source, &base, None, None).ok()
@@ -485,13 +489,15 @@ impl<B: Backend> Session<B> {
             None,
         )?;
         let checks = old.map(|s| s.checks.clone()).unwrap_or_default();
-        Self::try_project(&mut self.backend, source.to_owned(), &pins, &checks)
+        let radii = old.map(|s| s.radii.clone()).unwrap_or_default();
+        Self::try_project(&mut self.backend, source.to_owned(), &pins, &checks, &radii)
     }
     fn try_project(
         backend: &mut B,
         source: String,
         pins: &Pins,
         checks: &Arc<[Clearance]>,
+        radii: &Arc<[RadiusBinding]>,
     ) -> Result<Json> {
         backend
             .request(Request::Build {
@@ -499,11 +505,12 @@ impl<B: Backend> Session<B> {
                     source,
                     files: pins.files(),
                     checks: checks.clone(),
+                    radii: radii.clone(),
                 }),
                 profile: false,
                 trial: true,
             })?
-            .trial(checks)
+            .trial(checks, radii)
     }
 }
 
@@ -528,8 +535,16 @@ fn dependency_rows(
     let mut remaining = 512u64 << 20;
     let mut pending = vec![(String::new(), source.to_owned(), base.to_owned(), 0)];
     while let Some((prefix, text, dir, depth)) = pending.pop() {
-        let design = fanshape_lang::compile(text.clone()).ok();
-        for (name, a) in assets(&text)? {
+        let design = match active.filter(|a| prefix.is_empty() && !a.snapshot.radii.is_empty()) {
+            Some(a) => a.report.checked_source(text.clone(), &a.snapshot.radii),
+            None => fanshape_lang::compile(text.clone()),
+        }
+        .ok();
+        let (graph, refs) = match design {
+            Some(d) => (Some(d.graph), d.assets),
+            None => (None, assets(&text)?),
+        };
+        for (name, a) in refs {
             if rows.len() >= 512 || depth >= 16 {
                 return Err(Error::new(
                     "E_BUDGET",
@@ -549,10 +564,10 @@ fn dependency_rows(
                 Ok::<_, Error>(b)
             });
             let mut users = BTreeSet::from([name.clone()]);
-            if let Some(design) = &design {
+            if let Some(design) = &graph {
                 loop {
                     let n = users.len();
-                    for edge in &design.graph.edges {
+                    for edge in &design.edges {
                         if users.contains(&edge.to) {
                             users.insert(edge.from.clone());
                         }
@@ -571,11 +586,11 @@ fn dependency_rows(
                 row["status"] = json!("verified");
             }
             row["identity"] = json!(a.key());
-            if let Some(d) = &design {
+            if let Some(d) = &graph {
                 row["consumers"] = json!(
                     users
                         .iter()
-                        .filter_map(|s| d.graph.nodes.get(s).map(|n| (format!("{prefix}{s}"), n)))
+                        .filter_map(|s| d.nodes.get(s).map(|n| (format!("{prefix}{s}"), n)))
                         .collect::<BTreeMap<_, _>>()
                 );
             }
@@ -585,7 +600,7 @@ fn dependency_rows(
                     .map(|s| format!("{prefix}{s}"))
                     .collect::<Vec<_>>()
             );
-            row["users_known"] = json!(design.is_some());
+            row["users_known"] = json!(graph.is_some());
             row["resolved_path"] = json!(target);
             let mut locked = active
                 .and_then(|old| old.snapshot.pins.blobs.get(&a.sha256))

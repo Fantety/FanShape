@@ -9,7 +9,42 @@ use fanshape_kernel::{
     Face, SurfaceKind,
     geometry::{canonical, cross, dot, unit},
 };
+use fanshape_lang::RadiusBinding;
 use serde_json::{Value as Json, json};
+
+struct Selected<'a> {
+    face: &'a Face,
+    rule: FaceQuery,
+    axis: Option<Point3>,
+}
+
+/// Evidence belongs to this candidate, never to the reusable definition.
+/// The sole numeric value is the kernel's analytic face radius, in mm.
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Reading {
+    pub binding: RadiusBinding,
+    pub asset: Option<String>,
+    pub rule: FaceQuery,
+    pub face: Face,
+}
+impl Reading {
+    pub(crate) fn valid(&self) -> bool {
+        let f = &self.face;
+        f.kind == SurfaceKind::Cylinder
+            && RadiusBinding::valid(f.radius)
+            && f.area.is_finite()
+            && f.area > 0.
+            && f.wires > 0
+            && f.centroid.iter().all(|n| n.is_finite())
+            && unit(f.axis).is_some()
+            && self
+                .rule
+                .clone()
+                .matching(std::slice::from_ref(f), "radius")
+                .is_ok_and(|v| v.len() == 1)
+    }
+}
 
 /// Charge the scan, not the topology load. Cached layouts follow the same rule.
 #[derive(Default)]
@@ -34,31 +69,20 @@ impl Surfaces {
         let faces = topology.faces.into_iter().map(|f| f.face).collect();
         Ok(Self { faces, axes })
     }
-    pub(crate) fn resolve(
+    fn unique(
         &self,
-        c: &Call,
-        name: &str,
+        selector: &Call,
+        kind: SurfaceKind,
+        path: &str,
         budget: &mut FaceBudget,
-    ) -> Result<(Frame, Json)> {
+    ) -> Result<Selected<'_>> {
         if self.faces.len() > MAX_FACE_VISITS - budget.visits {
             return Err(Error::new("E_BUDGET", "datum selector face visit limit"));
         }
         budget.visits += self.faces.len();
-        let plane = c.name == "datum_plane";
-        let kind = if plane {
-            SurfaceKind::Plane
-        } else {
-            SurfaceKind::Cylinder
-        };
-        let selector = c.arg("selector")?.call()?;
-        let (filter, axis) = FaceQuery::binding(selector, kind)?;
-        let mut rule = json!(filter);
-        rule["unique"] = json!(true);
-        let path = match c.args.get("child") {
-            Some(key) => format!("definitions/{name}/{}/{}", key.text()?, c.name),
-            None => format!("definitions/{name}/{}", c.name),
-        };
-        let matches = filter.matching(&self.faces, &path)?;
+        let (rule, axis) = FaceQuery::binding(selector, kind)?;
+        let plane = kind == SurfaceKind::Plane;
+        let matches = rule.candidates(&self.faces, path)?;
         let [face] = matches.as_slice() else {
             let hint = match (matches.is_empty(), plane) {
                 (true, true) => {
@@ -75,7 +99,7 @@ impl Surfaces {
                 }
             };
             let mut e = Error::selection(
-                &path,
+                path,
                 matches.len(),
                 matches.iter().map(|f| {
                     format!(
@@ -86,9 +110,29 @@ impl Surfaces {
                 hint,
             );
             e.reason
-                .push_str(&format!("; definition-space selector: {rule}"));
+                .push_str(&format!("; definition-space selector: {}", json!(rule)));
             return Err(e);
         };
+        Ok(Selected { face, rule, axis })
+    }
+    pub(crate) fn resolve(
+        &self,
+        c: &Call,
+        name: &str,
+        budget: &mut FaceBudget,
+    ) -> Result<(Frame, Json)> {
+        let plane = c.name == "datum_plane";
+        let kind = if plane {
+            SurfaceKind::Plane
+        } else {
+            SurfaceKind::Cylinder
+        };
+        let path = match c.args.get("child") {
+            Some(key) => format!("definitions/{name}/{}/{}", key.text()?, c.name),
+            None => format!("definitions/{name}/{}", c.name),
+        };
+        let Selected { face, rule, axis } =
+            self.unique(c.arg("selector")?.call()?, kind, &path, budget)?;
         let (origin, n) = if plane {
             (face.centroid, face.axis)
         } else {
@@ -158,13 +202,49 @@ impl Bindings {
         c: &Call,
         load: impl FnOnce() -> Result<Surfaces>,
     ) -> Result<(Frame, Json)> {
+        let (surfaces, budget) = self.cached(name, child, load)?;
+        surfaces.resolve(c, name, budget)
+    }
+    pub(crate) fn radius<K: Kernel>(
+        &mut self,
+        kernel: &K,
+        solid: &ValidatedSolid<K::Shape>,
+        binding: &RadiusBinding,
+        selector: &Call,
+        asset: Option<String>,
+    ) -> Result<Reading> {
+        let name = &binding.part;
+        let (surfaces, budget) = self.cached(name, None, || Surfaces::load(kernel, solid))?;
+        let path = format!("definitions/{name}/radius/{}", binding.name);
+        let Selected { face, rule, .. } =
+            surfaces.unique(selector, SurfaceKind::Cylinder, &path, budget)?;
+        let reading = Reading {
+            binding: binding.clone(),
+            asset,
+            rule,
+            face: face.clone(),
+        };
+        if !reading.valid() {
+            return Err(Error::new(
+                "E_MEASUREMENT",
+                "invalid analytic cylinder evidence",
+            ));
+        }
+        Ok(reading)
+    }
+    fn cached(
+        &mut self,
+        name: &str,
+        child: Option<&str>,
+        load: impl FnOnce() -> Result<Surfaces>,
+    ) -> Result<(&Surfaces, &mut FaceBudget)> {
         use std::collections::btree_map::Entry;
         let key = (name.to_owned(), child.map(str::to_owned));
         let surfaces = match self.surfaces.entry(key) {
             Entry::Occupied(e) => e.into_mut(),
             Entry::Vacant(e) => e.insert(load()?),
         };
-        surfaces.resolve(c, name, &mut self.budget)
+        Ok((surfaces, &mut self.budget))
     }
     fn bind<K: Kernel>(
         &mut self,
@@ -283,5 +363,45 @@ mod tests {
             .unwrap();
         assert_eq!(next.budget.visits, 1);
         assert_eq!(loads, 5);
+    }
+
+    #[test]
+    fn frames_and_radii_share_one_budget_but_only_a_frame_needs_an_axis_point() {
+        let kernel = fanshape_occt::OcctKernel::new().unwrap();
+        let shape = kernel
+            .make(&fanshape_kernel::Op::Cylinder(4., 8.), &[], 0)
+            .unwrap();
+        let solid = ValidatedSolid::check(&kernel, shape, 1).unwrap();
+        let d =
+            fanshape_lang::compile("part p=cyl(4,8);let axis=datum_axis(p,faces(axis=z))".into())
+                .unwrap();
+        let c = d.datums["axis"].call().unwrap();
+        let selector = c.arg("selector").unwrap().call().unwrap();
+        let b = RadiusBinding {
+            name: "r".into(),
+            part: "p".into(),
+            selector: "wall".into(),
+            line: 2,
+        };
+        let mut bindings = Bindings::default();
+        let read = |cache: &mut Bindings| cache.radius(&kernel, &solid, &b, selector, None);
+        assert_eq!(read(&mut bindings).unwrap().face.radius, 4.);
+        let count = bindings.budget.visits;
+        assert!(count > 0);
+        bindings
+            .resolve_cached("p", None, c, || panic!("second load"))
+            .unwrap();
+        assert_eq!(bindings.budget.visits, 2 * count);
+        bindings
+            .surfaces
+            .get_mut(&("p".into(), None))
+            .unwrap()
+            .axes
+            .clear();
+        bindings.budget.visits = MAX_FACE_VISITS - count;
+        assert_eq!(read(&mut bindings).unwrap().face.radius, 4.);
+        assert_eq!(bindings.budget.visits, MAX_FACE_VISITS);
+        assert_eq!(read(&mut bindings).unwrap_err().code, "E_BUDGET");
+        assert_eq!(read(&mut Bindings::default()).unwrap().face.radius, 4.);
     }
 }

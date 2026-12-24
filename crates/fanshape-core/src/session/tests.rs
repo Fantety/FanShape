@@ -1,5 +1,6 @@
 //! Protocol faults must not publish a candidate, pop undo, or clear checkpoints.
 mod acceptance;
+mod dimensions;
 use super::*;
 use fanshape_kernel::{MeasurementReport, ShapeSummary, ValidationReport};
 
@@ -33,6 +34,7 @@ fn receipt(t: f64) -> BuildReport {
     };
     BuildReport {
         checks: vec![],
+        readings: BTreeMap::new(),
         assets: Default::default(),
         profile: None,
         datum_warnings: vec![],
@@ -52,6 +54,7 @@ fn build_request(profile: bool) -> Request {
             source: String::new(),
             files: BTreeMap::new(),
             checks: Arc::default(),
+            radii: Arc::default(),
         }),
         profile,
         trial: false,
@@ -63,6 +66,7 @@ fn invalid_arguments_never_reach_worker() {
     for (name, args) in [
         ("eval", json!({"code":"part p=box(1,1,1)","paths":[]})),
         ("eval", json!({"code":"part p=box(1,1,1)","checks":[]})),
+        ("eval", json!({"code":"part p=box(1,1,1)","radii":[]})),
         ("export", json!({"paths":["x.step"],"out":[]})),
         (
             "inspect",
@@ -195,6 +199,7 @@ fn missing_or_mismatched_asset_receipts_cannot_replace_the_replay_source() {
     let request = Request::Build {
         input: Arc::new(BuildInput {
             checks: Arc::default(),
+            radii: Arc::default(),
             source: format!(
                 r#"external pin=asset("a.step",member=1,sha256="{sha}");part p=box(1,1,1)"#
             ),

@@ -140,6 +140,9 @@ impl<B: Backend> Session<B> {
                 }
                 (None, None) => {
                     let cur = &self.current.as_ref().ok_or_else(no_design)?.snapshot;
+                    if !cur.radii.is_empty() {
+                        return Err(exact_dimensions_only());
+                    }
                     (
                         cur.source.to_string(),
                         cur.base.clone(),

@@ -1,5 +1,6 @@
 mod boolean;
 pub(crate) mod cache;
+pub(crate) mod candidate;
 pub(crate) mod dependencies;
 mod loft;
 mod machining;

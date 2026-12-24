@@ -4,7 +4,7 @@ use crate::{
     acceptance::{Clearance, Pass, Plan},
 };
 use fanshape_kernel::{ShapeSummary, ValidationReport};
-use fanshape_lang::{Error, Params, Result};
+use fanshape_lang::{Error, Params, RadiusBinding, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as Json, json};
 use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
@@ -18,12 +18,16 @@ pub struct BuildInput {
     pub(super) files: BTreeMap<String, PathBuf>,
     #[serde(default, skip_serializing_if = "<[Clearance]>::is_empty")]
     pub(super) checks: Arc<[Clearance]>,
+    #[serde(default, skip_serializing_if = "<[RadiusBinding]>::is_empty")]
+    pub(super) radii: Arc<[RadiusBinding]>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct BuildReport {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) checks: Vec<Pass>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) readings: BTreeMap<String, crate::datum::binding::Reading>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub assets: Arc<BTreeMap<String, Json>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -56,16 +60,57 @@ pub enum Response {
     Report(Json),
 }
 impl BuildReport {
-    // A receipt must describe the whole committed model, not a partial diff.
-    fn complete(&self, checks: &[Clearance], profile: bool) -> bool {
-        Plan::new(checks).is_ok_and(|plan| self.accepts(plan, profile))
+    fn readings_match(&self, radii: &[RadiusBinding]) -> bool {
+        self.readings.len() == radii.len()
+            && radii.iter().all(|b| {
+                let Some(r) = self.readings.get(&b.name) else {
+                    return false;
+                };
+                if r.binding != *b || !r.valid() || self.params.contains_key(&b.name) {
+                    return false;
+                }
+                match (&r.asset, self.assets.get(&b.part)) {
+                    (Some(id), Some(a)) => a["identity"] == *id && a["status"] == "verified",
+                    (None, None) => self.assembly.as_ref().map_or_else(
+                        || self.parts.contains_key(&b.part),
+                        |a| a.definitions.binary_search(&b.part).is_ok(),
+                    ),
+                    _ => false,
+                }
+            })
     }
-    pub(crate) fn accepts(&self, plan: Plan<'_>, profile: bool) -> bool {
+    // Re-bind the selector and provenance for receipt verification and read-only
+    // dependency inspection only. No builder or replay consumes these values.
+    pub(super) fn checked_source(
+        &self,
+        source: String,
+        radii: &[RadiusBinding],
+    ) -> Result<fanshape_lang::Design> {
+        let design = fanshape_lang::compile_with_radii(source, radii, |b, selector, ready| {
+            let reading = self.readings.get(&b.name).ok_or_else(Response::mismatch)?;
+            let (rule, _) =
+                crate::FaceQuery::binding(selector, fanshape_kernel::SurfaceKind::Cylinder)?;
+            if rule != reading.rule || ready.assets.get(&b.part).map(|a| a.key()) != reading.asset {
+                return Err(Response::mismatch());
+            }
+            Ok(reading.face.radius)
+        })?;
+        if design.params != self.params {
+            return Err(Response::mismatch());
+        }
+        Ok(design)
+    }
+    // A receipt must describe the whole committed model, not a partial diff.
+    fn complete(&self, checks: &[Clearance], radii: &[RadiusBinding], profile: bool) -> bool {
+        Plan::new(checks).is_ok_and(|plan| self.accepts(plan, radii, profile))
+    }
+    pub(crate) fn accepts(&self, plan: Plan<'_>, radii: &[RadiusBinding], profile: bool) -> bool {
         if !self.valid
             || profile != self.profile.is_some()
             || self.profile.as_ref().is_some_and(|p| !p.is_object())
             || (!self.checks.is_empty() && self.assembly.is_none())
             || !plan.verified(&self.checks, &self.parts)
+            || !self.readings_match(radii)
             || self.parts.is_empty()
             || !self.parts.keys().eq(self.validation.keys())
             || !self.rebuilt.iter().eq(self.reused_features.keys())
@@ -115,19 +160,24 @@ impl Response {
             _ => Err(Self::mismatch()),
         }
     }
-    pub(super) fn built(self, checks: &[Clearance], profile: bool) -> Result<BuildReport> {
+    pub(super) fn built(
+        self,
+        checks: &[Clearance],
+        radii: &[RadiusBinding],
+        profile: bool,
+    ) -> Result<BuildReport> {
         match self {
-            Self::Built(r) if r.complete(checks, profile) => Ok(r),
+            Self::Built(r) if r.complete(checks, radii, profile) => Ok(r),
             _ => Err(Self::mismatch()),
         }
     }
-    pub(super) fn trial(self, checks: &[Clearance]) -> Result<Json> {
+    pub(super) fn trial(self, checks: &[Clearance], radii: &[RadiusBinding]) -> Result<Json> {
         match self {
             Self::Trial {
                 build,
                 interfaces,
                 features,
-            } if build.complete(checks, false) => Ok(
+            } if build.complete(checks, radii, false) => Ok(
                 json!({"build":build,"interfaces":interfaces,"assets":build.assets,"features":features}),
             ),
             _ => Err(Self::mismatch()),
@@ -194,13 +244,18 @@ pub enum Request {
 }
 impl BuildInput {
     fn accepts(&self, r: &BuildReport, profile: bool) -> bool {
-        if !r.complete(&self.checks, profile) {
+        if !r.complete(&self.checks, &self.radii, profile) {
             return false;
         }
-        if !self.source.contains("external") {
+        let assets = if !self.radii.is_empty() {
+            r.checked_source(self.source.clone(), &self.radii)
+                .map(|d| d.assets)
+        } else if self.source.contains("external") {
+            fanshape_lang::assets(&self.source)
+        } else {
             return r.assets.is_empty();
-        }
-        fanshape_lang::assets(&self.source).is_ok_and(|deps| {
+        };
+        assets.is_ok_and(|deps| {
             deps.len() == r.assets.len()
                 && deps.iter().all(|(name, a)| {
                     self.files.contains_key(&a.sha256)
@@ -273,11 +328,12 @@ impl<K: Kernel> Backend for Engine<K> {
                     source,
                     files,
                     checks,
+                    radii,
                 } = Arc::unwrap_or_clone(input);
                 let mut loader = crate::assets::Loader::new(&files);
                 if trial {
                     let mut candidate = Self::shared(self.kernel.clone());
-                    let build = candidate.project(source, profile, &mut loader, &checks)?;
+                    let build = candidate.project(source, profile, &mut loader, &checks, &radii)?;
                     let mut features = BTreeMap::new();
                     for name in candidate.assets.keys() {
                         if let Some(def) = candidate.definitions.get(name) {
@@ -296,7 +352,7 @@ impl<K: Kernel> Backend for Engine<K> {
                         features,
                     })
                 } else {
-                    self.project(source, profile, &mut loader, &checks)
+                    self.project(source, profile, &mut loader, &checks, &radii)
                         .map(Response::Built)
                 }
             }

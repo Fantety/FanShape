@@ -2,7 +2,7 @@
 
 这是给维护者的评审记录，基线 `5b0d18c`。配套[产品设计](AgentModeling.md)与[交付顺序](Roadmap.md#第五期少量规则与可验证的修改提案)。下文的内部类型名是职责示意，不是新接口。**保留现有 crate 分层、同步构建、Worker 隔离和四个 MCP 工具。** 第一轮不换求解器，不整仓重写中间表示，不增加第二份可编辑模型。
 
-**P5.0 实施记录**：以下观察以原版为准。工作区已将[成对事实与净距](../crates/fanshape-core/src/proximity.rs)从 JSON 组装中分离，将普通定义和组叶路由集中到[同一绑定器](../crates/fanshape-core/src/datum/binding.rs)。[固定回执对照](../benchmarks/agent/README.md#固定回执对照)单独记录说明、诊断与模型查询的差异。[P5.1A](#p51a-实施记录) 已接入内部候选验收，尚未引入源内硬要求和测量表达式。
+**P5.0 实施记录**：以下观察以原版为准。工作区已将[成对事实与净距](../crates/fanshape-core/src/proximity.rs)从 JSON 组装中分离，将普通定义和组叶路由集中到[同一绑定器](../crates/fanshape-core/src/datum/binding.rs)。[固定回执对照](../benchmarks/agent/README.md#固定回执对照)单独记录说明、诊断与模型查询的差异。[P5.1A](#p51a-实施记录) 和 [P5.1B](#p51b-实施记录) 分别验证了候选验收和定义空间数值驱动，均未引入源内语法或工具参数。
 
 ## 1. 复审结论与证据
 
@@ -68,18 +68,21 @@
 
 ### B. 定义空间测量：从共享选面开始
 
-1. 复用 [FaceQuery](../crates/fanshape-core/src/query.rs) 的匹配和 [Surfaces](../crates/fanshape-core/src/datum/binding.rs) 的解析面事实。把“唯一选中解析面”与“按 `u` 构造标架”分开，半径不需要额外构造坐标系，也不从 `binding` 的 JSON 反读。基准和测量可共用同一命名选择规则。不要用测量目标本身的旧半径作为固定筛选条件。
-2. P5.0 已移除单独的 `bind_group` 分支。精确重建和草稿都通过 `Bindings::prepare` 路由；布局读取预存曲面，三者通过 `Surfaces::resolve` 按同一规则计费。按当前候选中的定义和叶路径区分来源，局部面事实与叶位姿分离；缓存命中仍计逻辑访问量。`datum_child` 取命名接口，不是选面。验证同叶多次引用、同名不同叶、预算边界和失败后重建。**这不等于第一版允许对任意组做数值测量。**
-3. [源码依赖图](../crates/fanshape-lang/src/schedule.rs)负责声明、别名、源位置、循环；[构建排序](../crates/fanshape-core/src/build/dependencies.rs)负责共享调用、匿名节点和精确结果的就绪顺序。两者职责不同：`owned_by` 不是求值边，调用地址也不是跨修订 ID。保留两种视图，共用参数角色判定和可追溯的来源，不新建第三套持久图。
-4. [语言求值](../crates/fanshape-lang/src/lib.rs)现在会提前把算术折成数值。仅把依赖几何的数值子式延迟到上游定义通过验证后，求值并检查有限性、范围和预算，再把具体值交给原有 `Builder`。禁止回填 `param`、改写源或让 `fanshape-lang` 持有几何句柄。首批限制为定义空间单圆柱半径到下游尺寸；世界位姿、实例、检查结果均不是输入。
-5. **先做能推翻错误缓存的用例**：同轴、同原点、同朝向，半径 10 → 12。即使标架不变，也须重选并改变消费者尺寸。定义复用和特征前缀复用都要看到已求出的值，不能只扩展 `Bindings::key` 的标架列表。换来源但数值不变时允许等价几何复用，选择证据与来源必须刷新。丢失、多解、环或非法下游尺寸都不得借旧值继续。
+#### P5.1B 实施记录
+
+- **来源与排序**：[内部声明](../crates/fanshape-lang/src/dimensions.rs)只记录名称、来源定义、命名 `faces` 规则和位置，不存测量值。最多 128 条，来源限本地 `part`、锁定 STEP/BREP 单成员或 `.iforge` 的单零件，不接受实例、刚性组、叶路径和求解结果。测量与普通声明进入[同一源码图](../crates/fanshape-lang/src/schedule.rs)，先检查命名、别名、自引用和环；`owned_by` 仍不参与求值。数值可经 `let` 和算术驱动定义，不得改写 `param` 或直接驱动装配表达式。
+- **一次编译，按需续建**：[编译器](../crates/fanshape-lang/src/lib.rs)排到测量时，把已就绪的定义交给[候选构建器](../crates/fanshape-core/src/build/candidate.rs)。它沿用[调用后序](../crates/fanshape-core/src/build/dependencies.rs)，一个候选内共享调用只调度一次，后声明的同根别名仍能注册。仅从本轮已验证的单实体取半径，返回数值后原算术和参数绑定继续执行。没有第二套表达式解释器、几何句柄跨层传递或改写源文本。没有声明时不进入测量回调。半径须在 `(0, 1e9]` mm；算术逐步检查有限性，受驱动的数值入参限制在 ±1e9，原有正值、几何和调用预算仍生效。
+- **选择、证据与缓存**：[Surfaces::unique](../crates/fanshape-core/src/datum/binding.rs)复用 [FaceQuery](../crates/fanshape-core/src/query.rs)。标架和半径共用当前定义的面事实和 1,048,576 次逻辑面访问预算；缓存命中也计费。即使 `unique=false` 也必须恰好命中一个解析圆柱面。测半径不用轴上一点或 `u`，不读取展示 JSON，不推断孔或凸台。定义与特征前缀比较的是折叠后的实参；同值可复用几何，来源、外部内容标识、选择规则和面证据仍取自当前候选。面号只作本次证据。
+- **提交与恢复**：[Worker 回执](../crates/fanshape-core/src/session/backend.rs)核对声明、来源、匹配证据与数值范围；监督进程独立按请求源绑定规则、核对依赖标识和参数。改参、试换、应用、撤销和重启只带声明与锁定快照，再次精确选择，不把历史回执当成输入。若同时有 A 的要求，则先完成 B、装配及世界实体，再验收。任一步失败都不替换活动设计。代理布局、活动设计的独立草稿、布局缓存和只含源的交付都不能重现内部声明，明确拒绝；精确几何导出仍可用。
+- **反例与复核**：[会话回归](../crates/fanshape-core/src/session/tests/dimensions.rs)覆盖同轴半径 10 → 12 mm、销直径 18.8 → 22.8 mm、夹具只复用未变的毛坯、同值换来源、外圆与内圆、链式依赖、STEP/BREP 试换和磁盘变化后撤销。另测缺失、多解、非圆柱、环、非法尺寸、预算和错误回执。执行 `cargo test --locked --offline -p fanshape-lang -p fanshape-core --lib dimensions`、`cargo test --locked --offline -p fanshape-core --lib datum::binding` 和[真实进程重启](../crates/fanshape-cli/tests/worker.rs) `cargo test --locked --offline -p fanshape-cli --test worker`。
+- **未开放**：声明仍来自内部夹具，`measure` 不是操作，CLI/MCP、注册表与 Skill 不变。要先验证独立任务中相对共享参数或一次性查询的收益，再评审可持久化表达、跨换版选面身份与交付边界。唯一匹配并不证明换版前后是同一个设计接口。
 
 ## 3. 其他优化：先有触发条件，再动代码
 
 | 位置 | 建议的最小改动 | 边界与放行条件 |
 |---|---|---|
 | [注册表](../crates/fanshape-lang/src/registry.rs)与语言绑定 | `OneOf` 已知互斥，但 `spec` 只显示 `?`；先补短说明和错误示例。将重复的参数角色判断集中，避免 `schedule` 与 `bind` 对同一名字作不同解释。 | 只归并可静态判断的关系；孔底完整性、相交等留给精确几何。旧参数、方向同名变量、草图局部名都回归。不要造通用规则引擎。 |
-| [依赖声明](../crates/fanshape-lang/src/assets.rs)与 `Engine::project` | `compile` 已做 `assets::validate` 却丢弃映射，带 `external` 的构建又调用 `assets(source)` 解析。先在同一次编译结果内复用。 | 记录解析次数与 `compile_ms`；保留主进程锁定字节、Supervisor 对回执的独立核验及 `set` 后的重新解析。不要以去重为由跨信任边界复用未验证数据。 |
+| [依赖声明](../crates/fanshape-lang/src/assets.rs)与 `Engine::project` | P5.1B 已让 `Design` 保留 `assets::validate` 的结果，候选构建直接读取已验证映射，带 `external` 的单次 Worker 项目编译从两次源码解析降为一次。依赖清单仍允许在整件编译失败时单独解析。 | `compile_ms` 扣除测量回调中的构建与选面耗时；保留主进程锁定字节、Supervisor 对回执的独立核验及 `set` 后的重新解析。不要以去重为由跨信任边界复用未验证数据。 |
 | [定义和特征缓存](../crates/fanshape-core/src/build/cache.rs) | `same` 比较行号，特征缓存逆序扫描有限前缀。先比较空白改动、早期与尾部参数变化、共享表达式，测命中、内存及耗时。 | 若收益明确，再分离几何等价与本次源位置映射；`layout` 也用 `same`。保留标签、依赖、对齐、错误行与冷启动等价计费，不直接去掉 `line`，不扩大 64 节点上限掩盖问题。 |
 | [分析缓存](../crates/fanshape-core/src/analysis/mod.rs)与[接口发现](../crates/fanshape-core/src/scene.rs) | 前者已延迟缓存拓扑，后者仍单独获取。计数确认后，在同一不可变实体内共享只读拓扑；候选匹配尽量直接用有类型筛选，不构造 JSON 再解析。 | 不共享世界与定义坐标、不持久化拓扑号、不让新增缓存延长 Worker 外的句柄寿命。分页、精简和筛选均不改变全定义唯一性判定。 |
 | [加工](../crates/fanshape-core/src/build/machining.rs)与[工作面](../crates/fanshape-core/src/build/workplane.rs) | 现路径按轴向包围盒算入口，循环前共用刀具、深度和底面。先抽出每个位置的入口、方向、终止、刀具和验证面；旧六面先做等价回归。 | 新局部终止在同一输入快照求解，验证整截面和邻层，限制刀具越程；仅在证明分离时复用批切。不得以中心射线或轴向包围盒代替全截面判断。 |

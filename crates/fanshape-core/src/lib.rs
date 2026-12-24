@@ -124,6 +124,7 @@ impl<K: Kernel> Engine<K> {
             source,
             false,
             &mut assets::Loader::new(&pins.files()),
+            &[],
             &[]
         )?))
     }
@@ -133,166 +134,28 @@ impl<K: Kernel> Engine<K> {
         profile: bool,
         loader: &mut assets::Loader<'_, K>,
         checks: &[acceptance::Clearance],
+        radii: &[fanshape_lang::RadiusBinding],
     ) -> Result<BuildReport> {
         let start = Timer::start(profile);
         let plan = acceptance::Plan::new(checks)?;
-        let d = compile(source)?;
-        let refs = if d.source.contains("external") {
-            fanshape_lang::assets(&d.source)?
-        } else {
-            BTreeMap::new()
-        };
-        let mut assets = BTreeMap::new();
-        let mut asset_report = BTreeMap::new();
+        use build::candidate::Candidate;
+        let (
+            d,
+            Candidate {
+                assets,
+                asset_report,
+                mut timing,
+                frames,
+                next,
+                mut rebuilt,
+                reused,
+                sketch_solve,
+                readings,
+                ..
+            },
+        ) = Candidate::build(self, loader, source, radii, &start, profile)?;
+        let refs = &d.assets;
         let mut leaves = BTreeMap::new();
-        let mut timing = profile.then(|| profile::Build::new(start.ms()));
-        let mut frames = datum::Reader::default();
-        let mut bindings = datum::Bindings::default();
-        let mut next = BTreeMap::new();
-        let mut rebuilt = vec![];
-        let mut reused = BTreeMap::new();
-        let mut sketch_solve = BTreeMap::new();
-        let mut links = build::dependencies::Links::new();
-        use build::dependencies::Step;
-        let roots = d
-            .datums
-            .values()
-            .rev()
-            .chain(d.instances.values())
-            .chain(d.mates.iter().map(|(_, v)| v));
-        for step in build::dependencies::order(&d.parts, roots)? {
-            let name = match step {
-                Step::Part(name) => name,
-                Step::Datum(call) => {
-                    bindings.prepare(
-                        self.kernel.as_ref(),
-                        &mut frames,
-                        call,
-                        Some(&links),
-                        &assets,
-                    )?;
-                    continue;
-                }
-            };
-            let began = Timer::start(profile);
-            let expr = &d.parts[name];
-            let key = std::ptr::from_ref(expr.call()?);
-            if let Some(reference) = refs.get(name) {
-                let previous = self.assets.get(name).filter(|r| r.id == reference.key());
-                let data = if let Some(old) = previous {
-                    old.clone()
-                } else {
-                    loader
-                        .resolve(self.kernel.clone(), reference)
-                        .map_err(|e| e.at(reference.line, name))?
-                };
-                let mut evidence = data.report.clone();
-                evidence["reference"] = json!(reference);
-                evidence["reused"] = json!(previous.is_some());
-                asset_report.insert(name.clone(), evidence);
-                if previous.is_none() {
-                    rebuilt.push(name.clone());
-                    reused.insert(name.clone(), 0);
-                }
-                if let Some(leaf) = data.leaves.get("") {
-                    let def = assets::definition(expr, &leaf.local);
-                    links.insert(key, def.clone());
-                    next.insert(name.clone(), def);
-                }
-                assets.insert(name.clone(), data);
-                continue;
-            }
-            let binding_key = bindings.key(expr, &frames)?;
-            let previous = self
-                .definitions
-                .get(name)
-                .filter(|p| p.bindings == binding_key);
-            let mut row = timing.as_ref().map(|t| {
-                let mut row = profile::Definition {
-                    reason: match (self.definitions.contains_key(name), previous.is_some()) {
-                        (false, _) => "new_definition",
-                        (true, false) => "bindings_changed",
-                        (true, true) => "expression_changed",
-                    },
-                    ..Default::default()
-                };
-                row.features.limit = t.remaining;
-                row
-            });
-            let part = if let Some(p) =
-                previous.filter(|p| build::dependencies::same(&p.expr, expr))
-            {
-                if let Some(r) = &mut row {
-                    r.reason = "unchanged";
-                    r.reused_features = p.local.solid.report().feature_count;
-                }
-                p.clone()
-            } else {
-                let mut sketches = sketch::Cache::from_previous(previous.map(|d| &d.sketches));
-                sketches.solve_ms = profile.then(std::cell::Cell::default);
-                let mut b = build::Builder {
-                    frames: &frames,
-                    sketches: &sketches,
-                    projection_depth: 0,
-                    links: Some(&links),
-                    kernel: self.kernel.as_ref(),
-                    tags: BTreeMap::new(),
-                    cache: build::cache::FeatureCache::new(
-                        previous.map_or(&[], |p| p.features.as_slice()),
-                    ),
-                    budget: std::cell::Cell::new(32768),
-                };
-                b.cache.profile = row.as_mut().map(|r| &mut r.features);
-                let geometry = Timer::start(profile);
-                let shape = b.solid(expr).map_err(|mut e| {
-                    if let Some(line) = d.source.lines().nth(e.line.saturating_sub(1)) {
-                        e.feature = line.trim().chars().take(180).collect();
-                    }
-                    e
-                })?;
-                let geometry_ms = geometry.ms();
-                let validate = Timer::start(profile);
-                let line = expr.call()?.line;
-                let solid = ValidatedSolid::check(self.kernel.as_ref(), shape, b.cache.count)
-                    .map_err(|e| e.at(line, name))?;
-                let validation_ms = validate.ms();
-                let hits = b.cache.reused;
-                rebuilt.push(name.clone());
-                reused.insert(name.clone(), hits);
-                let cost = 32768 - b.budget.get();
-                let (features, tags, alignments) = (b.cache.nodes, b.tags, b.cache.alignments);
-                if let Some(r) = &mut row {
-                    r.validation_ms = validation_ms;
-                    r.sketch_solve_ms = sketches.solve_ms.as_ref().map_or(0., std::cell::Cell::get);
-                    r.geometry_ms = (geometry_ms - r.sketch_solve_ms).max(0.);
-                    r.reused_features = hits;
-                }
-                let (sketches, stats) = sketches.finish();
-                if stats.solved_components + stats.reused_components > 0 {
-                    sketch_solve.insert(name.clone(), stats);
-                }
-                Rc::new(Definition {
-                    bindings: binding_key,
-                    sketches,
-                    cost,
-                    expr: expr.clone(),
-                    features,
-                    alignments,
-                    local: Part {
-                        solid,
-                        tags,
-                        analysis: Default::default(),
-                    },
-                })
-            };
-            if let (Some(t), Some(mut row)) = (&mut timing, row) {
-                row.elapsed_ms = began.ms();
-                row.feature_count = part.local.solid.report().feature_count;
-                t.record(name, row);
-            }
-            links.insert(key, part.clone());
-            next.insert(name.clone(), part);
-        }
         let datums = datum::named(&frames, &d.datums, &d.graph)?;
         let (datum_warnings, uses) = datum::audit(&d, &frames)?;
         let solve = Timer::start(profile);
@@ -400,6 +263,7 @@ impl<K: Kernel> Engine<K> {
         )?;
         let report = BuildReport {
             checks: passes,
+            readings,
             assets: asset_report.clone().into(),
             profile: timing.map(|mut t| {
                 t.build_ms = start.ms();
@@ -424,7 +288,7 @@ impl<K: Kernel> Engine<K> {
                 .map(|(name, p)| (name.clone(), p.solid.report().clone()))
                 .collect(),
         };
-        if !checks.is_empty() && !report.accepts(plan, profile) {
+        if (!checks.is_empty() || !radii.is_empty()) && !report.accepts(plan, radii, profile) {
             return Err(Error::new("E_KERNEL", "incomplete candidate receipt"));
         }
         // Use this compilation's identities even when definition geometry was reused.

@@ -1,5 +1,8 @@
 mod assets;
 pub use assets::{Asset, assets};
+mod dimensions;
+#[doc(hidden)]
+pub use dimensions::{RadiusBinding, Ready};
 mod parser;
 mod registry;
 mod schedule;
@@ -246,6 +249,7 @@ impl Call {
     }
 }
 pub struct Design {
+    pub assets: BTreeMap<String, Asset>,
     pub graph: SourceGraph,
     pub source: String,
     pub params: Params,
@@ -281,6 +285,8 @@ pub fn set(source: &str, changes: &Params) -> Result<String> {
 }
 struct Graph<'a> {
     defs: &'a BTreeMap<String, Def>,
+    radii: BTreeMap<&'a str, &'a RadiusBinding>,
+    driven: bool,
     vector_names: HashSet<&'static str>,
     active: HashSet<String>,
     done: BTreeMap<String, Value>,
@@ -318,11 +324,16 @@ impl<'a> Graph<'a> {
             .collect();
         Self {
             defs,
+            radii: BTreeMap::new(),
+            driven: false,
             vector_names,
             active: HashSet::new(),
             done: BTreeMap::new(),
             depth: 0,
         }
+    }
+    fn declared(&self, name: &str) -> bool {
+        self.defs.contains_key(name) || self.radii.contains_key(name)
     }
     fn resolve(&mut self, key: &str) -> Result<Value> {
         if let Some(v) = self.done.get(key) {
@@ -360,13 +371,22 @@ impl<'a> Graph<'a> {
         self.depth -= 1;
         r
     }
+    // Bound consumed coordinates and dimensions, not arithmetic intermediates
+    // (a squared length may be large even for a perfectly valid result).
+    fn argument(&mut self, e: &Expr) -> Result<Value> {
+        let v = self.eval(e)?;
+        if self.driven && matches!(v, Value::Num(n) if n.abs() > 1e9) {
+            return Err(invalid("geometry-driven argument outside ±1e9").at(e.line, ""));
+        }
+        Ok(v)
+    }
     fn eval_inner(&mut self, e: &Expr) -> Result<Value> {
         match &e.kind {
             Kind::Name(s) => self.resolve(s),
             Kind::Text(s) => Ok(Value::Text(s.clone())),
             Kind::Number(n) => finite(*n),
             Kind::List(v) => Ok(Value::List(Arc::new(
-                v.iter().map(|x| self.eval(x)).collect::<Result<_>>()?,
+                v.iter().map(|x| self.argument(x)).collect::<Result<_>>()?,
             ))),
             Kind::Binary('|', a, b) => {
                 let input = self.eval(a)?;
@@ -485,7 +505,7 @@ impl<'a> Graph<'a> {
             }
             if let Kind::Name(s) = &expr.kind
                 && !param.literal_in(n, s, self)
-                && self.defs.contains_key(s)
+                && self.declared(s)
             {
                 references.insert(key.into(), s.clone());
             }
@@ -525,7 +545,7 @@ impl<'a> Graph<'a> {
                 }
                 _ => match ready.remove(&expr.span.start) {
                     Some(v) => v,
-                    None => self.eval(expr)?,
+                    None => self.argument(expr)?,
                 },
             };
             if !param.accepts(&v) {
@@ -613,7 +633,7 @@ pub fn sketch_inputs(source: &str, name: &str) -> Result<(Value, BTreeMap<String
     }
     let mut graph = Graph::new(&defs);
     let source_graph = SourceGraph::collect(&graph);
-    for key in source_graph.order(Some(name))? {
+    for (key, _) in source_graph.order(Some(name), &graph)? {
         graph.resolve(key)?;
     }
     let value = graph.resolve(name)?;
@@ -631,9 +651,21 @@ pub fn sketch_inputs(source: &str, name: &str) -> Result<(Value, BTreeMap<String
     Ok((value, external))
 }
 pub fn compile(source: String) -> Result<Design> {
+    compile_with_radii(source, &[], |_, _, _| unreachable!())
+}
+
+/// Internal staging boundary, not a ForgeScript operation. The host only sees
+/// the ready prefix of the design; it cannot supply or mutate parameters.
+#[doc(hidden)]
+pub fn compile_with_radii(
+    source: String,
+    radii: &[RadiusBinding],
+    mut read: impl FnMut(&RadiusBinding, &Call, Ready<'_>) -> Result<f64>,
+) -> Result<Design> {
     let defs = parser::parse(&source)?;
-    assets::validate(&defs)?;
+    let assets = assets::validate(&defs)?;
     let mut g = Graph::new(&defs);
+    g.register(radii, &assets)?;
     let mut params = Params::new();
     let mut parts = BTreeMap::new();
     let mut instances = BTreeMap::new();
@@ -642,7 +674,33 @@ pub fn compile(source: String) -> Result<Design> {
     let mut sketches = BTreeMap::new();
     let mut mates = vec![];
     let graph = SourceGraph::collect(&g);
-    for key in graph.order(None)? {
+    for (key, driven) in graph.order(None, &g)? {
+        if let Some(&binding) = g.radii.get(key.as_str()) {
+            let selector = g
+                .done
+                .get(&binding.selector)
+                .filter(|v| v.output() == Some(registry::Output::FaceSelector))
+                .ok_or_else(|| {
+                    invalid("radius requires a named faces selector").at(binding.line, key)
+                })?;
+            let ready = Ready {
+                source: &source,
+                parts: &parts,
+                assets: &assets,
+            };
+            let radius =
+                read(binding, selector.call()?, ready).map_err(|e| e.at(binding.line, key))?;
+            if !RadiusBinding::valid(radius) {
+                return Err(Error::new(
+                    "E_MEASUREMENT",
+                    "expected a cylinder radius in (0, 1e9] mm",
+                )
+                .at(binding.line, key));
+            }
+            g.done.insert(key.clone(), Value::Num(radius));
+            continue;
+        }
+        g.driven = driven;
         let d = &defs[key];
         let v = g.resolve(key)?;
         match d.decl.as_str() {
@@ -724,6 +782,7 @@ pub fn compile(source: String) -> Result<Design> {
         return Err(invalid("declare at least one part"));
     }
     Ok(Design {
+        assets,
         graph,
         source,
         params,

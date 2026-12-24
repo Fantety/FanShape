@@ -7,6 +7,8 @@ pub(super) struct Eval {
     // Internal prototype input for full designs. Deliberately absent from the tool schema.
     #[serde(skip)]
     pub(super) checks: Arc<[Clearance]>,
+    #[serde(skip)]
+    pub(super) radii: Arc<[RadiusBinding]>,
     #[serde(default)]
     profile: bool,
     code: Option<String>,
@@ -49,6 +51,9 @@ impl BuildReport {
             }
         }
         let mut reply = json!({"valid":self.valid,"changed":params,"parts":parts,"reused_features":self.reused_features});
+        if !self.readings.is_empty() {
+            reply["readings"] = json!(self.readings);
+        }
         if !self.checks.is_empty() {
             reply["checks"] = json!(self.checks);
         }
@@ -124,6 +129,15 @@ impl<B: Backend> Session<B> {
                 .map_err(crate::external::asset_error)?
         };
         let prior = previous.and_then(|_| self.current.as_ref().map(|a| &a.snapshot));
+        let radii = prior.map_or(args.radii, |s| s.radii.clone());
+        if !radii.is_empty()
+            && (args.mode.as_deref() == Some("layout")
+                || args.cache.is_some()
+                || args.bundle.is_some()
+                || args.out.iter().any(|p| ext(p) == "iforge"))
+        {
+            return Err(exact_dimensions_only());
+        }
         if let Some(updates) = &args.asset_updates {
             source = assets::update(&source, updates)?;
             check_source(&source)?;
@@ -190,16 +204,18 @@ impl<B: Backend> Session<B> {
         let snapshot = Snapshot {
             source: source.into(),
             checks: prior.map_or(args.checks, |s| s.checks.clone()),
+            radii,
             origin,
             base,
             pins,
         };
         let snapshot_ms = snapshot_timer.ms();
         let request = snapshot.request(args.profile, false);
-        let mut report = self
-            .backend
-            .request(request)?
-            .built(&snapshot.checks, args.profile)?;
+        let mut report = self.backend.request(request)?.built(
+            &snapshot.checks,
+            &snapshot.radii,
+            args.profile,
+        )?;
         let profile = report.profile.take();
         let mut reply = match previous {
             Some(old) => report.changes(old),

@@ -45,3 +45,45 @@ fn restart_replays_the_checked_input_not_the_last_attempt_or_trial() {
         .unwrap();
     assert!((scene["parts"]["slider"]["centroid"][0].as_f64().unwrap() - 11.).abs() < 1e-6);
 }
+
+#[test]
+fn restart_reselects_definition_measurements_without_replaying_a_trial_or_failure() {
+    let build = |shape: &str, trial: bool| -> Request {
+        let source = format!("part gauge=box(2*r,8,1);let wall=faces(axis=z);part stock={shape}");
+        serde_json::from_value(json!({"Build":{
+            "input":{"source":source,"files":{},"radii":[
+                {"name":"r","line":1,"part":"stock","selector":"wall"}
+            ]},"profile":!trial,"trial":trial
+        }}))
+        .unwrap()
+    };
+    let exe = Path::new(env!("CARGO_BIN_EXE_fanshape"));
+    let mut worker = isolation::Isolated::default();
+    worker.restart(exe).unwrap();
+    let first = json!(worker.request(build("cyl(10,5)", false)).unwrap());
+    assert_eq!(first["Built"]["readings"]["r"]["face"]["radius"], 10.);
+    let trial = json!(worker.request(build("cyl(12,5)", true)).unwrap());
+    assert_eq!(
+        trial["Trial"]["build"]["readings"]["r"]["face"]["radius"],
+        12.
+    );
+    assert_eq!(
+        worker
+            .request(build("pipe(12,10,5)", false))
+            .unwrap_err()
+            .code,
+        "E_SELECTION"
+    );
+    let replay = json!(worker.restart(exe).unwrap().unwrap());
+    assert_eq!(replay["Built"]["readings"], first["Built"]["readings"]);
+    assert_eq!(replay["Built"]["parts"], first["Built"]["parts"]);
+    let update = json!(worker.request(build("cyl(12,5)", false)).unwrap());
+    assert!(
+        (update["Built"]["parts"]["gauge"]["size"][0]
+            .as_f64()
+            .unwrap()
+            - 24.)
+            .abs()
+            < 1e-5
+    );
+}

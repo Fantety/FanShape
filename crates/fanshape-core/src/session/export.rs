@@ -131,6 +131,9 @@ impl<B: Backend> Session<B> {
     fn write(&mut self, path: &Path, a: &Options) -> Result<Option<f64>> {
         let cur = &self.current.as_ref().ok_or_else(no_design)?.snapshot;
         let extension = ext(path);
+        if extension == "iforge" && !cur.radii.is_empty() {
+            return Err(exact_dimensions_only());
+        }
         if !matches!(
             extension.as_str(),
             "iforge" | "step" | "stp" | "brep" | "stl" | "png" | "fscene"

@@ -459,7 +459,7 @@ impl Query {
         )
     }
 }
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Axis {
     X,
@@ -477,7 +477,7 @@ impl Axis {
     }
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 enum Direction {
     Named(Axis),
@@ -564,7 +564,7 @@ impl InterfaceQuery {
         })
     }
 }
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct FaceQuery {
     #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
@@ -644,7 +644,7 @@ impl FaceQuery {
             unique: c.symbol("unique", "true")? == "true",
         })
     }
-    /// A bound datum has exactly one source even if the discovery selector
+    /// A definition binding has exactly one source even if the discovery selector
     /// used unique=false. Collect all matches first for actionable diagnostics.
     pub(crate) fn binding(
         c: &fanshape_lang::Call,
@@ -659,7 +659,7 @@ impl FaceQuery {
             ));
         }
         filter.surface = Some(kind);
-        filter.unique = false;
+        filter.unique = true;
         let direction = match &filter.axis {
             Some(Direction::Vector(v)) => {
                 Some(unit(*v).ok_or_else(|| invalid("expected a nonzero direction"))?)
@@ -667,6 +667,13 @@ impl FaceQuery {
             _ => None,
         };
         Ok((filter, direction))
+    }
+    pub(crate) fn candidates<'a>(&self, faces: &'a [Face], path: &str) -> Result<Vec<&'a Face>> {
+        Self {
+            unique: false,
+            ..self.clone()
+        }
+        .matching(faces, path)
     }
     pub(crate) fn matching<'a>(self, faces: &'a [Face], path: &str) -> Result<Vec<&'a Face>> {
         if self.axis.is_some() && self.normal.is_some() {

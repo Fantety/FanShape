@@ -9,7 +9,7 @@ mod inspect;
 mod tests;
 use crate::acceptance::Clearance;
 pub use backend::{Backend, BuildInput, BuildReport, Request, Response};
-use fanshape_lang::{Error, Result, invalid};
+use fanshape_lang::{Error, RadiusBinding, Result, invalid};
 use serde::Deserialize;
 use serde_json::{Value as Json, json};
 use std::{
@@ -27,6 +27,7 @@ struct Active {
 pub(crate) struct Snapshot {
     source: Arc<str>,
     checks: Arc<[Clearance]>,
+    radii: Arc<[RadiusBinding]>,
     origin: Option<PathBuf>,
     base: PathBuf,
     pins: Arc<assets::Pins>,
@@ -40,6 +41,12 @@ pub struct Session<B> {
     outputs: BTreeMap<PathBuf, u64>,
 }
 
+fn exact_dimensions_only() -> Error {
+    Error::new(
+        "E_CAPABILITY",
+        "internal measured dimensions require an exact rebuild; draft, layout and source-only delivery cannot reproduce them",
+    )
+}
 fn no_design() -> Error {
     invalid("no active design").with_suggestion(
         "eval full code or a .iforge file first; inspect topic=core or an external STEP/BREP file without a design",

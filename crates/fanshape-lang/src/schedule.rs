@@ -26,6 +26,28 @@ impl SourceGraph {
     pub(super) fn collect(bindings: &Graph<'_>) -> Self {
         let defs = bindings.defs;
         let mut graph = Self::default();
+        for binding in bindings.radii.values() {
+            graph.nodes.insert(
+                binding.name.clone(),
+                Declaration {
+                    kind: "radius".into(),
+                    line: binding.line,
+                    operation: None,
+                },
+            );
+            for (path, target) in [
+                ("radius.part", &binding.part),
+                ("radius.selector", &binding.selector),
+            ] {
+                graph.edges.push(Reference {
+                    from: binding.name.clone(),
+                    to: target.clone(),
+                    kind: "depends_on",
+                    path: path.into(),
+                    line: binding.line,
+                });
+            }
+        }
         for (name, def) in defs {
             let root = &def.expr;
             graph.nodes.insert(
@@ -60,7 +82,7 @@ impl SourceGraph {
                 match &expr.kind {
                     Kind::Number(_) | Kind::Text(_) => (),
                     Kind::Name(n) => {
-                        if defs.contains_key(n) {
+                        if bindings.declared(n) {
                             let alias = path.is_empty() && def.decl == "let";
                             edge(
                                 n,
@@ -154,7 +176,11 @@ impl SourceGraph {
         graph.edges.dedup();
         graph
     }
-    pub(super) fn order<'a>(&'a self, only: Option<&str>) -> Result<Vec<&'a String>> {
+    pub(super) fn order<'a>(
+        &'a self,
+        only: Option<&str>,
+        bindings: &Graph<'_>,
+    ) -> Result<Vec<(&'a String, bool)>> {
         let mut inputs = BTreeMap::<_, Vec<_>>::new();
         for e in &self.edges {
             if e.kind != "owned_by"
@@ -163,6 +189,7 @@ impl SourceGraph {
                 inputs.entry(&e.from).or_default().push(dep);
             }
         }
+        let mut numeric: BTreeSet<_> = bindings.radii.keys().copied().collect();
         let mut done = BTreeSet::new();
         let mut active = BTreeSet::new();
         let mut path = vec![];
@@ -174,7 +201,28 @@ impl SourceGraph {
                     active.remove(name);
                     path.pop();
                     done.insert(name);
-                    result.push(name);
+                    // A completed part is a solid, not a numeric alias. Neither
+                    // ownership nor placing a driven part propagates a scalar.
+                    let driven = !numeric.is_empty()
+                        && inputs.get(name).is_some_and(|deps| {
+                            deps.iter().any(|dep| numeric.contains(dep.as_str()))
+                        });
+                    if driven {
+                        let node = &self.nodes[name];
+                        match node.kind.as_str() {
+                            "let" => {
+                                numeric.insert(name.as_str());
+                            }
+                            "param" | "instance" | "mate" => {
+                                return Err(Error::new(
+                                    "E_DEPENDENCY",
+                                    "measured dimensions cannot drive parameters or assembly expressions",
+                                ).at(node.line, name));
+                            }
+                            _ => (),
+                        }
+                    }
+                    result.push((name, driven));
                     continue;
                 }
                 if done.contains(name) {

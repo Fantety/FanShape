@@ -16,41 +16,61 @@ pub(crate) fn order<'a>(
     parts: &'a BTreeMap<String, Value>,
     extra: impl Iterator<Item = &'a Value>,
 ) -> Result<Vec<Step<'a>>> {
-    let mut roots = BTreeMap::<_, Vec<_>>::new();
-    for (name, v) in parts {
-        roots
-            .entry(std::ptr::from_ref(v.call()?))
-            .or_default()
-            .push(name);
-    }
-    let mut ordered = Vec::new();
-    let mut calls = BTreeSet::new();
-    let mut lists = BTreeSet::new();
-    let mut pending: Vec<_> = parts.values().rev().map(|v| (v, false)).collect();
-    pending.extend(extra.map(|v| (v, false)));
-    while let Some((v, done)) = pending.pop() {
-        match v {
-            Value::List(items) if lists.insert(Arc::as_ptr(items)) => {
-                pending.extend(items.iter().map(|v| (v, false)));
+    Schedule::default().extend(parts.iter(), extra)
+}
+
+/// Resume postorder across numeric boundaries. Earlier roots remain alive in
+/// the compiler's ready part table, so these identities span exactly one build.
+#[derive(Default)]
+pub(super) struct Schedule {
+    calls: BTreeSet<*const Call>,
+    lists: BTreeSet<*const Vec<Value>>,
+}
+impl Schedule {
+    pub(super) fn extend<'a>(
+        &mut self,
+        parts: impl Iterator<Item = (&'a String, &'a Value)>,
+        extra: impl Iterator<Item = &'a Value>,
+    ) -> Result<Vec<Step<'a>>> {
+        let mut roots = BTreeMap::<_, Vec<_>>::new();
+        let mut ordered = Vec::new();
+        let mut pending = Vec::new();
+        for (name, v) in parts {
+            let key = std::ptr::from_ref(v.call()?);
+            if self.calls.contains(&key) {
+                // A new part can alias a previously visited (even anonymous) root.
+                ordered.push(Step::Part(name));
+            } else {
+                roots.entry(key).or_default().push(name);
+                pending.push((v, false));
             }
-            Value::Call(c) => {
-                let key = Arc::as_ptr(c);
-                if done {
-                    if c.is_datum() {
-                        ordered.push(Step::Datum(c));
-                    }
-                    if let Some(names) = roots.remove(&key) {
-                        ordered.extend(names.into_iter().map(Step::Part));
-                    }
-                } else if calls.insert(key) {
-                    pending.push((v, true));
-                    pending.extend(c.input.iter().chain(c.args.values()).map(|v| (v, false)));
-                }
-            }
-            _ => (),
         }
+        pending.reverse();
+        pending.extend(extra.map(|v| (v, false)));
+        while let Some((v, done)) = pending.pop() {
+            match v {
+                Value::List(items) if self.lists.insert(Arc::as_ptr(items)) => {
+                    pending.extend(items.iter().map(|v| (v, false)));
+                }
+                Value::Call(c) => {
+                    let key = Arc::as_ptr(c);
+                    if done {
+                        if c.is_datum() {
+                            ordered.push(Step::Datum(c));
+                        }
+                        if let Some(names) = roots.remove(&key) {
+                            ordered.extend(names.into_iter().map(Step::Part));
+                        }
+                    } else if self.calls.insert(key) {
+                        pending.push((v, true));
+                        pending.extend(c.input.iter().chain(c.args.values()).map(|v| (v, false)));
+                    }
+                }
+                _ => (),
+            }
+        }
+        Ok(ordered)
     }
-    Ok(ordered)
 }
 
 /// Structural comparison across two compilations, without expanding a shared
