@@ -8,7 +8,6 @@ edition = "2024"
 license = "MIT"
 
 [workspace.dependencies]
-fanshape-cli = {path="crates/fanshape-cli"}
 fanshape-lang = {path="crates/fanshape-lang"}
 fanshape-inspect = {path="crates/fanshape-inspect"}
 fanshape-core = {path="crates/fanshape-core"}

@@ -173,7 +173,7 @@ impl<K: Kernel> Engine<K> {
                 });
                 if let Some(k) = f.spline_curvature {
                     row["curvature"] = json!(k);
-                    row["radius"] = json!((k > 1e-14).then(|| 1. / k));
+                    row["radius"] = if k > 1e-14 { json!(1. / k) } else { Json::Null };
                 }
                 row
             })
