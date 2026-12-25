@@ -26,7 +26,7 @@ FanShape is a headless parametric CAD tool for AI agents. Create, inspect, and e
 
 ## Downloads
 
-The links below target v0.3.0. If the assets are not available yet, see [published releases](https://github.com/Fantety/FanShape/releases).
+Download **v0.3.0** for your platform below, or browse [all releases](https://github.com/Fantety/FanShape/releases).
 
 Choose one independent workflow. The **offline Skill** uses a bundled local CLI and saved design files. The **portable package** provides the command line and a standalone MCP server. Both include the native runtime. Neither requires the other. See [interface requirements](docs/AgentInterfaces.md).
 

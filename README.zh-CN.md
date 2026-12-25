@@ -26,7 +26,7 @@ FanShape 是面向 AI Agent 的无界面参数化 CAD 工具。通过 Skill、�
 
 ## 下载
 
-以下链接指向 v0.3.0。如果安装包尚未上线，请查看[已发布版本](https://github.com/Fantety/FanShape/releases)。
+按平台下载 **v0.3.0**，或查看[全部版本](https://github.com/Fantety/FanShape/releases)。
 
 两种工作流独立，任选其一。**离线 Skill** 自带本地 CLI，以设计文件为中心工作；**便携包** 提供独立命令行和 MCP 服务端。两者均含运行库，无需互装。见[接入与验收要求](docs/AgentInterfaces.md)。
 
