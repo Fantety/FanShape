@@ -275,10 +275,7 @@ Data faceInfo(const TopoDS_Shape &s, const Policy &p) {
     switch (surf.GetType()) {
     case GeomAbs_Plane:
       kind = 1;
-      dir = surf.Plane().Axis().Direction();
-      // A reflected plane may have a left-handed parametric basis.
-      if ((!surf.Plane().Direct()) != (face.Orientation() == TopAbs_REVERSED))
-        dir.Reverse();
+      dir = outwardNormal(face, surf.Plane());
       break;
     case GeomAbs_Cylinder:
       kind = 2;

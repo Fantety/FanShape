@@ -1,4 +1,5 @@
 use super::*;
+#[derive(Clone, Copy)]
 pub(super) struct Workplane {
     pub axis: usize,
     pub side: usize,
@@ -29,11 +30,11 @@ impl Workplane {
             _ => [p[0], sign * p[1], offset],
         }
     }
-    pub(super) fn plane(&self, entry: f64, depth: f64) -> k::Plane {
+    pub(super) fn plane(&self, entry: f64) -> k::Plane {
         let mut normal = [0.; 3];
         normal[self.axis] = if self.side == 1 { 1. } else { -1. };
         k::Plane {
-            point: self.position([0.; 3], entry - depth * normal[self.axis]),
+            point: self.position([0.; 3], entry),
             normal,
         }
     }

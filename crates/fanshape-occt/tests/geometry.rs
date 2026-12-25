@@ -285,3 +285,75 @@ fn guided_sweep_validates_paths_and_station_matrix_before_building() -> Result<(
     close(k.analyze(&result, true)?.volume, 60. * PI);
     Ok(())
 }
+
+#[test]
+fn entry_requires_outward_trimmed_support_not_just_a_material_section() -> Result<()> {
+    let k = OcctKernel::new()?;
+    let stock = k.make(&Op::Box([40., 30., 10.]), &[], 0)?;
+    let tool = k.make(&Op::Cylinder(2., 10.), &[], 0)?;
+    let plane = |z, sign| Plane {
+        point: [0., 0., z],
+        normal: [0., 0., sign],
+    };
+    let top = plane(5., 1.);
+    let mid = plane(0., 1.);
+    let sheet = k.make(&Op::Circle(10.), &[], 0)?;
+    for (a, b) in [(&tool, &sheet), (&sheet, &stock)] {
+        assert_eq!(
+            k.verify_entry(a, b, mid).unwrap_err().kind,
+            KernelErrorKind::Topology
+        );
+    }
+    let (full, covered) = k.footprint(&tool, &stock, mid)?;
+    close(full, 4. * PI);
+    close(full, covered);
+    let mirrored = k.make(&Op::Mirror([0., 0., 1.]), &[&stock], 0)?;
+    for body in [&stock, &mirrored] {
+        k.verify_entry(&tool, body, top)?;
+        k.verify_entry(&tool, body, plane(-5., -1.))?;
+        for bad in [mid, plane(5., -1.), plane(-5., 1.), plane(4.999, 1.)] {
+            let e = k.verify_entry(&tool, body, bad).unwrap_err();
+            assert_eq!(e.kind, KernelErrorKind::Feature, "{e}");
+        }
+    }
+    for x in [18. - TOL.length / 2., 18., 19., 25.] {
+        let shifted = k.make(&Op::Move([x, 0., 0.]), &[&tool], 0)?;
+        assert!(k.verify_entry(&shifted, &stock, top).is_err());
+    }
+    // The missing area is below the relative allowance, off-axis and entirely
+    // enclosed by the tool boundary. Comparing only area or outlines would pass.
+    let pin = k.make(&Op::Cylinder(0.001, 16.), &[], 0)?;
+    let pin = k.make(&Op::Move([1., 0., 0.]), &[&pin], 0)?;
+    let open = k.make(&Op::Boolean(Boolean::Cut), &[&stock, &pin], 0)?;
+    assert!(k.verify_entry(&tool, &open, top).is_err());
+    close(k.analyze(&stock, true)?.volume, 12000.);
+    Ok(())
+}
+
+#[test]
+fn planar_support_can_cross_an_internal_partition_but_not_a_step() -> Result<()> {
+    let k = OcctKernel::new()?;
+    let half = k.make(&Op::Box([20., 30., 10.]), &[], 0)?;
+    let left = k.make(&Op::Move([-10., 0., 0.]), &[&half], 0)?;
+    let tool = k.make(&Op::Cylinder(3., 10.), &[], 0)?;
+    let top = Plane {
+        point: [0., 0., 5.],
+        normal: [0., 0., 1.],
+    };
+    for rise in [0., 2.] {
+        let right = k.make(&Op::Move([10., 0., rise]), &[&half], 0)?;
+        let body = k.make(&Op::Boolean(Boolean::Add), &[&left, &right], 0)?;
+        if rise == 0. {
+            assert_eq!(
+                k.faces(&body)?.iter().filter(|f| f.axis[2] > 0.99).count(),
+                2
+            );
+            k.verify_entry(&tool, &body, top)?;
+        } else {
+            let (full, covered) = k.footprint(&tool, &body, top)?;
+            close(full, covered);
+            assert!(k.verify_entry(&tool, &body, top).is_err());
+        }
+    }
+    Ok(())
+}

@@ -230,6 +230,8 @@ pub(crate) fn audit(d: &Design, reader: &Reader) -> Result<(Vec<Json>, Vec<Refer
                     }
                     if matches!(c.name.as_str(), "sketch" | "section") {
                         audit.check(d, reader, name, c, &path, "frame")?;
+                    } else if matches!(c.args.get("face"), Some(Value::Call(d)) if d.is_datum()) {
+                        audit.check(d, reader, name, c, &path, "face")?;
                     }
                     for (key, arg) in &c.args {
                         if key != "frame" {

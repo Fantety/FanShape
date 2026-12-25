@@ -16,9 +16,7 @@ static void verifyOffset(const TopoDS_Face &base, const TopoDS_Face &wall,
     check(b.GetType() == GeomAbs_Plane, Status::Feature,
           "shell lost a planar wall");
     const auto plane = a.Plane();
-    auto normal = plane.Axis().Direction();
-    if ((!plane.Direct()) != (base.Orientation() == TopAbs_REVERSED))
-      normal.Reverse();
+    const auto normal = outwardNormal(base, plane);
     const auto d = gp_Vec(plane.Location(), b.Plane().Location());
     const double actual = d.Dot(gp_Vec(normal));
     if (!normal.IsParallel(b.Plane().Axis().Direction(), p.direction) ||

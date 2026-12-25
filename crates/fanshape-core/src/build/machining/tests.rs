@@ -148,8 +148,9 @@ fn mixed_members_keep_their_own_entry_direction_and_termination() {
         ("front", -20., [18., 0., 0.], Depth::Blind(11.)),
         ("top", 15., [-13., 5., 0.], Depth::Through(30.)),
     ] {
-        let cutter = b.cutter(call, Workplane::new(face).unwrap(), end).unwrap();
-        cuts.push(b.plan_cut(&stock, &cutter, entry, uv).unwrap());
+        let setup = Setup::Extreme(Workplane::new(face).unwrap(), entry);
+        let cutter = b.cutter(call, setup, end).unwrap();
+        cuts.push(b.plan_cut(&stock, &cutter, uv).unwrap());
     }
     for (n, total_depth) in [(3, 22.), (4, 52.)] {
         let members = &mut cuts[..n];

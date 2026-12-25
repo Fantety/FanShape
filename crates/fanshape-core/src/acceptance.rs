@@ -148,6 +148,10 @@ impl<'a> Plan<'a> {
         Ok(Self { checks, names })
     }
 
+    pub(crate) fn is_empty(&self) -> bool {
+        self.checks.is_empty()
+    }
+
     pub(crate) fn evaluate(
         &self,
         is_instance: impl Fn(&str) -> bool,

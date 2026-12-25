@@ -1,5 +1,37 @@
 use super::*;
+use k::geometry::Frame;
 use workplane::Workplane;
+
+/// Axial faces start at a known extreme. A datum needs evidence of an
+/// outward support on the actual stock, including on a recessed land.
+#[derive(Clone, Copy)]
+enum Setup {
+    Extreme(Workplane, f64),
+    Datum(Frame),
+}
+
+/// Keep the member coordinates, not the whole setup, through execution.
+/// A point in a pattern is unique and stays identifiable on reordering.
+#[derive(Clone, Copy)]
+enum Entry {
+    Extreme(k::Plane),
+    Datum(k::Plane, k::Point2),
+}
+impl Entry {
+    fn plane(self, depth: f64) -> k::Plane {
+        let mut p = match self {
+            Self::Extreme(p) | Self::Datum(p, _) => p,
+        };
+        p.point = k::geometry::along(p.point, p.normal, -depth);
+        p
+    }
+    fn context(self, mut error: Error) -> Error {
+        if let Self::Datum(_, [u, v]) = self {
+            error.reason = format!("at=({u},{v}): {}", error.reason);
+        }
+        error
+    }
+}
 
 #[derive(Clone, Copy)]
 enum Depth {
@@ -37,8 +69,8 @@ enum Recess {
 /// Reusable only for the same profile, direction and termination. Recess depths
 /// come from the tool construction, not a second reading of the source call.
 struct Cutter<S> {
-    oriented: S,
-    frame: Workplane,
+    template: S,
+    setup: Setup,
     depth: Depth,
     recess: Recess,
 }
@@ -48,7 +80,7 @@ struct Cutter<S> {
 struct PlannedCut<S> {
     tool: S,
     bounds: [Point3; 2],
-    entry: k::Plane,
+    entry: Entry,
     floor: Option<k::Plane>,
     shoulder: Option<k::Plane>,
 }
@@ -65,9 +97,8 @@ impl<S> PlannedCut<S> {
 }
 
 impl<K: Kernel> Builder<'_, K> {
-    fn local_tool(&self, c: &Call, end: Depth) -> Result<(K::Shape, Recess)> {
+    fn local_tool(&self, c: &Call, end: Depth, extra: f64) -> Result<(K::Shape, Recess)> {
         let nominal = end.nominal();
-        let extra = k::TOL.extension(nominal);
         let depth = match end {
             Depth::Through(d) => d + extra,
             Depth::Blind(d) => d,
@@ -131,14 +162,54 @@ impl<K: Kernel> Builder<'_, K> {
         Ok((self.translate(&solid, [0., 0., extra])?, Recess::None))
     }
 
-    fn cutter(&self, c: &Call, frame: Workplane, depth: Depth) -> Result<Cutter<K::Shape>> {
-        let (tool, recess) = self.local_tool(c, depth)?;
+    fn cutter(&self, c: &Call, setup: Setup, depth: Depth) -> Result<Cutter<K::Shape>> {
+        // Only an extreme guarantees empty space outside the entry. A datum
+        // cutter starts flush so its allowance cannot damage a facing wall.
+        let extra = match setup {
+            Setup::Extreme(..) => k::TOL.extension(depth.nominal()),
+            Setup::Datum(_) => 0.,
+        };
+        let (tool, recess) = self.local_tool(c, depth, extra)?;
+        let template = match setup {
+            Setup::Extreme(frame, _) => self.orient(tool, &frame)?,
+            Setup::Datum(_) => {
+                // Measure reach in cutter coordinates, never from a rotated AABB.
+                let bounds = self.info(&tool)?.bbox;
+                if bounds[1][2].abs() > k::TOL.length
+                    || (bounds[0][2] + depth.nominal()).abs() > k::TOL.length
+                {
+                    return Err(err("feature: cutter depth mismatch".into()));
+                }
+                tool
+            }
+        };
         Ok(Cutter {
-            oriented: self.orient(tool, &frame)?,
-            frame,
+            template,
+            setup,
             depth,
             recess,
         })
+    }
+
+    fn check_entry(
+        &self,
+        tool: &K::Shape,
+        stock: &K::Shape,
+        entry: Entry,
+        missing: &str,
+    ) -> Result<()> {
+        match entry {
+            Entry::Extreme(plane) => {
+                if !self.supported(tool, stock, plane)? {
+                    return Err(invalid(missing));
+                }
+                Ok(())
+            }
+            Entry::Datum(plane, _) => {
+                self.charge(2)?;
+                self.kernel.verify_entry(tool, stock, plane).map_err(err)
+            }
+        }
     }
 
     fn supported(&self, tool: &K::Shape, stock: &K::Shape, plane: k::Plane) -> Result<bool> {
@@ -150,42 +221,76 @@ impl<K: Kernel> Builder<'_, K> {
         &self,
         stock: &K::Shape,
         cutter: &Cutter<K::Shape>,
-        entry: f64,
         uv: Point3,
     ) -> Result<PlannedCut<K::Shape>> {
         if uv[2] != 0. {
             return Err(invalid("machining positions are 2D workplane coordinates"));
         }
         self.charge(5)?;
-        let frame = &cutter.frame;
-        let tool = self.translate(&cutter.oriented, frame.position(uv, entry))?;
+        let (tool, entry) = match cutter.setup {
+            Setup::Extreme(frame, offset) => (
+                self.translate(&cutter.template, frame.position(uv, offset)),
+                Entry::Extreme(frame.plane(offset)),
+            ),
+            Setup::Datum(frame) => {
+                let uv = [uv[0], uv[1]];
+                let origin = frame.world(uv);
+                let plane = k::Plane {
+                    point: origin,
+                    normal: frame.normal(),
+                };
+                let placement = Op::Place {
+                    origin,
+                    u: frame.u(),
+                    v: frame.v(),
+                };
+                (
+                    self.op(placement, &[&cutter.template], 0),
+                    Entry::Datum(plane, uv),
+                )
+            }
+        };
+        tool.and_then(|tool| self.check_member(stock, cutter, tool, entry))
+            .map_err(|e| entry.context(e))
+    }
+
+    fn check_member(
+        &self,
+        stock: &K::Shape,
+        cutter: &Cutter<K::Shape>,
+        tool: K::Shape,
+        entry: Entry,
+    ) -> Result<PlannedCut<K::Shape>> {
         let bounds = self.info(&tool)?.bbox;
-        let reach = (entry - bounds[1 - frame.side][frame.axis]).abs();
-        let depth = cutter.depth.nominal();
-        if reach + k::TOL.length < depth
-            || (matches!(cutter.depth, Depth::Blind(_)) && (reach - depth).abs() > k::TOL.length)
-        {
-            return Err(err("feature: cutter depth mismatch".into()));
+        if let Setup::Extreme(frame, offset) = cutter.setup {
+            let reach = (offset - bounds[1 - frame.side][frame.axis]).abs();
+            let depth = cutter.depth.nominal();
+            if reach + k::TOL.length < depth
+                || (matches!(cutter.depth, Depth::Blind(_))
+                    && (reach - depth).abs() > k::TOL.length)
+            {
+                return Err(err("feature: cutter depth mismatch".into()));
+            }
         }
-        let entrance = frame.plane(entry, 0.);
-        if !self.supported(&tool, stock, entrance)? {
-            return Err(invalid(
-                "feature crosses workplane boundary or existing opening; use cut",
-            ));
-        }
+        self.check_entry(
+            &tool,
+            stock,
+            entry,
+            "feature crosses workplane boundary or existing opening; use cut",
+        )?;
         let floor = match cutter.depth {
             Depth::Through(_) => None,
-            Depth::Blind(d) => Some(frame.plane(entry, d)),
+            Depth::Blind(d) => Some(entry.plane(d)),
         };
         let shoulder = match cutter.recess {
             Recess::None => None,
-            Recess::Counterbore(h) => Some(frame.plane(entry, h)),
+            Recess::Counterbore(h) => Some(entry.plane(h)),
             Recess::Countersink(h) => {
                 // On stepped stock the cone can end exactly at an exit.
                 // Require the smaller bore just beyond that section as well.
                 for offset in [h, h + k::TOL.length] {
                     self.charge(1)?;
-                    if !self.supported(&tool, stock, frame.plane(entry, offset))? {
+                    if !self.supported(&tool, stock, entry.plane(offset))? {
                         return Err(err("feature: missing countersink transition".into()));
                     }
                 }
@@ -195,7 +300,7 @@ impl<K: Kernel> Builder<'_, K> {
         Ok(PlannedCut {
             tool,
             bounds,
-            entry: entrance,
+            entry,
             floor,
             shoulder,
         })
@@ -212,33 +317,66 @@ impl<K: Kernel> Builder<'_, K> {
             if let [cut] = chunk {
                 // The stock may have changed since preflight. This also covers
                 // a lone trailing member of an otherwise disjoint batch.
-                if cuts.len() > 1 && !self.supported(&cut.tool, &stock, cut.entry)? {
-                    return Err(invalid("overlapping machining pattern"));
+                if cuts.len() > 1 {
+                    self.check_entry(
+                        &cut.tool,
+                        &stock,
+                        cut.entry,
+                        "overlapping machining pattern",
+                    )
+                    .map_err(|e| cut.entry.context(e))?;
                 }
-                stock = self.boolean(&stock, &cut.tool, Boolean::Cut, tag)?;
+                stock = self
+                    .boolean(&stock, &cut.tool, Boolean::Cut, tag)
+                    .map_err(|e| cut.entry.context(e))?;
             } else {
                 let tools = chunk.iter().map(|cut| &cut.tool).collect::<Vec<_>>();
                 let set = self.op(Op::Compound, &tools, 0)?;
                 stock = self.boolean(&stock, &set, Boolean::Cut, tag)?;
             }
             for cut in chunk {
-                cut.verify(self.kernel, &stock)?;
+                cut.verify(self.kernel, &stock)
+                    .map_err(|e| cut.entry.context(e))?;
             }
         }
         Ok(stock)
     }
 
     pub(super) fn machine(&self, c: &Call, stock: K::Shape, tag: u32) -> Result<K::Shape> {
-        let frame = Workplane::new(c.symbol("face", "top")?)?;
-        let summary = self.info(&stock)?;
-        let entry = summary.bbox[frame.side][frame.axis];
-        let depth = Depth::resolve(c, summary.size[frame.axis])?;
-        // The six axial workplanes use a common span and direction. Build and
-        // rotate once, then resolve every placement against the same input.
-        let cutter = self.cutter(c, frame, depth)?;
+        let (setup, span) = match c.args.get("face") {
+            // Internal bound value only. The language still binds face as a symbol.
+            Some(Value::Call(datum)) if datum.is_datum() => {
+                let frame = self.frames.required(datum)?;
+                if !matches!(c.args.get("depth"), Some(Value::Num(_))) {
+                    return Err(invalid(
+                        "datum machining requires an explicit numeric depth",
+                    ));
+                }
+                // A read-only occurrence gives a conservative depth limit along
+                // local -Z. Actual support and floors are checked per member.
+                let inv = frame.inverse();
+                let view = self.op(
+                    Op::Place {
+                        origin: inv.origin(),
+                        u: inv.u(),
+                        v: inv.v(),
+                    },
+                    &[&stock],
+                    0,
+                )?;
+                (Setup::Datum(frame), -self.info(&view)?.bbox[0][2])
+            }
+            _ => {
+                let frame = Workplane::new(c.symbol("face", "top")?)?;
+                let summary = self.info(&stock)?;
+                let offset = summary.bbox[frame.side][frame.axis];
+                (Setup::Extreme(frame, offset), summary.size[frame.axis])
+            }
+        };
+        let cutter = self.cutter(c, setup, Depth::resolve(c, span)?)?;
         let cuts = pattern(c.args.get("at"))?
             .into_iter()
-            .map(|uv| self.plan_cut(&stock, &cutter, entry, uv))
+            .map(|uv| self.plan_cut(&stock, &cutter, uv))
             .collect::<Result<Vec<_>>>()?;
         self.execute_cuts(stock, &cuts, tag)
     }
@@ -246,3 +384,6 @@ impl<K: Kernel> Builder<'_, K> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod datum_tests;

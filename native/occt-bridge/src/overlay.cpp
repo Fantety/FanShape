@@ -10,6 +10,30 @@
 #include <NCollection_List.hxx>
 #include <TopoDS_Compound.hxx>
 
+// A section through a solid can be fully covered even when buried in the
+// material. Keep only actual trimmed, outward faces at the requested entry.
+static TopoDS_Shape supportFaces(const TopoDS_Shape &stock, const gp_Pln &entry,
+                                 const Policy &policy) {
+  TopoDS_Compound land;
+  BRep_Builder builder;
+  builder.MakeCompound(land);
+  for (TopExp_Explorer it(stock, TopAbs_FACE); it.More(); it.Next()) {
+    const auto face = TopoDS::Face(it.Current());
+    const BRepAdaptor_Surface surface(face);
+    if (surface.GetType() != GeomAbs_Plane)
+      continue;
+    const auto plane = surface.Plane();
+    if (entry.Contains(plane.Location(), policy.length) &&
+        plane.Contains(entry.Location(), policy.length) &&
+        outwardNormal(face, plane).IsEqual(entry.Axis().Direction(),
+                                           policy.direction))
+      builder.Add(land, face);
+  }
+  check(TopExp_Explorer(land, TopAbs_FACE).More(), Status::Feature,
+        "no outward planar support at datum entry");
+  return land;
+}
+
 Data overlayQuery(Operation op, const TopoDS_Shape &first,
                   const TopoDS_Shape &second, const Data &args,
                   const Policy &policy, bool detailed) {
@@ -83,12 +107,23 @@ Data overlayQuery(Operation op, const TopoDS_Shape &first,
       check(found, Status::Feature, "missing floor or shoulder");
     }
   } else {
-    auto plane = BRepBuilderAPI_MakeFace(gp_Pln(point(0), axis(3))).Face();
+    const bool entry = op == Operation::verify_entry;
+    const gp_Pln sectionPlane(point(0), axis(3));
+    auto plane = BRepBuilderAPI_MakeFace(sectionPlane).Face();
     auto section = common(plane, first);
     double full = area(section);
     check(full > 0, Status::Feature, "empty tool section");
-    auto land = common(plane, second);
+    auto land = entry ? supportFaces(second, sectionPlane, policy)
+                      : common(plane, second);
     double covered = area(common(section, land));
+    if (entry) {
+      // Area tolerance must not hide a missing component of the footprint.
+      BRepAlgoAPI_Cut difference;
+      auto missing = overlay(difference, section, land);
+      check(covered > 0 && !TopExp_Explorer(missing, TopAbs_FACE).More() &&
+                std::abs(full - covered) <= policy.area + policy.relative * full,
+            Status::Feature, "incomplete planar support at datum entry");
+    }
     // Internal partitions of a coplanar support are not boundaries.
     auto perimeter = [](const TopoDS_Shape &region) {
       auto edges = indexOf(region, TopAbs_EDGE);
@@ -110,7 +145,8 @@ Data overlayQuery(Operation op, const TopoDS_Shape &first,
       check(gap.IsDone() && gap.Value() > policy.length, Status::Feature,
             "cutter touches or crosses the boundary; use cut");
     }
-    data = {full, covered};
+    if (!entry)
+      data = {full, covered};
   }
   return data;
 }

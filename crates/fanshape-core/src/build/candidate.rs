@@ -23,15 +23,8 @@ pub(crate) struct Candidate<S> {
     schedule: Schedule,
 }
 impl<S: Clone> Candidate<S> {
-    pub(crate) fn build<K: Kernel<Shape = S>>(
-        engine: &Engine<K>,
-        loader: &mut assets::Loader<'_, K>,
-        source: String,
-        radii: &[RadiusBinding],
-        start: &Timer,
-        profile: bool,
-    ) -> Result<(Design, Self)> {
-        let mut staged = Self {
+    pub(super) fn new(profile: bool) -> Self {
+        Self {
             assets: BTreeMap::new(),
             asset_report: BTreeMap::new(),
             timing: profile.then(|| profile::Build::new(0.)),
@@ -44,7 +37,18 @@ impl<S: Clone> Candidate<S> {
             readings: BTreeMap::new(),
             links: Links::new(),
             schedule: Schedule::default(),
-        };
+        }
+    }
+
+    pub(crate) fn build<K: Kernel<Shape = S>>(
+        engine: &Engine<K>,
+        loader: &mut assets::Loader<'_, K>,
+        source: String,
+        radii: &[RadiusBinding],
+        start: &Timer,
+        profile: bool,
+    ) -> Result<(Design, Self)> {
+        let mut staged = Self::new(profile);
         let mut geometry_ms = 0.;
         let d = fanshape_lang::compile_with_radii(source, radii, |binding, selector, ready| {
             let began = Timer::start(profile);
@@ -74,14 +78,24 @@ impl<S: Clone> Candidate<S> {
         if let Some(t) = &mut staged.timing {
             t.compile_ms = (start.ms() - geometry_ms).max(0.);
         }
+        staged.finish(engine, loader, d)
+    }
+
+    /// Complete the definition graph from this compilation's bound expressions.
+    pub(super) fn finish<K: Kernel<Shape = S>>(
+        mut self,
+        engine: &Engine<K>,
+        loader: &mut assets::Loader<'_, K>,
+        d: Design,
+    ) -> Result<(Design, Self)> {
         let roots = d
             .datums
             .values()
             .rev()
             .chain(d.instances.values())
             .chain(d.mates.iter().map(|(_, v)| v));
-        staged.extend(engine, loader, d.ready(), roots)?;
-        Ok((d, staged))
+        self.extend(engine, loader, d.ready(), roots)?;
+        Ok((d, self))
     }
 
     fn extend<'a, K: Kernel<Shape = S>>(

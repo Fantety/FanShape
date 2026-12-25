@@ -336,6 +336,11 @@ pub trait Kernel {
     fn closest(&self, a: &Self::Shape, b: &Self::Shape) -> Result<Closest>;
     fn path_info(&self, route: &SweepRoute, samples: usize) -> Result<PathInfo>;
     fn section(&self, s: &Self::Shape, point: Point3, normal: Vector3) -> Result<(usize, f64)>;
+    /// Require the full tool section inside trimmed planar faces of the stock
+    /// with the specified outward normal. A material section is not sufficient.
+    fn verify_entry(&self, _tool: &Self::Shape, _stock: &Self::Shape, _plane: Plane) -> Result<()> {
+        Err("planar entry verification is unavailable on this backend".into())
+    }
     /// Full section area of a tool and area covered by the stock on this plane.
     fn footprint(
         &self,

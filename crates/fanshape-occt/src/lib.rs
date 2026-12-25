@@ -516,6 +516,16 @@ impl Kernel for OcctKernel {
         let d = self.data(Operation::Section, &[s], &[p, n].concat())?;
         Ok((d[0] as _, d[1]))
     }
+    fn verify_entry(&self, tool: &Shape, stock: &Shape, plane: Plane) -> Result<()> {
+        self.call(
+            Operation::VerifyEntry,
+            &[tool, stock],
+            &[plane.point, plane.normal].concat(),
+            None,
+            0,
+        )
+        .map(|_| ())
+    }
     fn footprint(&self, tool: &Shape, stock: &Shape, plane: Plane) -> Result<(f64, f64)> {
         let d = self.data(
             Operation::Footprint,

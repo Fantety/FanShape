@@ -154,13 +154,17 @@ void dispatch(Reply *res, Operation op, const Shape *const *input, size_t n,
                   GeomAbs_Plane,
           Status::Feature, "expected planar region");
   }
+  if (op == Operation::verify_entry)
+    check(detailed && n == 2 && count == 6, Status::Feature,
+          "verify_entry expects a tool, stock and oriented plane");
   if (detailed && (op == Operation::add || op == Operation::cut ||
-                   op == Operation::intersect)) {
+                   op == Operation::intersect || op == Operation::verify_entry)) {
     for (size_t i = 0; i < 2; ++i) {
       auto &body = shape(i).body;
       auto solids = indexOf(body, TopAbs_SOLID);
       check(!solids.IsEmpty(), Status::Topology,
-            "boolean requires solid operands");
+            op == Operation::verify_entry ? "entry requires solid operands"
+                                          : "boolean requires solid operands");
       if (body.ShapeType() != TopAbs_SOLID)
         validateTopology(body, solids.Extent());
     }
@@ -380,7 +384,7 @@ void dispatch(Reply *res, Operation op, const Shape *const *input, size_t n,
   else if (op == Operation::thickness)
     data = thickness(shape(0).body, args, policy);
   else if (op == Operation::footprint || op == Operation::verify_cut ||
-           op == Operation::overlap) {
+           op == Operation::overlap || op == Operation::verify_entry) {
     data =
         overlayQuery(op, shape(0).body, shape(1).body, args, policy, detailed);
   } else if (op == Operation::read_reference) {

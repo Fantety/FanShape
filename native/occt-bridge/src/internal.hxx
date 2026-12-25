@@ -76,6 +76,15 @@ indexOf(const TopoDS_Shape &s, TopAbs_ShapeEnum kind) {
   return map;
 }
 
+// A mirrored plane can have a left-handed parametric basis. Face orientation
+// alone does not determine which way the solid's normal points.
+inline gp_Dir outwardNormal(const TopoDS_Face &face, const gp_Pln &plane) {
+  auto normal = plane.Axis().Direction();
+  if ((!plane.Direct()) != (face.Orientation() == TopAbs_REVERSED))
+    normal.Reverse();
+  return normal;
+}
+
 class BRepAlgoAPI_Algo;
 class BRepBuilderAPI_MakeShape;
 Shape history(BRepBuilderAPI_MakeShape &, const Shape &, unsigned,

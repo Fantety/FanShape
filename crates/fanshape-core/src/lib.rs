@@ -12,6 +12,7 @@ pub use presentation::Preview;
 mod profile;
 mod proximity;
 mod query;
+use build::candidate::Candidate;
 use profile::Timer;
 mod scene;
 pub use query::{
@@ -138,7 +139,18 @@ impl<K: Kernel> Engine<K> {
     ) -> Result<BuildReport> {
         let start = Timer::start(profile);
         let plan = acceptance::Plan::new(checks)?;
-        use build::candidate::Candidate;
+        let staged = Candidate::build(self, loader, source, radii, &start, profile)?;
+        self.finish_project(staged, loader, &start, profile, plan, radii)
+    }
+    fn finish_project(
+        &mut self,
+        staged: (fanshape_lang::Design, Candidate<K::Shape>),
+        loader: &assets::Loader<'_, K>,
+        start: &Timer,
+        profile: bool,
+        plan: acceptance::Plan<'_>,
+        radii: &[fanshape_lang::RadiusBinding],
+    ) -> Result<BuildReport> {
         let (
             d,
             Candidate {
@@ -153,7 +165,7 @@ impl<K: Kernel> Engine<K> {
                 readings,
                 ..
             },
-        ) = Candidate::build(self, loader, source, radii, &start, profile)?;
+        ) = staged;
         let refs = &d.assets;
         let mut leaves = BTreeMap::new();
         let datums = datum::named(&frames, &d.datums, &d.graph)?;
@@ -288,7 +300,7 @@ impl<K: Kernel> Engine<K> {
                 .map(|(name, p)| (name.clone(), p.solid.report().clone()))
                 .collect(),
         };
-        if (!checks.is_empty() || !radii.is_empty()) && !report.accepts(plan, radii, profile) {
+        if (!plan.is_empty() || !radii.is_empty()) && !report.accepts(plan, radii, profile) {
             return Err(Error::new("E_KERNEL", "incomplete candidate receipt"));
         }
         // Use this compilation's identities even when definition geometry was reused.
