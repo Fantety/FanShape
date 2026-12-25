@@ -55,7 +55,7 @@ Run `fanshape spec --topic NAME` without a model. The installed registry gives t
 | `assets` | Locked files, rigid groups, BOM, bundles, layout |
 | `design` | Requirements, design order, edit checks |
 | `parameters` | Expressions, file edits, rebuilds and profiling |
-| `profiles` | Datums, extrusion, revolve, loft, sweep |
+| `profiles` | Datums, extrusion, revolve, loft, sweep, function curves and surfaces |
 | `sketches` | Constraints, projection, regions and diagnosis |
 | `features` | Holes, slots, pockets, shells, fillets, chamfers |
 | `patterns` | Arrays, transforms, mirror and alignment |

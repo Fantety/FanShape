@@ -8,10 +8,32 @@ pub use bridge::{OcctKernel, Shape};
 use fanshape_kernel::*;
 use std::path::Path;
 
+fn encode_spline(v: &mut Vec<f64>, s: &Spline, axes: usize) -> Result<()> {
+    if s.fit.periodic.len() != axes || s.fit.intervals.len() != axes {
+        return Err("bad spline dimension".into());
+    }
+    let mut poles = 1;
+    for (&count, &periodic) in s.fit.intervals.iter().zip(&s.fit.periodic) {
+        if !(4..=4096).contains(&count) {
+            return Err("bad spline resolution".into());
+        }
+        poles *= count + if periodic { 0 } else { 3 };
+        v.extend([count as f64, periodic as u8 as f64]);
+    }
+    if poles != s.poles.len() {
+        return Err("bad spline control net".into());
+    }
+    v.extend(s.poles.iter().flatten().copied());
+    Ok(())
+}
 fn encode_segments(v: &mut Vec<f64>, p: &Point3, segs: &[Segment], path: bool) -> Result<()> {
     v.extend(p);
     for seg in segs {
         match seg {
+            Segment::Spline(s) => {
+                v.push(3.);
+                encode_spline(v, s, 1)?;
+            }
             Segment::Line(p) => {
                 v.push(0.);
                 v.extend(p)
@@ -78,6 +100,15 @@ impl Kernel for OcctKernel {
             Op::Sphere(r) => (Operation::Sphere, vec![*r]),
             Op::Torus(a, b) => (Operation::Torus, vec![*a, *b]),
             Op::Circle(r) => (Operation::Circle, vec![*r]),
+            Op::Surface {
+                spline,
+                cap,
+                thickness,
+            } => {
+                let mut v = vec![*cap as u8 as f64, thickness.unwrap_or_default()];
+                encode_spline(&mut v, spline, 2)?;
+                (Operation::FunctionSurface, v)
+            }
             Op::Perforate => (Operation::Perforate, vec![]),
             Op::Loft { ruled } => (Operation::Loft, vec![*ruled as u8 as f64]),
             Op::LoftRegions { ruled, loops } => (
@@ -100,7 +131,9 @@ impl Kernel for OcctKernel {
                 } else {
                     let conic = segs.iter().any(|s| matches!(s, Segment::Ellipse { .. }));
                     (
-                        if conic {
+                        if matches!(segs.as_slice(), [Segment::Spline(_)]) {
+                            Operation::SplineProfile
+                        } else if conic {
                             Operation::ConicProfile
                         } else {
                             Operation::Profile
@@ -438,13 +471,15 @@ impl Kernel for OcctKernel {
         let d = self.data(Operation::PathInfo, &[], &args)?;
         let n = r.spine.segments.len();
         let offset = 9 + n * 8;
+        let spline = matches!(r.spine.segments.as_slice(), [Segment::Spline(_)]);
+        let stride = if spline { 12 } else { 11 };
         if d[0] <= 0.
             || d[1] < 0.
             || (d[1] > 0.) != r.guide.is_some()
             || d[8] != n as f64
-            || d.len() < offset + 22
-            || !(d.len() - offset).is_multiple_of(11)
-            || d.len() > offset + 11 * (samples + 32 + 2 * 128)
+            || d.len() < offset + 2 * stride
+            || !(d.len() - offset).is_multiple_of(stride)
+            || d.len() > offset + stride * (samples + 32 + 2 * 128)
         {
             return Err("invalid path info layout".into());
         }
@@ -462,7 +497,7 @@ impl Kernel for OcctKernel {
         }
         let mut frames = Vec::new();
         let mut previous = -1.;
-        for row in d[offset..].as_chunks::<11>().0 {
+        for row in d[offset..].chunks_exact(stride) {
             let t = row[0];
             if !(0.0..=1.0).contains(&t) || t <= previous || (frames.is_empty() && t != 0.) {
                 return Err("invalid path sample".into());
@@ -474,6 +509,7 @@ impl Kernel for OcctKernel {
                 t,
                 frame,
                 roll_deg: row[10],
+                spline_curvature: row.get(11).copied(),
             });
         }
         if previous != 1. {

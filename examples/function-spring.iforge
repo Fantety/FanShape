@@ -1,0 +1,14 @@
+# Spring around a fluted post on a matching cam. All three follow the same design dimensions.
+param lobes = 5
+param radius = 6
+param pitch = 6
+param turns = 2
+let height = turns*pitch + 4
+let r(t) = radius + 0.8*cos(lobes*t)
+let foot(t) = (2*r(t)*cos(t),2*r(t)*sin(t))
+let wall(u,v) = (r(u+30*v)*cos(u),r(u+30*v)*sin(u),height*v)
+let wind(t) = ((radius+3)*cos(t),(radius+3)*sin(t),2+pitch*t/360)
+let route = path(wind,t=(0,360*turns))
+part cam = extrude(profile(foot,t=(0,360)),3,z0=-3) | hole(d=4)
+part post = surface(wall,u=(0,360),v=(0,1),cap=true)
+part coil = sweep(circle(0.8),route)

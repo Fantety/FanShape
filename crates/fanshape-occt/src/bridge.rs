@@ -202,6 +202,7 @@ impl OcctKernel {
                     3 => KernelErrorKind::Topology,
                     4 => KernelErrorKind::Boolean,
                     5 => KernelErrorKind::Feature,
+                    6 => KernelErrorKind::Budget,
                     _ => KernelErrorKind::Backend,
                 };
                 return Err(KernelError::new(kind, format!("{message} ({name})")));

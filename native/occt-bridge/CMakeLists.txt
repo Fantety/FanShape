@@ -23,6 +23,7 @@ add_library(forge_occt SHARED
   src/structure.cpp
   src/sections.cpp
   src/sweep.cpp
+  src/spline.cpp
   src/shell.cpp
 )
 target_compile_features(forge_occt PRIVATE cxx_std_17)

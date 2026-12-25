@@ -82,7 +82,7 @@ impl SourceGraph {
                 match &expr.kind {
                     Kind::Number(_) | Kind::Text(_) => (),
                     Kind::Name(n) => {
-                        if bindings.declared(n) {
+                        if bindings.declared(n) && !def.formals.contains(n) {
                             let alias = path.is_empty() && def.decl == "let";
                             edge(
                                 n,
@@ -117,6 +117,9 @@ impl SourceGraph {
                         ));
                     }
                     Kind::Call(n, args) => {
+                        if defs.get(n).is_some_and(|d| !d.formals.is_empty()) {
+                            edge(n, "depends_on", format!("{path}function"), expr.line);
+                        }
                         let op = registry::lookup(n);
                         for (i, (k, v)) in args.iter().enumerate() {
                             let p = op.and_then(|op| {

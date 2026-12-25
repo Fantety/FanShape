@@ -2,6 +2,16 @@
 
 Keep dimensions, names and comments meaningful. Parameterize the controlling feature first. Use `fanshape spec --topic profiles` or `--topic sketches` for exact signatures; check `requires exactly one of` before combining alternatives. Use semantic selectors such as `edges(from=mounts)` rather than transient IDs. For openings crossing the outer boundary use `cut`.
 
+## Function-driven geometry
+
+Prefer exact primitives when possible. Otherwise use a pure `let f(t)=...` or `let f(u,v)=...` with scalar inputs, captured numeric parameters and a scalar, XY or XYZ result. Trig uses degrees. Pass the function name, not an array of samples:
+
+- `profile(foot,t=(0,360))` makes an XY profile, closing with a line if necessary.
+- `path(wind,t=(0,720))` makes a sweep spine or guide. `closed=true` needs position and tangent agreement. Use the reported `twist` total to correct a residual frame rotation.
+- `surface(wall,u=(0,360),v=(0,1))` must enclose one solid. Use `cap=true` only for planar openings, or `thickness=1` to offset an open surface along the oriented normal (negative reverses it).
+
+Try the [spring and fluted post](../assets/examples/function-spring.iforge) with `eval function-spring.iforge --set pitch=7 --save revised.iforge --json`. Check `validation.coil.fits` and `validation.post.fits`. Optional `tol=0.01` mm targets sampled spline position error, not a continuous bound. Run `inspect revised.iforge --query '{"kind":"path","name":"route","min_radius":5}' --json`. For spline segments, an unresolved radius is not a pass. If a fit fails, check parameter ranges, degeneracy and frequency before changing tolerance. Discard rejected candidates; export and independently recheck the saved file.
+
 ## Frames and references
 
 Sketches, sections and joint endpoints use local coordinates. `place.frame` is a world pose or a local-to-world mapping. `datum_relative` uses base axes; `datum_align(local,target)` sets an initial pose, not a joint. Distinguish `space=part,owner=pin`, `space=instance,owner=mounted` and `space=world`. Relabeling a frame never transforms it. Resolve `datum_warnings`.

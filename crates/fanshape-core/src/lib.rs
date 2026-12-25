@@ -363,7 +363,8 @@ impl<K: Kernel> Engine<K> {
         }
         let validate = Timer::start(timing.is_some());
         let result =
-            ValidatedSolid::check(self.kernel.as_ref(), shape, local.report().feature_count);
+            ValidatedSolid::check(self.kernel.as_ref(), shape, local.report().feature_count)
+                .map(|s| s.with_fits(local.report().fits.clone()));
         if let Some(t) = timing {
             t.validation_ms += validate.ms();
         }
@@ -438,7 +439,8 @@ impl<K: Kernel> Engine<K> {
                             k,
                             p.solid.shape().clone(),
                             p.solid.report().feature_count,
-                        )?;
+                        )?
+                        .with_fits(p.solid.report().fits.clone());
                         if verified.summary() != p.solid.summary() {
                             return Err(Error::new(
                                 "E_MEASUREMENT",

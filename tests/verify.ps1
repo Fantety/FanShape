@@ -21,7 +21,7 @@ switch -CaseSensitive ($manifest.kind) {
 }
 foreach ($example in 'plate','shell-tray','twin-reducer','fixture','projected-cover','elliptic-aperture','elliptic-lug','elliptic-fixture',
     'indexing-lever','linear-stage','travel-window','relative_datums','bound_interfaces','locating-unit','paired-units','guided-rotor',
-    'tapered-elbow','clearance-route','incremental-base') { $required += "$examplePath/$example.iforge" }
+    'tapered-elbow','clearance-route','incremental-base','function-spring','function-ring','function-saddle') { $required += "$examplePath/$example.iforge" }
 $windows = [IO.Path]::DirectorySeparatorChar -eq '\'
 $exeName = if ($windows) { 'fanshape.exe' } else { 'fanshape' }
 $cli = $prefix + $exeName
@@ -116,6 +116,7 @@ try {
         if ($guide -match '\b(mcp|base_revision|structuredContent|tools/call)\b') { throw "Protocol instructions in CLI topic $topic" }
         if ($topic -eq 'design') { $designGuide = $guide -join "`n" }
         if ($topic -eq 'reference') { $referenceGuide = $guide -join "`n" }
+        if ($topic -eq 'profiles') { $functionGuide = $guide -join "`n" }
         if ($topic -eq 'paths') { $pathsGuide = $guide -join "`n" }
         if ($LASTEXITCODE -or !$guide) { throw "Missing topic guide: $topic" }
     }
@@ -208,6 +209,17 @@ try {
     Write-Host "STL verified: $verifiedMeshes/$($examples.Count); review: $($meshWarnings.Count) ($($meshWarnings -join ', '))"
     Write-Host "PASS design examples and STEP/BREP readback: $exchangeChecks/$($examples.Count*2) files"
     if ($manifest.kind -eq 'skill') {
+        if ($functionGuide -notmatch 'surface\(wall' -or $functionGuide -notmatch 'max_sample_error') { throw 'Missing function geometry guide' }
+        $spring = Invoke-ForgeCheck @('eval','function-spring.iforge','--set','pitch=7','--save','spring-edit.iforge')
+        $routeQuery = '{"kind":"path","name":"route","min_radius":5}'
+        if ($windows -and ($PSVersionTable.PSVersion -lt [version]'7.3' -or $PSNativeCommandArgumentPassing -eq 'Legacy')) { $routeQuery = $routeQuery.Replace('"','\"') }
+        $route = Invoke-ForgeCheck @('inspect','spring-edit.iforge','--query',$routeQuery)
+        if ($spring.validation.post.fits[0].kind -ne 'surface' -or $spring.validation.cam.fits[0].kind -ne 'profile' -or
+            $route.segments[0].type -ne 'spline' -or $route.unresolved_segments.Count -ne 1 -or
+            [math]::Abs($route.segments[0].end[2]-16) -gt 1e-6) { throw 'Skill function replay mismatch' }
+        $badFunction = & $exe eval spring-edit.iforge --set turns=0 --save invalid-spring.iforge --json
+        if (!$LASTEXITCODE -or !($badFunction | ConvertFrom-Json).error -or (Test-Path -LiteralPath 'invalid-spring.iforge')) { throw 'Bad function edit committed' }
+        Write-Host 'PASS function geometry: CLI discovery, fit evidence, parameter propagation, recovery'
         # Do not start a service, even as a verifier. Read back each saved file with a new CLI invocation.
         $fragment = [regex]::Match((Get-Content -Raw -Encoding UTF8 "$Package/references/editing.md"), '(?ms)^```text\r?\n(.*?)^```')
         if (!$fragment.Success) { throw 'Missing file edit example' }
@@ -366,6 +378,40 @@ try {
         if (!$readback.verified -or $readback.solids -ne 2) { throw "Invalid patch delivery: $file" }
     }
     Write-Host 'PASS incremental MCP: conflicts, recovery, shared occurrences, cold edits, STEP/BREP'
+
+    # Independent function session. Read the shipped source itself, not a CLI save or state.
+    $springCode = Get-Content -LiteralPath "$Package/examples/function-spring.iforge" -Raw -Encoding UTF8
+    $springCalls = @(
+        @{name='inspect';arguments=@{topic='profiles'}}
+        @{name='eval';arguments=@{code=$springCode}}
+        @{name='eval';arguments=@{set=@{pitch=7}}}
+        @{name='eval';arguments=@{set=@{turns=0}}}
+        @{name='inspect';arguments=@{query=@{kind='path';name='route';min_radius=5}}}
+        @{name='export';arguments=@{paths=@('function-edit.step','function-edit.brep')}}
+        @{name='inspect';arguments=@{file='function-edit.step';query=@{kind='export';compare=@{}}}}
+        @{name='inspect';arguments=@{file='function-edit.brep';query=@{kind='export';compare=@{}}}}
+    )
+    $functionBatch = @($messages[0],$messages[1])
+    foreach ($call in $springCalls) {
+        $functionBatch += (@{jsonrpc='2.0';method='tools/call';id=$functionBatch.Count;params=$call} | ConvertTo-Json -Depth 10 -Compress)
+    }
+    $functionReplies = @($functionBatch | & $exe mcp | ForEach-Object { $_ | ConvertFrom-Json })
+    if ($LASTEXITCODE -or $functionReplies.Count -ne 9) { throw 'Incomplete function session' }
+    foreach ($n in 1..8) {
+        $reply = $functionReplies[$n]
+        if ($reply.id -ne ($n+1) -or $reply.error -or $reply.result.isError -ne ($n -eq 4)) { throw "Unexpected function reply $n : $($reply.result.content[0].text)" }
+    }
+    $route = $functionReplies[5].result.structuredContent
+    if ($functionReplies[1].result.structuredContent.spec -notmatch 'surface\(wall' -or
+        $functionReplies[2].result.structuredContent.validation.cam.fits[0].kind -ne 'profile' -or
+        $functionReplies[3].result.structuredContent.validation.post.fits[0].kind -ne 'surface' -or
+        $functionReplies[4].result.structuredContent.state_changed -ne $false -or $route.revision -ne 2 -or
+        $route.segments[0].type -ne 'spline' -or $route.unresolved_segments.Count -ne 1 -or
+        [math]::Abs($route.segments[0].end[2]-16) -gt 1e-6 -or
+        !$functionReplies[7].result.structuredContent.verified -or !$functionReplies[8].result.structuredContent.verified) {
+        throw 'Function geometry: discovery, replay, rollback or delivery mismatch'
+    }
+    Write-Host 'PASS function geometry: MCP discovery, fit evidence, rollback and STEP/BREP'
 
     $referenceCase = [regex]::Match($agentDoc, '(?ms)^<!-- reference-checks -->\r?\n```jsonl\r?\n(.*?)^```')
     if (!$referenceGuide -or !$referenceCase.Success) { throw 'Missing reference guide or walkthrough' }

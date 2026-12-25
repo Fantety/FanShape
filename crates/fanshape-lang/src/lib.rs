@@ -3,7 +3,9 @@ pub use assets::{Asset, assets};
 mod dimensions;
 #[doc(hidden)]
 pub use dimensions::{RadiusBinding, Ready};
+mod function;
 mod parser;
+pub use function::Function;
 pub use parser::patch::{Edit, PatchMap, apply_patch, source_declaration};
 mod registry;
 mod schedule;
@@ -152,6 +154,7 @@ pub fn invalid(s: impl Into<String>) -> Error {
 }
 #[derive(Debug, Clone, PartialEq)]
 pub enum Value {
+    Function(Arc<Function>),
     Text(String),
     Num(f64),
     Symbol(String),
@@ -285,6 +288,7 @@ pub fn set(source: &str, changes: &Params) -> Result<String> {
     Ok(text)
 }
 struct Graph<'a> {
+    function_budget: usize,
     defs: &'a BTreeMap<String, Def>,
     radii: BTreeMap<&'a str, &'a RadiusBinding>,
     driven: bool,
@@ -325,6 +329,7 @@ impl<'a> Graph<'a> {
             .collect();
         Self {
             defs,
+            function_budget: 1_048_576,
             radii: BTreeMap::new(),
             driven: false,
             vector_names,
@@ -358,7 +363,13 @@ impl<'a> Graph<'a> {
                 format!("circular dependency: {key}"),
             ));
         }
-        let v = self.eval(&def.expr)?;
+        let v = if def.formals.is_empty() {
+            self.eval(&def.expr)?
+        } else {
+            let f = Function::compile(self, key, def).map_err(|e| e.at(def.line, key))?;
+            self.charge_math(f.cost())?;
+            Value::Function(Arc::new(f))
+        };
         self.active.remove(key);
         self.done.insert(key.into(), v.clone());
         Ok(v)
@@ -401,14 +412,7 @@ impl<'a> Graph<'a> {
             Kind::Binary(op, a, b) => {
                 let a = self.eval(a)?.num()?;
                 let b = self.eval(b)?.num()?;
-                finite(match op {
-                    '+' => a + b,
-                    '-' => a - b,
-                    '*' => a * b,
-                    '/' => a / b,
-                    '^' => a.powf(b),
-                    _ => unreachable!(),
-                })
+                finite(function::binary(*op, a, b))
             }
             Kind::Call(n, args) => self.call(n, args, e.line, None),
         }
@@ -451,7 +455,7 @@ impl<'a> Graph<'a> {
         input: Option<Value>,
         ready: &mut BTreeMap<usize, Value>,
     ) -> Result<Value> {
-        if matches!(n, "sin" | "cos" | "tan" | "abs" | "min" | "max" | "sqrt") {
+        if function::builtin(n) || self.defs.get(n).is_some_and(|d| !d.formals.is_empty()) {
             if input.is_some() || args.iter().any(|(k, _)| !k.is_empty()) {
                 return Err(invalid("positional math arguments only"));
             }
@@ -459,15 +463,24 @@ impl<'a> Graph<'a> {
                 .iter()
                 .map(|(_, a)| self.eval(a)?.num())
                 .collect::<Result<Vec<_>>>()?;
-            return finite(match (n, v.as_slice()) {
-                ("sin", [x]) => x.to_radians().sin(),
-                ("cos", [x]) => x.to_radians().cos(),
-                ("tan", [x]) => x.to_radians().tan(),
-                ("abs", [x]) => x.abs(),
-                ("sqrt", [x]) => x.sqrt(),
-                ("min", [x, y]) => x.min(*y),
-                ("max", [x, y]) => x.max(*y),
-                _ => return Err(invalid("invalid math argument count")),
+            if function::builtin(n) {
+                return finite(function::math(n, &v)?);
+            }
+            let Value::Function(f) = self.resolve(n)? else {
+                unreachable!()
+            };
+            self.charge_math(f.cost())?;
+            let point = f.evaluate(&v)?;
+            return Ok(if f.dimension() == 1 {
+                Value::Num(point[0])
+            } else {
+                Value::List(Arc::new(
+                    point[..f.dimension()]
+                        .iter()
+                        .copied()
+                        .map(Value::Num)
+                        .collect(),
+                ))
             });
         }
         let op = registry::lookup(n).ok_or_else(|| invalid(format!("unknown operation: {n}")))?;
@@ -555,6 +568,9 @@ impl<'a> Graph<'a> {
             mapped.insert(key.into(), v);
         }
         op.check(&mapped).map_err(|e| e.at(line, n))?;
+        if matches!(n, "profile" | "path" | "surface") {
+            function::check_geometry(n, &mapped).map_err(|e| e.at(line, n))?;
+        }
         if n.starts_with("mate_") {
             let has = |key: &str| mapped.contains_key(key);
             if has("fa") || has("fb") {

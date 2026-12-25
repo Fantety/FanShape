@@ -212,7 +212,8 @@ impl<S: Clone> Candidate<S> {
                 let validate = Timer::start(profile);
                 let line = expr.call()?.line;
                 let solid = ValidatedSolid::check(engine.kernel.as_ref(), shape, b.cache.count)
-                    .map_err(|e| e.at(line, name))?;
+                    .map_err(|e| e.at(line, name))?
+                    .with_fits(b.cache.fits.into_inner());
                 let validation_ms = validate.ms();
                 let hits = b.cache.reused;
                 rebuilt.push(name.clone());

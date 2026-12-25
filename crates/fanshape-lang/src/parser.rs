@@ -18,6 +18,7 @@ pub enum Kind {
     Call(String, Vec<(String, Expr)>),
 }
 pub struct Def {
+    pub formals: Vec<String>,
     pub start: usize,
     pub line: usize,
     pub decl: String,
@@ -299,11 +300,30 @@ impl<'a> Parser<'a> {
             ));
         }
         let name = self.name()?;
+        let mut formals = Vec::new();
+        if decl == "let" && self.eat("(") {
+            if registry::lookup(&name).is_some() || function::builtin(&name) || name == "pi" {
+                return Err(Error::parse(
+                    line,
+                    format!("cannot redefine built-in {name}"),
+                ));
+            }
+            formals.push(self.name()?);
+            if self.eat(",") {
+                let second = self.name()?;
+                if second == formals[0] {
+                    return Err(Error::parse(line, "duplicate function parameter"));
+                }
+                formals.push(second);
+            }
+            self.need(")")?;
+        }
         self.need("=")?;
         let expr = self.expr(0)?;
         Ok((
             name,
             Def {
+                formals,
                 start,
                 decl,
                 expr,

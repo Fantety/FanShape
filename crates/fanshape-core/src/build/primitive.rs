@@ -41,6 +41,7 @@ impl<K: Kernel> Builder<'_, K> {
                     0,
                 )?
             }
+            "surface" => self.function_surface(c)?,
             "sweep" => self.sweep(c)?,
             "loft" => self.loft(c)?,
             "extrude" => {

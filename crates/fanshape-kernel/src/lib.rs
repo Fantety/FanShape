@@ -59,7 +59,27 @@ pub struct MeasurementReport {
     pub refinement_order: u32,
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct FitReport {
+    pub function: String,
+    pub kind: String,
+    pub tol: f64,
+    pub max_sample_error: f64,
+    pub samples: usize,
+    pub intervals: Vec<usize>,
+    pub periodic: Vec<bool>,
+    pub closed: bool,
+}
+/// Cubic, uniform knots. Open axes are clamped; periodic axes omit duplicate poles.
+/// For a tensor product, U is the fastest varying index.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Spline {
+    pub poles: Vec<Point3>,
+    pub fit: FitReport,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct ValidationReport {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fits: Vec<FitReport>,
     pub measurement: MeasurementReport,
     pub self_intersection_checked: bool,
     pub feature_count: usize,
@@ -139,6 +159,7 @@ pub struct Edge {
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Segment {
+    Spline(Box<Spline>),
     Line(Point3),
     Arc(Point3, Point3),
     /// Local XY ellipse, major axis angle and signed parametric interval in radians.
@@ -157,7 +178,7 @@ pub enum Boolean {
     Cut,
     Intersect,
 }
-/// A connected chain of lines and three-point arcs. Closed chains repeat the start.
+/// A tangent line/arc chain or a single fitted cubic. Closed paths return to the start.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SweepPath {
     pub start: Point3,
@@ -180,6 +201,7 @@ pub struct PathSpan {
     pub end: Point3,
 }
 pub struct PathFrame {
+    pub spline_curvature: Option<f64>,
     pub t: f64,
     pub frame: geometry::Frame,
     pub roll_deg: f64,
@@ -200,6 +222,11 @@ pub enum Op {
     Torus(f64, f64),
     Circle(f64),
     Profile(Point3, Vec<Segment>),
+    Surface {
+        spline: Box<Spline>,
+        cap: bool,
+        thickness: Option<f64>,
+    },
     Perforate,
     Sweep {
         start: Point3,

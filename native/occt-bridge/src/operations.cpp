@@ -186,6 +186,10 @@ void dispatch(Reply *res, Operation op, const Shape *const *input, size_t n,
     s = BRepPrimAPI_MakeSphere(v(0)).Shape();
   else if (op == Operation::torus)
     s = BRepPrimAPI_MakeTorus(v(0), v(1)).Shape();
+  else if (op == Operation::spline_profile)
+    s = splineProfile(args, policy);
+  else if (op == Operation::function_surface)
+    s = functionSurface(args, policy);
   else if (op == Operation::circle) {
     BRepBuilderAPI_MakeWire wire(
         BRepBuilderAPI_MakeEdge(gp_Circ(gp::XOY(), v(0))).Edge());

@@ -11,6 +11,7 @@ pub(crate) struct Node<S> {
     after: BTreeMap<String, u32>,
     subtree: usize,
     cost: usize,
+    fits: Vec<k::FitReport>,
 }
 const LIMIT: usize = 64;
 pub(crate) struct FeatureCache<'a, S> {
@@ -18,6 +19,7 @@ pub(crate) struct FeatureCache<'a, S> {
     pub profile: Option<&'a mut crate::profile::Features>,
     pub nodes: Vec<Node<S>>,
     pub reused: usize,
+    pub fits: std::cell::RefCell<Vec<k::FitReport>>,
     pub count: usize,
     // Actual support-based translations in execution order, including reused
     // operations. Never infer these shifts from the final, possibly rotated box.
@@ -31,6 +33,7 @@ impl<'a, S> FeatureCache<'a, S> {
             profile: None,
             nodes: Vec::new(),
             reused: 0,
+            fits: Default::default(),
             count: 0,
             alignments: vec![],
             pending_alignment: None,
@@ -73,6 +76,7 @@ impl<K: Kernel> Builder<'_, K> {
             // Charge the same logical cost so a committed model can always be
             // replayed by a fresh worker under the same budget.
             self.charge(node.cost)?;
+            self.cache.fits.borrow_mut().extend_from_slice(&node.fits);
             self.tags.clone_from(&node.after);
             self.cache.count += node.subtree;
             if self.cache.count > 4096 {
@@ -89,6 +93,7 @@ impl<K: Kernel> Builder<'_, K> {
         }
         self.charge(1)?;
         let before = (start < LIMIT).then(|| self.tags.clone());
+        let fit_start = self.cache.fits.borrow().len();
         let result = self.execute(c).map_err(|e| e.at(c.line, &c.name))?;
         let alignment = self.cache.pending_alignment.take();
         self.cache.alignments.extend(alignment);
@@ -105,6 +110,7 @@ impl<K: Kernel> Builder<'_, K> {
                 after: self.tags.clone(),
                 subtree: self.cache.count - start,
                 cost: budget - self.budget.get(),
+                fits: self.cache.fits.borrow()[fit_start..].to_vec(),
             });
         }
         Ok(result)

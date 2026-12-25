@@ -1,4 +1,5 @@
 #include "internal.hxx"
+#include "spline_travel.hxx"
 #include <BRepAdaptor_Curve.hxx>
 #include <BRepAdaptor_Surface.hxx>
 #include <BRepBndLib.hxx>
@@ -32,15 +33,18 @@ struct Span {
   BRepAdaptor_Curve curve;
   double begin, length, angle;
   gp_Dir x;
+  std::shared_ptr<SplineTravel> travel;
+  double curvatureBound() const { return travel ? travel->bound : angle / length; }
   double fraction(double s) const {
     return std::clamp((s - begin) / length, 0., 1.);
   }
   gp_Dir transport(double f) const {
+    if (travel) return travel->transport(f * length);
     return angle ? x.Rotated(curve.Circle().Axis(), angle * f) : x;
   }
   gp_Pnt sample(double s, gp_Vec &tangent) const {
     gp_Pnt pos;
-    curve.D1(curve.FirstParameter() + fraction(s) *
+    curve.D1(travel ? travel->parameter(fraction(s) * length) : curve.FirstParameter() + fraction(s) *
                  (curve.LastParameter() - curve.FirstParameter()), pos, tangent);
     tangent.Normalize();
     return pos;
@@ -70,8 +74,15 @@ struct Spine {
     }
     return false;
   }
-  void breaks(std::set<double> &cuts) const {
+  void breaks(std::set<double> &cuts, bool includeKnots = false) const {
     for (const auto &span : spans) {
+      if (span.travel && includeKnots) {
+        for (double s : span.travel->knots) {
+          const auto t = s / length;
+          const auto next = cuts.lower_bound(t - 1.e-12);
+          if (next == cuts.end() || *next > t + 1.e-12) cuts.insert(t);
+        }
+      }
       const auto t = span.begin / length;
       const auto next = cuts.lower_bound(t - 1.e-14);
       if (next == cuts.end() || *next > t + 1.e-14)
@@ -103,12 +114,18 @@ Spine readPath(const Data &args, size_t &i, gp_Vec x, bool closed,
   Spine spine;
   while (spine.spans.size() < n && (!legacy || i < args.size())) {
     const double kind = args.at(i++);
-    check(kind == 0 || kind == 1, Status::Feature, "expected line or arc");
-    auto next = point();
-    check(last.Distance(next) > p.length, Status::Feature,
+    check(kind == 0 || kind == 1 || (kind == 3 && spine.spans.empty() && (legacy || n == 1)),
+          Status::Feature, "expected line, arc or a single function path");
+    auto next = kind == 3 ? start : point();
+    check(kind == 3 || last.Distance(next) > p.length, Status::Feature,
           "zero length path segment");
     TopoDS_Edge edge;
-    if (kind) {
+    if (kind == 3) {
+      edge = splineEdge(args, i, start, p);
+      check(!legacy || i == args.size(), "trailing spline path data");
+      BRepAdaptor_Curve c(edge);
+      next = c.Value(c.LastParameter());
+    } else if (kind) {
       auto end = point();
       check(next.Distance(end) > p.length && last.Distance(end) > p.length,
             Status::Feature, "coincident path arc points");
@@ -136,8 +153,13 @@ Spine readPath(const Data &args, size_t &i, gp_Vec x, bool closed,
     }
     double range = curve.LastParameter() - curve.FirstParameter();
     spine.spans.push_back({curve, spine.length, tangent.Magnitude() * range,
-                           kind ? range : 0., gp_Ax3(last, z, gp_Dir(x)).XDirection()});
-    const auto &span = spine.spans.back();
+                           kind == 1 ? range : 0., gp_Ax3(last, z, gp_Dir(x)).XDirection(), {}});
+    auto &span = spine.spans.back();
+    if (kind == 3) {
+      span.travel = std::make_shared<SplineTravel>(curve, span.x);
+      span.length = span.travel->total();
+      check(span.length > p.length, Status::Feature, "degenerate spline path");
+    }
     spine.length += span.length;
     x = gp_Vec(span.transport(1.));
     curve.D1(curve.LastParameter(), pos, tangent);
@@ -198,13 +220,13 @@ struct Route {
   bool resolved(double a, double b) const {
     const auto mid = (a + b) * .5, h = (b - a) * .5;
     const auto &span = spine.at(mid);
-    double turn = spine.length * span.angle / span.length;
+    double turn = spine.length * span.curvatureBound();
     if (h * (turn + std::abs(twist)) > .6)
       return false;
     if (!guide.length)
       return true;
     const auto &rail = guide.at(mid);
-    const double bend = guide.length * rail.angle / rail.length;
+    const double bend = guide.length * rail.curvatureBound();
     if (h * bend > .6)
       return false;
     gp_Vec t, u;
@@ -220,12 +242,13 @@ struct Route {
 // The starting vertex and traversal order carry correspondence, even when
 // a rotation by a symmetry angle would make a nearest-point match ambiguous.
 struct Arc {
-  std::array<gp_Pnt, 3> poles;
+  std::array<gp_Pnt, 4> poles;
   double weight, angle;
-  int size() const { return angle == 0 ? 2 : 3; }
+  bool cubic = false;
+  int size() const { return cubic ? 4 : angle == 0 ? 2 : 3; }
 };
 using Loop = std::vector<Arc>;
-Loop profileLoop(const TopoDS_Face &face, const Policy &p) {
+Loop profileLoop(const TopoDS_Face &face, const Policy &p, int intervals) {
   localXY(face, p);
   check(indexOf(face, TopAbs_WIRE).Extent() == 1, Status::Feature,
         "expected one boundary per sweep track");
@@ -244,8 +267,24 @@ Loop profileLoop(const TopoDS_Face &face, const Policy &p) {
       loop.push_back({{curve.Value(a), curve.Value(b), {}}, 1., 0.});
       continue;
     }
+    if (type == GeomAbs_BSplineCurve) {
+      // Every fitted section uses dyadic uniform knots. The finest grid is
+      // the union of all station knots. Hermite-to-Bezier is exact per span.
+      check(intervals > 0 && curve.Degree() == 3 && !curve.IsRational(),
+            Status::Feature, "expected a cubic function section");
+      const double h = (b - a) / intervals;
+      for (int j = 0; j < intervals; ++j) {
+        gp_Pnt left, right;
+        gp_Vec d0, d1;
+        curve.D1(a + j*h, left, d0);
+        curve.D1(a + (j + 1)*h, right, d1);
+        loop.push_back({{left, left.Translated(d0 * (h/3.)),
+                          right.Translated(d1 * (-h/3.)), right}, 1., 0., true});
+      }
+      continue;
+    }
     check(type == GeomAbs_Circle || type == GeomAbs_Ellipse, Status::Feature,
-          "sweep supports lines, circular and elliptic arcs");
+          "sweep supports lines, conics and fitted cubic sections");
     auto center = type == GeomAbs_Circle ? curve.Circle().Location()
                                           : curve.Ellipse().Location();
     const int pieces = std::max(1, int(std::ceil(std::abs(b - a) * 2 / pi - 1.e-12)));
@@ -303,6 +342,19 @@ struct Panel {
   // the complete patch: convex hull in V, quadratic numerator minimum in U.
   bool clearsBend(const Span &span, const NCollection_Array2<gp_Pnt> &poles,
                   double weight, double a, double b) const {
+    if (span.travel) {
+      for (double t : {a, (a+b)*.5, b}) {
+        gp_Vec tangent;
+        const double s = t * route.spine.length;
+        const auto center = span.sample(s, tangent);
+        const auto bend = span.travel->bend(s);
+        for (int k = 1; k <= poles.UpperRow(); ++k) {
+          for (int j = 1; j <= poles.UpperCol(); ++j)
+            if (gp_Vec(center, poles(k, j)).Dot(bend) >= 1 - route.p.direction) return false;
+        }
+      }
+      return true;
+    }
     if (!span.angle)
       return true;
     auto center = span.curve.Circle().Location();
@@ -315,6 +367,8 @@ struct Panel {
         };
         const double left = gap(1), right = gap(poles.UpperRow());
         if (!(left > 0 && right > 0))
+          return false;
+        if (poles.UpperRow() == 4 && (gap(2) <= 0 || gap(3) <= 0))
           return false;
         if (poles.UpperRow() == 3 && gap(2) * weight <= -std::sqrt(left * right))
           return false;
@@ -333,7 +387,7 @@ struct Panel {
     };
     if (!route.resolved(a, b))
       return split();
-    check(budget >= from.size(), Status::Feature, "sweep panel budget exceeded");
+    check(budget >= from.size(), Status::Budget, "sweep panel budget exceeded");
     static const auto inverse = interpolation();
     std::array<gp_Ax3, 2 * degree + 1> frames;
     auto at = [&](int j) {
@@ -485,9 +539,17 @@ static Route readRoute(const Data &args, const Policy &p) {
   for (size_t j = 1; j < n; ++j)
     check((ts[j] - ts[j - 1]) * route.spine.length > p.length,
           Status::Feature, "stations are reversed or too close");
-  if (route.closed)
-    check(route.frame(0).XDirection().IsEqual(route.frame(1).XDirection(), p.direction),
-          Status::Feature, "closed path has residual seam rotation");
+  if (route.closed) {
+    const auto start = route.frame(0), end = route.frame(1);
+    if (!start.XDirection().IsEqual(end.XDirection(), p.direction)) {
+      double delta = end.XDirection().AngleWithRef(start.XDirection(), start.Direction());
+      double total = (route.twist + delta) * 180 / pi;
+      if (std::abs(total) > 1440.) total -= std::copysign(360., total);
+      throw BridgeError(Status::Feature, "closed path has residual seam rotation " +
+                        std::to_string(-delta * 180 / pi) + " degrees; use twist=" +
+                        std::to_string(total));
+    }
+  }
   return route;
 }
 
@@ -505,7 +567,8 @@ Data pathInfo(const Data &args, const Policy &p) {
   auto xyz = [&](const auto &v) { out.insert(out.end(), {v.X(), v.Y(), v.Z()}); };
   for (const auto &span : spine.spans) {
     out.push_back(span.length);
-    out.push_back(span.angle ? span.curve.Circle().Radius() : 0.);
+    out.push_back(span.travel && span.travel->curvature > 1.e-14 ? 1. / span.travel->curvature :
+                  span.angle ? span.curve.Circle().Radius() : 0.);
     xyz(span.curve.Value(span.curve.FirstParameter()));
     xyz(span.curve.Value(span.curve.LastParameter()));
   }
@@ -529,6 +592,8 @@ Data pathInfo(const Data &args, const Policy &p) {
     const gp_Vec ref(span.transport(span.fraction(t * spine.length)));
     const gp_Vec x(f.XDirection());
     out.push_back(std::atan2(ref.Crossed(x).Dot(gp_Vec(f.Direction())), ref.Dot(x)) * 180 / pi);
+    if (span.travel)
+      out.push_back(span.travel->bend(t * spine.length).Magnitude());
   }
   return out;
 }
@@ -563,13 +628,23 @@ TopoDS_Shape guidedSweep(const std::vector<TopoDS_Face> &faces, const Data &args
   // Station positions take precedence over roundoff at analytic joins.
   std::set<double> cuts(ts.begin(), ts.end());
   cuts.insert(1.);
-  route.spine.breaks(cuts);
-  route.guide.breaks(cuts);
+  route.spine.breaks(cuts, true);
+  route.guide.breaks(cuts, true);
   size_t budget = 2048;
   auto track = [&](size_t j, TrackBoundary *boundary) {
     std::vector<Loop> rows;
+    int intervals = 0;
     for (size_t k = j; k < faces.size(); k += width) {
-      auto loop = profileLoop(faces[k], p);
+      for (TopExp_Explorer it(faces[k], TopAbs_EDGE); it.More(); it.Next()) {
+        BRepAdaptor_Curve c(TopoDS::Edge(it.Current()));
+        if (c.GetType() == GeomAbs_BSplineCurve)
+          intervals = std::max(intervals, c.BSpline()->NbKnots() - 1);
+      }
+    }
+    check(size_t(intervals) * (cuts.size() - 1) <= budget, Status::Budget,
+          "sweep panel budget exceeded");
+    for (size_t k = j; k < faces.size(); k += width) {
+      auto loop = profileLoop(faces[k], p, intervals);
       if (!rows.empty()) {
         const auto &before = rows.back();
         check(loop.size() == before.size(), Status::Feature,

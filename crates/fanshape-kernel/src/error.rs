@@ -6,6 +6,7 @@ pub enum KernelErrorKind {
     Topology,
     Boolean,
     Feature,
+    Budget,
 }
 
 #[derive(Debug, Clone)]

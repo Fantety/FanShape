@@ -1,0 +1,5 @@
+# A saddle with signed normal thickness. The specified surface remains one side.
+param bow = 3
+param wall = 1.2
+let panel(u,v) = (u,v,bow*((u/18)^2-(v/12)^2))
+part saddle = surface(panel,u=(-18,18),v=(-12,12),thickness=wall)

@@ -24,6 +24,7 @@ fn receipt(t: f64) -> BuildReport {
         edges: 12,
     };
     let validation = ValidationReport {
+        fits: vec![],
         measurement: MeasurementReport {
             volume_error: 0.,
             area_error: 0.,

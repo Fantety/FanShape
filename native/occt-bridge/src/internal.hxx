@@ -28,6 +28,9 @@ struct Shape {
   std::shared_ptr<const Catalog> catalog;
 };
 using Data = std::vector<double>;
+TopoDS_Edge splineEdge(const Data &, size_t &, const gp_Pnt &, const Policy &);
+TopoDS_Face splineProfile(const Data &, const Policy &);
+TopoDS_Shape functionSurface(const Data &, const Policy &);
 Data readReference(Shape &, const char *, bool);
 Data referenceMember(const Shape &, double, Shape &);
 
@@ -38,7 +41,8 @@ enum class Status : unsigned {
   Measurement = 2,
   Topology = 3,
   Boolean = 4,
-  Feature = 5
+  Feature = 5,
+  Budget = 6
 };
 class BridgeError final : public std::runtime_error {
   static const char *prefix(Status code) {
@@ -49,6 +53,8 @@ class BridgeError final : public std::runtime_error {
       return "topology: ";
     case Status::Boolean:
       return "boolean: ";
+    case Status::Budget:
+      return "budget: ";
     case Status::Feature:
       return "feature: ";
     default:

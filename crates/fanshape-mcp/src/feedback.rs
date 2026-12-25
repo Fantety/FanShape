@@ -257,6 +257,16 @@ pub(super) fn build(data: &Value) -> String {
                 "\n{name} {} mm {volume:.6} mm³",
                 vector(&part["size"])
             ));
+            if let Some(fits) = data["validation"][name]["fits"].as_array() {
+                let max = fits
+                    .iter()
+                    .filter_map(|f| f["max_sample_error"].as_f64())
+                    .fold(0_f64, f64::max);
+                text.push_str(&format!(
+                    "; {} spline fit(s), max sampled error {max:.3e} mm",
+                    fits.len()
+                ));
+            }
             if data.get("assembly").is_some() && part["centroid"].is_array() {
                 text.push_str(&format!(" center={} mm", vector(&part["centroid"])));
             }
@@ -487,9 +497,14 @@ pub(super) fn inspect(data: &Value) -> Option<String> {
     }
     if data["mode"] == "path" {
         return Some(format!(
-            "{} mm, {} segments, min bend radius={} mm (null: straight). Required radius={} (null: not checked); failures {}, unresolved {}. Neighbor pairs: {} requested, {} failed, {} unresolved. See structuredContent for discrete design frames, not measured sections.",
+            "{} mm, {} segments, {}min bend radius={} mm (null: straight). Required radius={} (null: not checked); failures {}, unresolved {}. Neighbor pairs: {} requested, {} failed, {} unresolved. See structuredContent for discrete design frames, not measured sections.",
             data["length"],
             data["segments"].as_array()?.len(),
+            if data.get("radius_evidence").is_some() {
+                "sampled "
+            } else {
+                ""
+            },
             data["min_radius"],
             data["required_min_radius"],
             data["failed_segments"],

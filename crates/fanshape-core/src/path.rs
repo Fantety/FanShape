@@ -125,12 +125,27 @@ impl<K: Kernel> Engine<K> {
             .kernel
             .path_info(&route, samples)
             .map_err(query_error)?;
+        let fits: Vec<_> = std::iter::once(&route.spine)
+            .chain(&route.guide)
+            .filter_map(|p| match p.segments.as_slice() {
+                [fanshape_kernel::Segment::Spline(s)] => Some(&s.fit),
+                _ => None,
+            })
+            .collect();
+        let spline = matches!(
+            route.spine.segments.as_slice(),
+            [fanshape_kernel::Segment::Spline(_)]
+        );
         let mut segments = vec![];
         let (mut failed, mut unresolved) = (vec![], vec![]);
         let mut s = 0.;
         for (index, span) in info.spans.iter().enumerate() {
             let end = s + span.length;
             let meets = q.min_radius.and_then(|limit| match span.radius {
+                _ if spline && span.radius.is_none_or(|r| r >= limit - TOL.position(limit)) => {
+                    unresolved.push(index);
+                    None
+                }
                 None => Some(true),
                 Some(r) if (r - limit).abs() <= TOL.position(limit) => {
                     unresolved.push(index);
@@ -142,7 +157,7 @@ impl<K: Kernel> Engine<K> {
                 }
                 Some(_) => Some(true),
             });
-            segments.push(json!({"index":index,"type":if span.radius.is_some() {"arc"} else {"line"},
+            segments.push(json!({"index":index,"type":if spline {"spline"}else if span.radius.is_some() {"arc"} else {"line"},
                 "start":pose.transform(span.start),"end":pose.transform(span.end),"s":[s,end],
                 "length":span.length,"radius":span.radius,"curvature":span.radius.map_or(0., |r|1./r),
                 "meets_min_radius":meets}));
@@ -152,10 +167,15 @@ impl<K: Kernel> Engine<K> {
             .frames
             .iter()
             .map(|f| {
-                json!({
+                let mut row = json!({
                     "t":f.t, "s":f.t*info.length, "frame":pose.compose(f.frame),
                     "twist_deg":f.t*route.twist_deg, "roll_deg":f.roll_deg
-                })
+                });
+                if let Some(k) = f.spline_curvature {
+                    row["curvature"] = json!(k);
+                    row["radius"] = json!((k > 1e-14).then(|| 1. / k));
+                }
+                row
             })
             .collect();
         let mut pairs = vec![];
@@ -177,7 +197,7 @@ impl<K: Kernel> Engine<K> {
         } else {
             json!({"kind":"centerline_bbox","bbox":info.bbox})
         };
-        Ok(json!({
+        let mut report = json!({
             "mode":"path", "units":"mm", "part":part, "name":q.name,
             "space":if part.is_some() {"world"} else {"source"}, "closed":route.spine.closed,
             "length":info.length,"guide_length":info.guide_length,"segments":segments,
@@ -190,6 +210,13 @@ impl<K: Kernel> Engine<K> {
             "failed_pairs":failed_pairs,
             "unresolved_pairs":unresolved_pairs,
             "pairs":pairs
-        }))
+        });
+        if !fits.is_empty() {
+            report["fits"] = json!(fits);
+        }
+        if spline {
+            report["radius_evidence"] = json!("sampled_spline_curvature");
+        }
+        Ok(report)
     }
 }

@@ -1,0 +1,8 @@
+# A single closed, doubly periodic surface. The cross-section changes along the ring.
+param major = 30
+param minor = 6
+param wave = 2
+let r(u,v) = minor + wave*cos(5*u)*cos(3*v)
+let skin(u,v) = ((major+r(u,v)*cos(v))*cos(u),
+                 (major+r(u,v)*cos(v))*sin(u),r(u,v)*sin(v))
+part ring = surface(skin,u=(0,360),v=(0,360))

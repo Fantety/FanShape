@@ -27,6 +27,8 @@ pub(super) enum Output {
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Input {
+    Function,
+    CurveSource,
     Text,
     Geometry,
     Num,
@@ -94,6 +96,7 @@ impl Parameter {
     pub fn mismatch(&self, op: &Operation, value: Option<&Value>) -> super::Error {
         let actual = match value {
             None => "missing".to_owned(),
+            Some(Value::Function(_)) => "function".into(),
             Some(Value::Text(_)) => "string".into(),
             Some(Value::Num(_)) => "number".into(),
             Some(Value::Symbol(s)) => format!("symbol {}", s.chars().take(48).collect::<String>()),
@@ -128,7 +131,8 @@ impl Parameter {
             Symbols => ("list of local IDs", "[a,b]"),
             Flag => ("boolean flag", "true"),
             Axis => ("principal axis x/y/z", "z"),
-            List => (
+            Function => ("function of two numbers returning (x,y,z)", "skin"),
+            List | CurveSource => (
                 "list or tuple",
                 match (op.name, self.name) {
                     ("sketch", "points") => "[pt(o,0,0)]",
@@ -192,6 +196,8 @@ impl Parameter {
         match self.kind {
             Num | Comparable => matches!(v, Value::Num(_)),
             List => matches!(v, Value::List(_)),
+            Function => matches!(v, Value::Function(_)),
+            CurveSource => matches!(v, Value::Function(_) | Value::List(_)),
             Symbol => matches!(v, Value::Symbol(_)),
             Symbols => {
                 matches!(v, Value::List(ids) if !ids.is_empty() && ids.iter().all(|id| matches!(id, Value::Symbol(_))))
@@ -390,7 +396,7 @@ const OPS: &[Operation] = &[
     op!(profiles, ellipse => Profile; major: Num, minor: Num, angle: Num Optional),
     op!(profiles, rect => Profile; w: Num, l: Num),
     op!(profiles, polygon => Profile; points: List),
-    op!(profiles, profile => Profile; points: List),
+    op!(profiles, profile => Profile; points: CurveSource, t: List Optional, tol: Num Optional),
     op!(profiles, arc => Segment; mid: List, end: List),
     op!(profiles, line => Segment; end: List),
     op!(profiles, datum => Datum; origin: Triple, u: Direction Optional, v: Direction Optional, space: Symbol Optional, owner: Symbol Optional),
@@ -401,7 +407,9 @@ const OPS: &[Operation] = &[
     op!(profiles, datum_align => Datum; local: Datum, target: Datum),
     op!(profiles, section => Section; profile: Profile, frame: Datum Optional,
         origin: Triple Optional, u: Direction Optional, v: Direction Optional, holes: Symbols Optional),
-    op!(profiles, path => Path; points: List, closed: Flag Optional),
+    op!(profiles, path => Path; points: CurveSource, closed: Flag Optional, t: List Optional, tol: Num Optional),
+    op!(profiles, surface => Solid; f: Function, u: List, v: List, cap: Flag Optional,
+        thickness: Num Optional, tol: Num Optional, at: Placement Optional, z0: Num Optional),
     op!(profiles, station => Station; profile: Profile, t: Num, holes: Symbols Optional),
     op!(profiles, sweep => Solid; profile: SweepProfile, path: Path, xdir: SweepDirection Optional,
         at: Placement Optional, z0: Num Optional, guide: Path Optional, twist: Num Optional,

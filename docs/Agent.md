@@ -259,6 +259,10 @@ fanshape inspect plate.brep --query '{"kind":"reference"}' --json
 
 若最近点和距离复核通过，但公共体积计算失败，`compare`、`reach` 和 `path` 的对应对象对仍保留 `distance`、`closest`，并给出 `distance_only:true`、`state:"unchecked"` 和具体错误。距离计入已测最小值，但 `meets_clearance:null`，尤其不能把零距离直接解释为接触而非穿透。
 
+## 函数造型与拟合检查
+
+命令行用 `spec --topic profiles`，协议使用 `inspect` 的 `{"topic":"profiles"}`。先看[函数曲线与曲面](ForgeScript.md#函数曲线与曲面)的选择规则。以 `examples/function-spring.iforge` 为例，执行 `eval`，再用 `set` 把 `pitch` 改为 7。检查 `validation.coil.fits` 和 `validation.post.fits`；查询 `{"kind":"path","name":"route","samples":5,"min_radius":5}` 验证路径和弧长。函数轨迹的 `segments[].type=spline`，`frames[].curvature` 是局部曲率，`min_radius` 为已采样最小半径。`radius_evidence=sampled_spline_curvature` 时，已见违规记入 `failed_segments`，未证明合格记入 `unresolved_segments`，不能当作通过。用 `thickness=0` 等无效值演练时，CLI 不覆盖输入，协议保留原修订。交付前分别回读 STEP/BREP。
+
 ## 临时运动与路径几何
 
 先区分问题：固定位置用 `compare`，需要运动副和限位求解用 `motion`，已知刚体怎么移动用 `reach`，检查设计曲线或扫掠件本身用 `path`。后两种都只读，不创建配合，不提交临时位姿，也不影响撤销、修订或导出。帮助：`fanshape spec --topic paths` 或 `inspect {"topic":"paths"}`。

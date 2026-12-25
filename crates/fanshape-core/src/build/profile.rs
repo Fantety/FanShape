@@ -35,6 +35,14 @@ pub(crate) fn sweep_path(
     path: &Call,
     charge: impl Fn(usize) -> Result<()>,
 ) -> Result<k::SweepPath> {
+    if let Value::Function(f) = path.arg("points")? {
+        let (start, spline) = fit::fit(path, f, charge)?;
+        return Ok(k::SweepPath {
+            start,
+            closed: spline.fit.closed,
+            segments: vec![Segment::Spline(Box::new(spline))],
+        });
+    }
     let points = path.arg("points")?.list()?;
     if !(2..=129).contains(&points.len()) {
         return Err(invalid("path needs a start and 1..128 segments").at(path.line, "path"));
@@ -134,11 +142,23 @@ impl<K: Kernel> Builder<'_, K> {
             stations,
             smooth,
         } = sweep_route(c, |cost| self.charge(cost))?;
+        for path in std::iter::once(&spine).chain(&guide) {
+            if let [Segment::Spline(s)] = path.segments.as_slice() {
+                self.cache.fits.borrow_mut().push(s.fit.clone());
+            }
+        }
         let profile = c.arg("profile")?;
         let faces = if let Value::List(items) = profile {
             self.section_matrix(items)?
         } else {
-            if !spine.closed && guide.is_none() && twist_deg == 0. {
+            // The native pipe uses its own frame law. On a function spine it
+            // is equivalent only for an axisymmetric, centered section.
+            let analytic = !matches!(spine.segments.as_slice(), [Segment::Spline(_)]);
+            if !spine.closed
+                && guide.is_none()
+                && twist_deg == 0.
+                && (analytic || profile.call()?.name == "circle")
+            {
                 let face = self.profile(profile, true)?;
                 return self.op(
                     Op::Sweep {
@@ -301,6 +321,18 @@ impl<K: Kernel> Builder<'_, K> {
                 )
             }
             "profile" | "polygon" => {
+                if let Value::Function(f) = c.arg("points")? {
+                    let (start, spline) = fit::fit(c, f, |n| self.charge(n))?;
+                    self.cache.fits.borrow_mut().push(spline.fit.clone());
+                    return self
+                        .op(
+                            Op::Profile(start, vec![Segment::Spline(Box::new(spline))]),
+                            &[],
+                            0,
+                        )
+                        .map(single)
+                        .map_err(|e| e.at(c.line, &f.name));
+                }
                 let points = c.arg("points")?.list()?;
                 if points.len() < 3 {
                     return Err(invalid("profile needs start and at least two segments"));

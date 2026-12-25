@@ -83,6 +83,7 @@ pub(crate) fn same(a: &Value, b: &Value) -> bool {
     while let Some((a, b)) = pairs.pop() {
         match (a, b) {
             (Value::Num(x), Value::Num(y)) if x.to_bits() == y.to_bits() => (),
+            (Value::Function(x), Value::Function(y)) if x == y => (),
             (Value::Text(x), Value::Text(y)) if x == y => (),
             (Value::Symbol(x), Value::Symbol(y)) if x == y => (),
             (Value::List(x), Value::List(y)) if x.len() == y.len() => {

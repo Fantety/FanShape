@@ -7,6 +7,7 @@ pub(crate) fn classified(default: &str, err: KernelError) -> Error {
         KernelErrorKind::Backend => default,
         KernelErrorKind::Topology => "E_TOPOLOGY",
         KernelErrorKind::Measurement => "E_MEASUREMENT",
+        KernelErrorKind::Budget => "E_BUDGET",
         KernelErrorKind::Feature => "E_FEATURE_FAILED",
         KernelErrorKind::Boolean => "E_BOOLEAN_FAILED",
     };

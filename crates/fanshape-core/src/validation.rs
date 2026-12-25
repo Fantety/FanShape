@@ -19,6 +19,7 @@ impl<S> ValidatedSolid<S> {
         fanshape_inspect::check_measurement(&summary, &measurement)
             .map_err(|s| classified("E_MEASUREMENT", s))?;
         let report = ValidationReport {
+            fits: vec![],
             measurement,
             self_intersection_checked: true,
             feature_count,
@@ -29,6 +30,10 @@ impl<S> ValidatedSolid<S> {
             summary,
             report,
         })
+    }
+    pub fn with_fits(mut self, fits: Vec<fanshape_kernel::FitReport>) -> Self {
+        self.report.fits = fits;
+        self
     }
     pub fn shape(&self) -> &S {
         &self.shape
