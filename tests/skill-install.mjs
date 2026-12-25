@@ -2,9 +2,9 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -54,7 +54,9 @@ try {
     }
     const cli = run(project, 'pwsh', lookup);
     const expected = bundled ? join(dir,'bin',win ? 'fanshape.exe' : 'fanshape') : env.FANSHAPE_CLI;
-    assert.equal(resolve(cli), resolve(expected));
+    // Windows runner TEMP may use an 8.3 alias that PowerShell expands to the long path.
+    assert(isAbsolute(cli));
+    assert.equal(realpathSync.native(cli), realpathSync.native(expected));
     const example = join(dir,'assets/examples/incremental-base.iforge');
     const result = JSON.parse(run(project, cli, ['eval',example,'--patch','extend plate | hole(d=8)','--save','next.iforge','--out','next.step','--json']));
     assert(result.valid && result.exports.length === 2);
