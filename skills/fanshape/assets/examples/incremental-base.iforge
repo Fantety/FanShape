@@ -1,0 +1,4 @@
+# Keep this file as the baseline. Save a new .iforge after each CLI edit.
+param width = 80
+param depth = 50
+part plate = box(width,depth,8) # mounting face

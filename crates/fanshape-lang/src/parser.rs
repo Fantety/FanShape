@@ -1,4 +1,5 @@
 //! Bounded Pratt parser. Keep byte offsets for non-destructive parameter edits.
+pub(crate) mod patch;
 use super::*;
 use std::ops::Range;
 #[derive(Clone, Debug)]
@@ -17,6 +18,7 @@ pub enum Kind {
     Call(String, Vec<(String, Expr)>),
 }
 pub struct Def {
+    pub start: usize,
     pub line: usize,
     pub decl: String,
     pub expr: Expr,
@@ -272,20 +274,21 @@ impl<'a> Parser<'a> {
         Ok(left)
     }
 }
-pub fn parse(s: &str) -> Result<BTreeMap<String, Def>> {
-    if s.len() > 1024 * 1024 {
-        return Err(Error::parse(1, "source larger than 1 MiB"));
+impl<'a> Parser<'a> {
+    fn new(s: &'a str) -> Result<Self> {
+        if s.len() > 1024 * 1024 {
+            return Err(Error::parse(1, "source larger than 1 MiB"));
+        }
+        Ok(Self {
+            tokens: lex(s)?,
+            i: 0,
+            depth: 0,
+            datum_depth: 0,
+        })
     }
-    let mut p = Parser {
-        tokens: lex(s)?,
-        i: 0,
-        depth: 0,
-        datum_depth: 0,
-    };
-    let mut defs = BTreeMap::new();
-    while !p.peek().is_empty() {
-        let line = p.token().line;
-        let decl = p.name()?;
+    fn declaration(&mut self) -> Result<(String, Def)> {
+        let (line, start) = (self.token().line, self.token().start);
+        let decl = self.name()?;
         if !matches!(
             decl.as_str(),
             "param" | "let" | "part" | "external" | "instance" | "mate"
@@ -295,21 +298,42 @@ pub fn parse(s: &str) -> Result<BTreeMap<String, Def>> {
                 "expected param, let, part, external, instance or mate",
             ));
         }
-        let name = p.name()?;
-        p.need("=")?;
-        let expr = p.expr(0)?;
-        if defs
-            .insert(name.clone(), Def { decl, expr, line })
-            .is_some()
+        let name = self.name()?;
+        self.need("=")?;
+        let expr = self.expr(0)?;
+        Ok((
+            name,
+            Def {
+                start,
+                decl,
+                expr,
+                line,
+            },
+        ))
+    }
+    fn separator(&mut self, line: usize) -> Result<()> {
+        if !self.eat(";")
+            && !self.peek().is_empty()
+            && self.token().line == self.tokens[self.i - 1].line
         {
-            return Err(Error::parse(line, format!("duplicate name: {name}")));
-        }
-        if !p.eat(";") && !p.peek().is_empty() && p.token().line == p.tokens[p.i - 1].line {
             return Err(Error::parse(
                 line,
                 "separate declarations with newline or ;",
             ));
         }
+        Ok(())
+    }
+}
+pub fn parse(s: &str) -> Result<BTreeMap<String, Def>> {
+    let mut p = Parser::new(s)?;
+    let mut defs = BTreeMap::new();
+    while !p.peek().is_empty() {
+        let (name, def) = p.declaration()?;
+        let line = def.line;
+        if defs.insert(name.clone(), def).is_some() {
+            return Err(Error::parse(line, format!("duplicate name: {name}")));
+        }
+        p.separator(line)?;
     }
     Ok(defs)
 }

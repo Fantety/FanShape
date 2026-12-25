@@ -2,7 +2,7 @@
 
 ## 从任务找到功能
 
-**无需载入模型。** CLI 运行 `fanshape spec`，MCP 用 `inspect` 单独传 `{"topic":"core"}`。二者共用能力索引。确定任务后，运行 `fanshape spec --topic 名称` 或把 MCP 的 `topic` 换成下表中的英文名称。内置说明末尾的操作签名来自当前版本的注册表；`?` 表示可省略或属于互斥选项，`|` 表示对已有实体继续加工。签名前的 `requires exactly one of` 表示必须且只能给出其中一个参数。例如 `cyl(2,8)` 已传入半径，不要再加 `d`；用直径则写 `cyl(d=4,h=8)`。
+**无需载入模型。** CLI 运行 `fanshape spec`，MCP 用 `inspect` 单独传 `{"topic":"core"}`。两者共用主题名称和操作签名，按入口分别提供命令与协议调用说明。确定任务后，运行 `fanshape spec --topic 名称` 或把 MCP 的 `topic` 换成下表中的英文名称。内置说明末尾的操作签名来自当前版本的注册表；`?` 表示可省略或属于互斥选项，`|` 表示对已有实体继续加工。签名前的 `requires exactly one of` 表示必须且只能给出其中一个参数。例如 `cyl(2,8)` 已传入半径，不要再加 `d`；用直径则写 `cyl(d=4,h=8)`。
 
 | 想做什么 | 先查哪个主题 | 如何复核 |
 |---|---|---|
@@ -32,7 +32,7 @@
 
 ## 连续会话
 
-在便携包根目录或 Skill 的 `bin/` 目录运行 `./fanshape mcp`（Windows PowerShell 使用 `.\fanshape.exe mcp`）。配置客户端时，将 `command` 设为该程序的绝对路径，`args` 设为 `["mcp"]`。
+在便携包根目录运行 `./fanshape mcp`（Windows PowerShell 使用 `.\fanshape.exe mcp`）。配置客户端时，将 `command` 设为该程序的绝对路径，`args` 设为 `["mcp"]`。
 
 服务通过标准输入输出交换每行一条的 JSON-RPC 2.0 消息。客户端先 `initialize`，再发送 `notifications/initialized`。支持协商 `2025-11-25` 和若干早期协议版本。下面每行是一次 `tools/call` 的 `params`，按顺序发送给同一个进程。输出目录需要预先存在。
 
@@ -62,9 +62,43 @@
 
 截面返回边数和总长度。最小距离使用两个命名零件。对选边问题请指定单一零件查看 `tags` 和当前边候选。`tx` 支持 `checkpoint`、`rollback`、`undo` 和 `reset`。成功回滚和撤销各自增加修订号，重置清除设计、检查点、撤销历史和导出跟踪。退出进程会丢失会话，请及时导出设计源。
 
-## Agent 空间场景与候选解析
+## 增量编辑与局部纠错
 
-当前审计结论和后续缺口见 [Agent 适配性审计](AgentAudit.md)。
+新建或整体替换用 `eval.code/file`；改已有数值用 `set`；追加加工或新增本地声明用 `patch`；保留试验起点用 `tx checkpoint`。以下从**新连接**开始，演示关联修改、过期请求、几何失败与纠正。示例的第 4、6 次调用故意失败。实际使用请读回 `revision`，不要推算它。所有示例文件路径相对于包根目录。
+
+<!-- incremental-checks -->
+```jsonl
+{"name":"eval","arguments":{"file":"examples/incremental-base.iforge"}}
+{"name":"tx","arguments":{"action":"checkpoint","tag":"raw"}}
+{"name":"eval","arguments":{"base_revision":1,"patch":"param bore=8\nextend plate | hole(d=bore,tag=mount)"}}
+{"name":"eval","arguments":{"base_revision":1,"patch":"extend plate | chamfer(top_outer,1)"}}
+{"name":"inspect","arguments":{"query":{"kind":"source","name":"plate"}}}
+{"name":"eval","arguments":{"base_revision":2,"patch":"part unwanted=cyl(2,3)\nextend plate | hole(d=999)"}}
+{"name":"eval","arguments":{"base_revision":2,"patch":"extend plate | chamfer(top_outer,1)\nlet lid_t=depth/10\npart lid=box(width,depth,lid_t) | move(0,0,20)"}}
+{"name":"eval","arguments":{"set":{"width":100}}}
+{"name":"export","arguments":{"paths":["edited.iforge","edited.step","edited.brep"]}}
+{"name":"tx","arguments":{"action":"undo"}}
+{"name":"tx","arguments":{"action":"rollback","tag":"raw"}}
+{"name":"inspect","arguments":{"query":{"kind":"source","name":"plate"}}}
+{"name":"eval","arguments":{"file":"examples/fixture.iforge"}}
+{"name":"eval","arguments":{"base_revision":7,"patch":"extend dowel | hole(d=2)"}}
+{"name":"eval","arguments":{"set":{"lift":3}}}
+```
+
+- `patch` 和整数 `base_revision` 同传。须已有精确设计，不与 `code/file/set/base_dir/asset_updates/cache/bundle` 或 `mode=layout` 混用；可带 `out`、几何输出选项和 `profile`。继承基线目录和锁定依赖。允许的语法见[补丁入口](ForgeScript.md#独立补丁入口)。一批仅一个修订和撤销位置，恢复用完整源快照。
+- `edited/added` 描述源码；`rebuilt` 是重新构建的定义，不等于形状一定不同；`parts/validation` 仅详列受影响的可见实体，`unchanged` 是其余数量。共享 `dowel` 更新 `pin_a/pin_b`，未放置定义列在 `unplaced`。装配项的 `change` 区分 `definition_rebuilt` 与 `pose_only`，`pose` 是世界标架。最后一次 `set` 只移动 `pin_b`，旧式回执仍看 `assembly.changed_instances`。有效不等于已验干涉。截断看 `truncated`、`more`；详查用 `inspect {}`、`part`、`assembly`、`dependencies` 或 `assets`。
+- `inspect` 的 `query={"kind":"source","name":"plate"}` 仅读取活动快照内一个本地 `param/let/part`，不可指定文件、实例、外部件或其他筛选。`line` 从 1 起，`span` 为整份源中从 0 起的半开字节区间；`source` 每页最多 8192 UTF-8 字节，按声明内的 `offset=next_offset` 继续。若修订变化，丢弃旧页重新读取。
+- `E_REVISION` 或响应丢失时先查声明和当前修订，不自动合并或重复执行。提交前失败 `state_changed=false`，按 `error`、`edit.target`、`patch_line` 和合成源的 `source_line` 修正；无唯一位置时参考 `edit.candidates`。若 `state_changed=true` 且有 `failures`，设计已经提交，只对失败路径重试 `export`。交付先保存完整 `.iforge`，再回读精确几何。
+
+CLI 每次从文件建立独立基线，不能用 stdin 或 `--code` 配合 `--patch`，不覆盖输入：
+
+```powershell
+fanshape eval examples/incremental-base.iforge --patch 'extend plate | hole(d=8)' --save next.iforge --out next.step --json
+fanshape inspect next.iforge --query '{"kind":"source","name":"plate"}' --json
+fanshape eval next.iforge --set width=110 --save wide.iforge --json
+```
+
+## Agent 空间场景与候选解析
 
 活动设计可调用 `{"query":{"kind":"scene"}}`，或加 `part` 聚焦一个可见零件/实例；外部 STEP/BREP 不支持该查询。返回 `fanshape.scene.v1`：
 
@@ -430,15 +464,6 @@ fanshape inspect examples/sketch-sector.iforge --query '{"kind":"sketch","name":
 ```
 
 **外部渲染接口**：`.fscene` 是 UTF-8 JSON，平面场景为 `schema=fanshape.render_scene.v1`，含子级路径时为 `fanshape.render_scene.v2`（`groups_to_world` 记录组位姿，`parent` 给出叶片的父路径），右手系、Z 向上，单位 mm。`objects[]` 按可见名排列，每项含 `name`、`definition`、`color_rgb`、`object_to_world`、精确实体摘要 `summary`，以及独立三角化的 `triangles`（每个三角形为三个 XYZ 点，合计最多 1,000,000 个）。顶点已经在世界坐标系，**不要再次应用位姿**。`relationships` 只保留端点均在导出范围的已声明装配关系，不推断接触。`mesh_tolerance_mm` 是离散化设置，不是实测误差上限。只用于下游表达，不可作为设计源、导入实体或交付合格证明。
-
-**可选批量脚本**：包根目录下运行，源码树中脚本在 `skills/fanshape/scripts`，需另传 `-Cli` 给发布脚本。目标目录必须是新路径。不依赖 Python、Blender 或联网服务。
-
-```powershell
-./scripts/Publish-Design.ps1 -Source examples/plate.iforge,examples/fixture.iforge -Destination reviews -EnvelopeMm 110,100,100
-./scripts/Convert-SceneToObj.ps1 -Scene reviews/design-002/model.fscene -Destination for-renderer
-```
-
-第一条逐源生成可重开文件、STEP、STL、四视图、场景、`Review.md` 和 `checks.json`。检查每行的 `step`、`stl` 和 `world_size_check`，脚本运行成功不代表所有文件通过。`-EnvelopeMm` 是可选的用户指定世界轴尺寸上限，只有 STEP 对照通过才判 `within` 或 `exceeds`，否则为 `unchecked`；不考虑转向、装夹、余量或工艺能力。第二条是外部适配示例（输入上限 32 MiB），输出 OBJ 和 MTL，保留对象分组、三角形和颜色，不传递约束；在渲染器中按 mm、Z 向上解释。
 
 ## 导出与交付验证
 

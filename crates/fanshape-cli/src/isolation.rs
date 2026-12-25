@@ -269,6 +269,7 @@ impl Isolated {
                 p.exchange(Request::Build {
                     input: input.clone(),
                     profile: false,
+                    delta: false,
                     trial: false,
                 })
             })

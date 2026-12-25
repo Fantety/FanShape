@@ -9,13 +9,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $windows = [IO.Path]::DirectorySeparatorChar -eq '\'
-if (!$Cli) {
-    $name = if ($windows) { 'fanshape.exe' } else { 'fanshape' }
-    $root = Split-Path $PSScriptRoot
-    $Cli = @("$root/$name", "$root/bin/$name") | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
-    if (!$Cli) { throw 'Specify -Cli with the path to FanShape' }
-}
-$Cli = (Get-Item -LiteralPath $Cli).FullName
+$Cli = & "$PSScriptRoot/Resolve-FanShape.ps1" -Cli $Cli
 if ($PSBoundParameters.ContainsKey('EnvelopeMm') -and ($EnvelopeMm.Count -ne 3 -or
     @($EnvelopeMm | Where-Object { $_ -le 0 -or [double]::IsNaN($_) -or [double]::IsInfinity($_) }).Count)) {
     throw 'EnvelopeMm must be three positive finite world-axis limits in mm'

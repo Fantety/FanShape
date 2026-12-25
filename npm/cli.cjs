@@ -22,7 +22,7 @@ function start() {
     throw new Error(`Version mismatch: reinstall ${name}@${version}.`);
   }
   const exe = process.platform === 'win32' ? 'fanshape.exe' : 'fanshape';
-  const child = spawn(join(dirname(manifest), 'skills', 'fanshape', 'bin', exe), ['mcp'], {
+  const child = spawn(join(dirname(manifest), 'bin', exe), ['mcp'], {
     stdio: 'inherit', windowsHide: true,
   });
   const forward = signal => { if (child.exitCode === null && !child.killed) child.kill(signal); };

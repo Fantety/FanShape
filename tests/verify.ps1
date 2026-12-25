@@ -1,29 +1,36 @@
 # Portable and skill smoke check. Works from an unrelated, writable working directory.
-param([string]$Package = $PSScriptRoot, [string]$Output)
+param([Parameter(Mandatory)][string]$Package, [string]$Output)
 $ErrorActionPreference = 'Stop'
 $Package = (Resolve-Path -LiteralPath $Package).Path
 $manifest = Get-Content -Raw -Encoding UTF8 -LiteralPath "$Package/manifest.json" | ConvertFrom-Json
-$required = @('LICENSE','licenses/LICENSE_LGPL_21.txt','SKILL.md','README.md','README.zh-CN.md','verify.ps1','examples/plate.iforge','examples/shell-tray.iforge','examples/twin-reducer.iforge','examples/fixture.iforge','examples/projected-cover.iforge',
-              'examples/elliptic-aperture.iforge','examples/elliptic-lug.iforge','examples/elliptic-fixture.iforge',
-              'examples/indexing-lever.iforge','examples/linear-stage.iforge','examples/travel-window.iforge',
-              'examples/relative_datums.iforge','examples/bound_interfaces.iforge','examples/locating-unit.iforge','examples/paired-units.iforge',
-              'examples/guided-rotor.iforge','examples/tapered-elbow.iforge','examples/clearance-route.iforge',
-              'docs/ForgeScript.md','docs/Agent.md','docs/Design.md',
-              'scripts/Publish-Design.ps1','scripts/Convert-SceneToObj.ps1','docs/Build.md','grammar/ForgeScript.ebnf','licenses/cargo.json','licenses/OCCT_LGPL_EXCEPTION.txt','mcp-config.example.json')
-switch ($manifest.kind) {
-    'portable' { $prefix = '' }
+$required = @('LICENSE','licenses/LICENSE_LGPL_21.txt','licenses/cargo.json','licenses/OCCT_LGPL_EXCEPTION.txt')
+switch -CaseSensitive ($manifest.kind) {
+    'portable' {
+        $prefix = ''
+        $examplePath = 'examples'
+        $required += 'README.md','docs/ForgeScript.md','docs/Agent.md','docs/Design.md','grammar/ForgeScript.ebnf','mcp-config.example.json'
+        if (Get-ChildItem -LiteralPath $Package -Filter 'SKILL.md' -Recurse -Force) { throw 'Portable program must not install a Skill' }
+    }
     'skill' {
         $prefix = 'bin/'
+        $examplePath = 'assets/examples'
+        $required += 'SKILL.md','references/ForgeScript.ebnf'
+        & "$PSScriptRoot/skill.ps1" -Directory $Package -Bundled
     }
     default { throw 'Unknown package kind' }
 }
+foreach ($example in 'plate','shell-tray','twin-reducer','fixture','projected-cover','elliptic-aperture','elliptic-lug','elliptic-fixture',
+    'indexing-lever','linear-stage','travel-window','relative_datums','bound_interfaces','locating-unit','paired-units','guided-rotor',
+    'tapered-elbow','clearance-route','incremental-base') { $required += "$examplePath/$example.iforge" }
 $windows = [IO.Path]::DirectorySeparatorChar -eq '\'
 $exeName = if ($windows) { 'fanshape.exe' } else { 'fanshape' }
 $cli = $prefix + $exeName
 if ($manifest.cli -cne $cli) { throw "Invalid CLI layout: $($manifest.cli)" }
-$config = Get-Content -Raw -Encoding UTF8 -LiteralPath "$Package/mcp-config.example.json" | ConvertFrom-Json
-$server = $config.mcpServers.fanshape
-if (!$server.command.EndsWith("/$cli") -or ($server.args -join ' ') -ne 'mcp') { throw 'Invalid MCP configuration example' }
+if ($manifest.kind -eq 'portable') {
+    $config = Get-Content -Raw -Encoding UTF8 -LiteralPath "$Package/mcp-config.example.json" | ConvertFrom-Json
+    $server = $config.mcpServers.fanshape
+    if (!$server.command.EndsWith("/$cli") -or ($server.args -join ' ') -ne 'mcp') { throw 'Invalid MCP configuration example' }
+}
 $libs = @(Get-Content -LiteralPath "$Package/${prefix}runtime/libraries.txt" -Encoding UTF8)
 $bridge = if ($windows) { 'forge_occt.dll' } elseif ($IsMacOS) { 'libforge_occt.dylib' } else { 'libforge_occt.so' }
 if ($libs -cnotcontains $bridge -or ($libs -join ',') -cne ($manifest.libraries -join ',') -or !($libs -like '*TKernel*')) { throw 'Invalid shared library list' }
@@ -49,17 +56,6 @@ foreach ($file in $actual) {
 }
 foreach ($path in $required) {
     if (!$listed.ContainsKey($path)) { throw "Not in manifest: $path" }
-}
-# Both layouts ship the same guide. Validate references after relocation, not
-# relative to the template or the caller's working directory.
-$skill = Get-Content -Raw -Encoding UTF8 -LiteralPath "$Package/SKILL.md"
-if ($skill -notmatch '(?m)^name: fanshape\s*$' -or $skill -notmatch '(?m)^description: \S') { throw 'Invalid skill metadata' }
-foreach ($link in [regex]::Matches($skill, '\]\(([^)#]+)(?:#[^)]*)?\)')) {
-    $path = $link.Groups[1].Value
-    if ($path -match '^https?://') { continue }
-    if ($path.EndsWith('/')) {
-        if (!($manifest.files.path -like "$path*")) { throw "Missing skill directory: $path" }
-    } elseif ($manifest.files.path -cnotcontains $path) { throw "Missing skill resource: $path" }
 }
 # Check the executable and every shipped shared library, including libraries
 # that are only loaded by operations not exercised by doctor. No SDK required.
@@ -87,6 +83,7 @@ Test-NativeArchitecture (Join-Path $Package $cli)
 foreach ($lib in $libs) { Test-NativeArchitecture "$Package/${prefix}runtime/bin/$lib" }
 if ($windows) { Test-NativeArchitecture "$Package/${prefix}VCRUNTIME140.dll" }
 if (!$Output) { $Output = Join-Path ([IO.Path]::GetTempPath()) ("FanShape-" + [Guid]::NewGuid().ToString('N')) }
+if (Test-Path -LiteralPath $Output) { $Output = Join-Path $Output ([Guid]::NewGuid().ToString('N')) }
 $work = (New-Item -ItemType Directory -Force -Path $Output).FullName
 $exe = Join-Path $Package $cli
 function Invoke-ForgeCheck([string[]]$Arguments) {
@@ -97,7 +94,7 @@ function Invoke-ForgeCheck([string[]]$Arguments) {
 $oldEnvironment = @{}
 Push-Location -LiteralPath $work
 try {
-    foreach ($key in 'PATH','LD_LIBRARY_PATH','DYLD_LIBRARY_PATH','DYLD_FALLBACK_LIBRARY_PATH','FANSHAPE_OCCT_DIR','FANSHAPE_TIMEOUT_MS','FANSHAPE_MEMORY_MB','CASROOT','CSF_STEPDefaults','CSF_XSMessage','CSF_UnitsLexicon','CSF_UnitsDefinition','PYTHONHOME','PYTHONPATH') {
+    foreach ($key in 'PATH','FANSHAPE_CLI','LD_LIBRARY_PATH','DYLD_LIBRARY_PATH','DYLD_FALLBACK_LIBRARY_PATH','FANSHAPE_OCCT_DIR','FANSHAPE_TIMEOUT_MS','FANSHAPE_MEMORY_MB','CASROOT','CSF_STEPDefaults','CSF_XSMessage','CSF_UnitsLexicon','CSF_UnitsDefinition','PYTHONHOME','PYTHONPATH') {
         $oldEnvironment[$key] = [Environment]::GetEnvironmentVariable($key)
         [Environment]::SetEnvironmentVariable($key, $null)
     }
@@ -106,13 +103,17 @@ try {
     if ($LASTEXITCODE -or $version -ne "fanshape $($manifest.version)") { throw "Unexpected CLI version: $version" }
     $spec = & $exe spec
     if ($LASTEXITCODE -or !$spec) { throw 'Missing ForgeScript spec' }
-    $topics = [regex]::Matches($skill, '(?m)^\| `([a-z]+)` \|')
-    if (!$topics.Count) { throw 'Missing skill topic index' }
-    foreach ($entry in $topics) {
-        $topic = $entry.Groups[1].Value
-        if (!($spec -clike "${topic}: *")) { throw "Missing topic in core: $topic" }
+    $topics = @($spec | ForEach-Object { if ($_ -cmatch '^([a-z]+): ') { $Matches[1] } })
+    if ('parameters' -cnotin $topics -or 'core' -cnotin $topics) { throw 'Missing CLI topic index' }
+    if ($manifest.kind -eq 'skill') {
+        $skill = Get-Content -Raw -Encoding UTF8 -LiteralPath "$Package/SKILL.md"
+        $index = @([regex]::Matches($skill, '(?m)^\| `([a-z]+)` \|') | ForEach-Object { $_.Groups[1].Value })
+        if (($topics -join ',') -cne ($index -join ',')) { throw 'Skill index does not match the installed CLI' }
+    }
+    foreach ($topic in $topics) {
         $guide = & $exe spec --topic $topic
-        if ($topic -eq 'views') { $viewsGuide = $guide -join "`n" }
+        if ($topic -eq 'parameters') { $parameterGuide = $guide -join "`n" }
+        if ($guide -match '\b(mcp|base_revision|structuredContent|tools/call)\b') { throw "Protocol instructions in CLI topic $topic" }
         if ($topic -eq 'design') { $designGuide = $guide -join "`n" }
         if ($topic -eq 'reference') { $referenceGuide = $guide -join "`n" }
         if ($topic -eq 'paths') { $pathsGuide = $guide -join "`n" }
@@ -120,8 +121,8 @@ try {
     }
     $probe = Invoke-ForgeCheck @('doctor')
     if ($probe.platform -cne $manifest.platform -or !$probe.ok -or !$probe.isolated -or $probe.roundtrip.Count -ne 2) { throw 'Missing STEP/BREP readback' }
-    $examples = @(Get-ChildItem -LiteralPath "$Package/examples" -File -Filter '*.iforge')
-    if ($examples.Count -ne @($manifest.files.path -like 'examples/*.iforge').Count) { throw 'Unexpected example set' }
+    $examples = @(Get-ChildItem -LiteralPath "$Package/$examplePath" -File -Filter '*.iforge')
+    if ($examples.Count -ne @($manifest.files.path -like "$examplePath/*.iforge").Count) { throw 'Unexpected example set' }
     $exchangeChecks = 0
     $verifiedMeshes = 0
     $meshWarnings = @()
@@ -184,7 +185,7 @@ try {
     if (!$update.valid -or [math]::Abs($reload.parts.plate.size[0]-160) -gt 0.001) { throw 'Parameter update failed' }
     # Check locked imports from a different working directory, then reopen a moved bundle.
     $tag = [guid]::NewGuid().ToString('N')
-    $unitSource = Join-Path $Package 'examples/paired-units.iforge'
+    $unitSource = Join-Path $Package "$examplePath/paired-units.iforge"
     $portable = Invoke-ForgeCheck @('export',$unitSource,'--bundle',"project-$tag")
     if (!$portable.bundle.verified) { throw 'Project bundle not verified' }
     Rename-Item -LiteralPath "project-$tag" -NewName "relocated-$tag"
@@ -197,6 +198,55 @@ try {
     $subset = Invoke-ForgeCheck @('inspect',"selected-$tag.step",'--against',$entry,'--part','left_unit')
     $layout = Invoke-ForgeCheck @('eval',$entry,'--mode','layout','--cache',"lod-$tag",'--set','pitch=60','--out',"layout-$tag.png")
     if (!$exact.valid -or !$subset.verified -or $subset.solids -ne 2 -or $layout.verified -ne $false -or $layout.profile.cad_transfers -ne 0 -or $layout.revision -ne 0) { throw 'Exact/preview asset capability mismatch' }
+    $inputHash = (Get-FileHash -LiteralPath 'incremental-base.iforge').Hash
+    $local = Invoke-ForgeCheck @('eval','incremental-base.iforge','--patch','extend plate | hole(d=8)','--save','next.iforge','--out','next.step')
+    $next = Invoke-ForgeCheck @('inspect','next.step','--against','next.iforge')
+    if (!$next.verified -or $local.revision -ne 2 -or $local.base_revision -ne 1 -or
+        [math]::Abs($local.parts.plate.volume/((80*50-16*[math]::PI)*8)-1) -gt 1e-6 -or
+        (Get-FileHash -LiteralPath 'incremental-base.iforge').Hash -ne $inputHash) { throw 'CLI patch or source protection failed' }
+    if ($parameterGuide -notmatch '--patch' -or $parameterGuide -notmatch '--save') { throw 'Missing CLI edit guidance' }
+    Write-Host "STL verified: $verifiedMeshes/$($examples.Count); review: $($meshWarnings.Count) ($($meshWarnings -join ', '))"
+    Write-Host "PASS design examples and STEP/BREP readback: $exchangeChecks/$($examples.Count*2) files"
+    if ($manifest.kind -eq 'skill') {
+        # Do not start a service, even as a verifier. Read back each saved file with a new CLI invocation.
+        $fragment = [regex]::Match((Get-Content -Raw -Encoding UTF8 "$Package/references/editing.md"), '(?ms)^```text\r?\n(.*?)^```')
+        if (!$fragment.Success) { throw 'Missing file edit example' }
+        $rejected = & $exe eval incremental-base.iforge --patch 'extend plate | hole(d=999)' --save rejected.iforge --json
+        if (!$LASTEXITCODE -or !($rejected | ConvertFrom-Json).error -or (Test-Path -LiteralPath 'rejected.iforge') -or
+            (Get-FileHash -LiteralPath 'incremental-base.iforge').Hash -ne $inputHash) { throw 'Bad edit changed the design' }
+        $patched = Invoke-ForgeCheck @('eval','incremental-base.iforge','--patch',$fragment.Groups[1].Value.Trim(),'--save','batch.iforge')
+        $changed = Invoke-ForgeCheck @('eval','batch.iforge','--set','width=117','--set','depth=60','--set','bore=10','--save','resized.iforge')
+        $check = Invoke-ForgeCheck @('lint','resized.iforge')
+        if (!$patched.valid -or !$check.lint -or $changed.parts.lid.size[0] -ne 117 -or $changed.parts.lid.size[2] -ne 6 -or
+            [math]::Abs($changed.parts.plate.volume/((117*60-25*[math]::PI)*8)-1) -gt 1e-6) { throw 'Skill parameter propagation failed' }
+        $null = Invoke-ForgeCheck @('export','resized.iforge','--out','resized.step','--out','resized.brep')
+        foreach ($path in 'resized.step','resized.brep') {
+            $check = Invoke-ForgeCheck @('inspect',$path,'--against','resized.iforge')
+            if (!$check.verified -or !$check.checks.source_match -or $check.solids -ne 2) { throw "Invalid file delivery: $path" }
+        }
+        $machined = Invoke-ForgeCheck @('eval','fixture.iforge','--patch','extend dowel | hole(d=2)','--save','machined.iforge')
+        $null = Invoke-ForgeCheck @('eval','machined.iforge','--set','lift=6','--save','lifted.iforge','--out','handoff.fscene')
+        $assemblyQuery = '{"kind":"assembly"}'
+        if ($windows -and ($PSVersionTable.PSVersion -lt [version]'7.3' -or $PSNativeCommandArgumentPassing -eq 'Legacy')) { $assemblyQuery = $assemblyQuery.Replace('"','\"') }
+        $assembly = Invoke-ForgeCheck @('inspect','lifted.iforge','--query',$assemblyQuery)
+        if ($machined.parts.pin_a.change -ne 'definition_rebuilt' -or $machined.parts.pin_b.change -ne 'definition_rebuilt' -or
+            [math]::Abs($assembly.instances.pin_b.pose.origin[2]-6) -gt 0.001 -or
+            [math]::Abs($assembly.instances.pin_a.pose.origin[2]) -gt 0.001) { throw 'Assembly after file edits failed' }
+        $handoff = Get-Content -Raw -Encoding UTF8 -LiteralPath handoff.fscene | ConvertFrom-Json
+        $batchRoot = Join-Path $work ('review-' + [guid]::NewGuid().ToString('N'))
+        $batch = & "$Package/scripts/Publish-Design.ps1" -Source 'plate.iforge','fixture.iforge' -Destination $batchRoot -EnvelopeMm 110,100,100
+        if ($batch.Count -ne 2 -or $batch[0].step -ne 'verified' -or $batch[0].stl -ne 'verified' -or
+            $batch[0].world_size_check -ne 'exceeds' -or $batch[1].world_size_check -ne 'within' -or
+            !(Test-Path -LiteralPath "$batchRoot/design-002/Review.md")) { throw 'Batch delivery mismatch' }
+        & "$Package/scripts/Convert-SceneToObj.ps1" -Scene 'handoff.fscene' -Destination "$batchRoot/obj"
+        $faces = @(Get-Content -Encoding UTF8 -LiteralPath "$batchRoot/obj/scene.obj" | Where-Object { $_ -like 'f *' })
+        $colors = @(Get-Content -Encoding UTF8 -LiteralPath "$batchRoot/obj/scene.mtl" | Where-Object { $_ -like 'Kd *' })
+        if ($faces.Count -ne ($handoff.objects | ForEach-Object { $_.triangles.Count } | Measure-Object -Sum).Sum -or
+            $colors.Count -ne $handoff.objects.Count) { throw 'Renderer adapter mismatch' }
+        Write-Host "PASS skill: $($manifest.files.Count) checksums, CLI only, $($examples.Count) examples, recovery, assembly, OBJ/MTL and batch delivery. Output $work"
+        return
+    }
+
     # Exercise the released stdio transport, not only the development test executable.
     $messages = @(
         '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"verify","version":"1"}}}'
@@ -266,6 +316,57 @@ try {
     if ($id -ne 57) { throw 'Incomplete design examples' }
     # Exercise the published walkthrough, pinned to actual exchange bytes.
     $agentDoc = Get-Content -Raw -Encoding UTF8 -LiteralPath "$Package/docs/Agent.md"
+    # A new process gives the documented revision numbers an independent baseline.
+    $editCase = [regex]::Match($agentDoc, '(?ms)^<!-- incremental-checks -->\r?\n```jsonl\r?\n(.*?)^```')
+    if (!$editCase.Success) { throw 'Missing incremental MCP example' }
+    $discovery = @($messages[0],$messages[1],'{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"inspect","arguments":{"topic":"parameters"}}}')
+    $specReply = @($discovery | & $exe mcp | ForEach-Object { $_ | ConvertFrom-Json })
+    $info = $specReply[1].result.structuredContent
+    if ($LASTEXITCODE -or $info.revision -ne 0 -or $info.spec -notmatch 'base_revision' -or $info.spec -notmatch 'next_offset' -or
+        $info.spec -notmatch 'tx checkpoint' -or $info.spec -match 'SKILL.md') { throw 'Missing standalone MCP edit guide' }
+    $batch = @($messages[0],$messages[1])
+    $seq = 1
+    foreach ($line in ($editCase.Groups[1].Value.Trim() -split '\r?\n')) {
+        $call = $line | ConvertFrom-Json
+        $a = $call.arguments
+        if ($call.name -notin 'eval','inspect','tx','export' -or $a.out -or $a.code -or $a.bundle -or $a.cache -or
+            ($a.file -and $a.file -notin 'examples/incremental-base.iforge','examples/fixture.iforge') -or
+            ($call.name -eq 'export' -and ($a.paths -join ',') -ne 'edited.iforge,edited.step,edited.brep')) {
+            throw 'Unexpected incremental example request'
+        }
+        $seq++
+        $batch += '{"jsonrpc":"2.0","id":' + $seq + ',"method":"tools/call","params":' + $line.Replace('"examples/','"') + '}'
+    }
+    $batchReplies = @($batch | & $exe mcp | ForEach-Object { $_ | ConvertFrom-Json })
+    if ($LASTEXITCODE -or $seq -ne 16 -or $batchReplies.Count -ne $seq) { throw 'Incomplete incremental MCP session' }
+    $revs = @(0,1,1,2,2,2,2,3,4,4,5,6,6,7,8,9)
+    $edits = @{}
+    for ($n=1; $n -lt $seq; $n++) {
+        $msg = $batchReplies[$n]
+        $edits[$n] = $msg.result.structuredContent
+        if ($msg.error -or $msg.id -ne ($n+1) -or $edits[$n].revision -ne $revs[$n] -or
+            $msg.result.isError -ne ($n -in 4,6)) { throw "Unexpected patch response $n : $($msg.result.content[0].text)" }
+    }
+    if ($edits[4].error.code -ne 'E_REVISION' -or $edits[4].state_changed -ne $false -or
+        $edits[5].source -notmatch 'hole\(d=bore' -or $edits[6].state_changed -ne $false -or
+        $edits[6].edit.patch_line -ne 2 -or $edits[6].edit.source_line -ne 4 -or
+        $edits[7].parts.unwanted -or $edits[8].parts.lid.size[0] -ne 100 -or $edits[9].exports.Count -ne 3 -or
+        $edits[12].source -match 'hole' -or ($edits[14].rebuilt -join ',') -ne 'dowel' -or
+        $edits[14].unchanged -ne 1 -or $edits[14].validation.base -or !$edits[14].validation.pin_a -or
+        $edits[14].parts.pin_b.change -ne 'definition_rebuilt' -or $edits[15].rebuilt.Count -ne 0 -or
+        ($edits[15].assembly.changed_instances -join ',') -ne 'pin_b') { throw 'Incremental recovery/occurrence mismatch' }
+    $saved = Get-Content -Raw -Encoding UTF8 -LiteralPath 'edited.iforge'
+    $cold = Invoke-ForgeCheck @('eval','edited.iforge','--set','width=117','--set','depth=60','--set','bore=10')
+    if ($saved -match 'extend |unwanted' -or $saved -notmatch '# mounting face' -or
+        $cold.parts.plate.size[0] -ne 117 -or $cold.parts.lid.size[0] -ne 117 -or $cold.parts.lid.size[2] -ne 6) {
+        throw 'Saved source lost comments, atomicity or hidden parameter dependencies'
+    }
+    foreach ($file in 'edited.step','edited.brep') {
+        $readback = Invoke-ForgeCheck @('inspect',$file,'--against','edited.iforge')
+        if (!$readback.verified -or $readback.solids -ne 2) { throw "Invalid patch delivery: $file" }
+    }
+    Write-Host 'PASS incremental MCP: conflicts, recovery, shared occurrences, cold edits, STEP/BREP'
+
     $referenceCase = [regex]::Match($agentDoc, '(?ms)^<!-- reference-checks -->\r?\n```jsonl\r?\n(.*?)^```')
     if (!$referenceGuide -or !$referenceCase.Success) { throw 'Missing reference guide or walkthrough' }
     $stepHash = (Get-FileHash -Algorithm SHA256 -LiteralPath 'plate.step').Hash.ToLowerInvariant()
@@ -309,7 +410,7 @@ try {
     }
     if ($id -ne 76) { throw 'Incomplete delivery example' }
     $viewCase = [regex]::Match($agentDoc, '(?ms)^<!-- view-checks -->\r?\n```jsonl\r?\n(.*?)^```')
-    if (!$viewsGuide -or !$viewCase.Success) { throw 'Missing view walkthrough' }
+    if (!$viewCase.Success) { throw 'Missing view walkthrough' }
     $messages += '{"jsonrpc":"2.0","id":77,"method":"tools/call","params":{"name":"inspect","arguments":{"topic":"views"}}}'
     $id = 77
     foreach ($line in ($viewCase.Groups[1].Value.Trim() -split '\r?\n')) {
@@ -347,6 +448,8 @@ try {
         !$tree.groups_to_world.left_unit) { throw 'Packaged asset workflow failed' }
     Write-Host 'PASS locked projects, layout, migration, BOM and selective STEP/scene through CLI and MCP'
     if ($replies[0].result.serverInfo.version -cne $manifest.version) { throw 'MCP version disagrees with package manifest' }
+    $schema = $replies[1].result.tools[0].inputSchema.properties
+    if ($schema.patch.type -ne 'string' -or $schema.base_revision.type -ne 'integer') { throw 'Missing MCP patch schema' }
     if ($replies[1].result.tools.Count -ne 4 -or $replies[2].result.content[1].data -notlike 'iVBOR*') { throw 'MCP tools or inline preview missing' }
     if (!$replies[5].result.isError -or $replies[5].result.structuredContent.state_changed -or $replies[6].result.structuredContent.params.width -ne 180) { throw 'Failed edit changed state' }
     if ((Get-FileHash -LiteralPath 'rpc.iforge').Hash -ne (Get-FileHash -LiteralPath 'plate.iforge').Hash) { throw 'Checkpoint restoration failed' }
@@ -470,7 +573,7 @@ try {
     foreach ($i in 57..60) {
         if ($replies[$i].result.structuredContent.revision -ne $revision) { throw 'Reference inspection changed the revision' }
     }
-    if ($replies[57].result.structuredContent.spec.Replace("`r`n","`n") -cne $referenceGuide) { throw 'Reference topic mismatch' }
+    if ($replies[57].result.structuredContent.spec -notmatch '"kind":"reference"' -or $replies[57].result.structuredContent.spec -notmatch '"kind":"compare"') { throw 'Reference topic mismatch' }
     $page = $replies[58].result.structuredContent
     if ($page.asset.sha256 -cne $stepHash -or $page.aggregate_verified -ne $false -or $page.members[0].status -ne 'verified' -or
         $page.members[0].detail.count -ne 4) { throw 'Reference member inspection mismatch' }
@@ -483,7 +586,7 @@ try {
     }
     Write-Host 'PASS reference member and cross-file clearance recheck'
     $guideReply = $replies[61].result.structuredContent
-    if ($guideReply.spec.Replace("`r`n","`n") -cne $pathsGuide -or $guideReply.revision -ne $revision) { throw 'Paths topic mismatch' }
+    if ($guideReply.spec -notmatch '"kind":"path"' -or $guideReply.spec -notmatch '"kind":"reach"' -or $guideReply.revision -ne $revision) { throw 'Paths topic mismatch' }
     $route = $replies[63].result.structuredContent
     if ($route.envelope.kind -ne 'centerline_bbox' -or $route.frames.Count -ne 4 -or
         $route.revision -ne $replies[62].result.structuredContent.revision -or
@@ -514,7 +617,7 @@ try {
         $old.asset.sha256 -ne $exact.asset.sha256 -or $saved.revision -ne $edit.revision -or !$saved.profile.outputs[1].written -or
         !$fresh.verified -or !$fresh.checks.source_match -or $fresh.revision -ne $edit.revision) { throw 'Delivery verification or profiling mismatch' }
     Write-Host 'PASS profiled edit, stale exchange detection and re-export'
-    if ($replies[76].result.structuredContent.spec.Replace("`r`n","`n") -cne $viewsGuide) { throw 'View topic mismatch' }
+    if ($replies[76].result.structuredContent.spec -notmatch '"preview"' -or $replies[76].result.structuredContent.spec -notmatch 'clip:') { throw 'View topic mismatch' }
     $poseA, $poseB, $cutaway, $solved = 77..80 | ForEach-Object { $replies[$_].result.structuredContent }
     $handoff = Get-Content -Raw -Encoding UTF8 -LiteralPath handoff.fscene | ConvertFrom-Json
     $pin = $handoff.objects[2]
@@ -523,19 +626,7 @@ try {
         $pin.name -ne 'pin_b' -or $pin.definition -ne 'dowel' -or !$pin.triangles.Count -or
         [math]::Abs($pin.object_to_world.origin[2]-6) -gt 1e-6 -or [math]::Abs($solved.instances.pin_b.pose.origin[2]-6) -gt 1e-6 -or
         @((Get-FileHash -LiteralPath 'pose-a.png','pose-b.png','cutaway.png').Hash | Sort-Object -Unique).Count -ne 3) { throw 'Keyframe or scene mismatch' }
-    $batchRoot = Join-Path $work ('review-' + [guid]::NewGuid().ToString('N'))
-    $batch = & "$Package/scripts/Publish-Design.ps1" -Source 'plate.iforge','fixture.iforge' -Destination $batchRoot -EnvelopeMm 110,100,100
-    if ($batch.Count -ne 2 -or $batch[0].step -ne 'verified' -or $batch[0].stl -ne 'verified' -or
-        $batch[0].world_size_check -ne 'exceeds' -or $batch[1].world_size_check -ne 'within' -or
-        !(Test-Path -LiteralPath "$batchRoot/design-002/Review.md")) { throw 'Batch delivery mismatch' }
-    & "$Package/scripts/Convert-SceneToObj.ps1" -Scene 'handoff.fscene' -Destination "$batchRoot/obj"
-    $faces = @(Get-Content -Encoding UTF8 -LiteralPath "$batchRoot/obj/scene.obj" | Where-Object { $_ -like 'f *' })
-    $colors = @(Get-Content -Encoding UTF8 -LiteralPath "$batchRoot/obj/scene.mtl" | Where-Object { $_ -like 'Kd *' })
-    if ($faces.Count -ne ($handoff.objects | ForEach-Object { $_.triangles.Count } | Measure-Object -Sum).Sum -or
-        $colors.Count -ne $handoff.objects.Count) { throw 'Renderer adapter mismatch' }
-    Write-Host 'PASS fixed-scale PNG keyframes, clip, scene, OBJ/MTL and batch delivery'
-    Write-Host "STL verified: $verifiedMeshes/$($examples.Count); review: $($meshWarnings.Count) ($($meshWarnings -join ', '))"
-    Write-Host "PASS design examples and STEP/BREP readback: $exchangeChecks/$($examples.Count*2) files"
+    Write-Host 'PASS fixed-scale PNG keyframes, clip and scene'
     Write-Host "PASS $($manifest.kind): $($manifest.files.Count) checksums, spec, doctor, $($examples.Count) examples, parameter replay, MCP. Output $work"
 } finally {
     foreach ($key in $oldEnvironment.Keys) { [Environment]::SetEnvironmentVariable($key, $oldEnvironment[$key]) }

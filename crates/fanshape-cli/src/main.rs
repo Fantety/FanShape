@@ -1,7 +1,7 @@
 mod isolation;
 use clap::{Parser, Subcommand};
 use fanshape_core::session::Session;
-use fanshape_lang::{Params, spec};
+use fanshape_lang::{Params, cli_spec};
 use isolation::Isolated;
 use serde_json::{Value, json};
 use std::{
@@ -34,58 +34,7 @@ enum Command {
         topic: String,
     },
     /// Build and validate a complete design; optionally change parameters and save outputs.
-    Eval {
-        /// UTF-8 .iforge source. Use - or omit for stdin unless using --code.
-        source: Option<PathBuf>,
-        /// Complete ForgeScript text instead of SOURCE, e.g. 'part p=box(80,50,8)'.
-        #[arg(long)]
-        code: Option<String>,
-        /// Base directory for relative references in --code or stdin.
-        #[arg(long)]
-        base_dir: Option<PathBuf>,
-        /// Exact build or read-only layout from a prepared cache.
-        #[arg(long)]
-        mode: Option<String>,
-        /// Create a new cache in exact mode; consume it in layout mode.
-        #[arg(long)]
-        cache: Option<PathBuf>,
-        /// JSON object keyed by external declaration name; use --save for the updated source.
-        #[arg(long)]
-        asset_updates: Option<String>,
-        /// Replace a param expression with NAME=NUMBER; repeat for multiple parameters.
-        #[arg(long="set",value_parser=parse_set)]
-        set: Vec<(String, f64)>,
-        /// Write .iforge, .step/.stp, .brep, .stl, .fscene or .png; repeat up to 16 including --save.
-        #[arg(long = "out")]
-        out: Vec<PathBuf>,
-        /// Save full edited .iforge to a new path. CLI calls do not share a session.
-        #[arg(long)]
-        save: Option<PathBuf>,
-        /// PNG view: quad, front, back, left, right, top or iso.
-        #[arg(long, default_value = "quad")]
-        view: String,
-        /// PNG-only JSON controls: camera, visibility, clipping and markers. See spec --topic views.
-        #[arg(long,value_parser=parse_preview)]
-        preview: Option<Value>,
-        /// PNG size in pixels (128..2048).
-        #[arg(long, default_value_t = 1024)]
-        size: usize,
-        /// Select a leaf path or rigid group. Repeat for multiple objects.
-        #[arg(long, conflicts_with = "part")]
-        selection: Vec<String>,
-        /// Save a portable project into a new directory.
-        #[arg(long)]
-        bundle: Option<PathBuf>,
-        /// Export one part or instance; never restricts validation or .iforge source.
-        #[arg(long)]
-        part: Option<String>,
-        /// Include build, feature and output timings in JSON.
-        #[arg(long, requires = "json")]
-        profile: bool,
-        /// Print full-precision JSON including validation, exports and any failures.
-        #[arg(long)]
-        json: bool,
-    },
+    Eval(Box<EvalArgs>),
     /// Measure a design, inspect external CAD or verify a written STL/STEP/BREP.
     Inspect {
         /// .iforge, .step/.stp/.brep or binary .stl (kind=export). Omit only for file-to-file compare or reach.
@@ -160,6 +109,160 @@ enum Command {
     #[command(hide = true, name = "__worker")]
     Worker,
 }
+
+#[derive(clap::Args, Debug)]
+struct EvalArgs {
+    /// UTF-8 .iforge source. Use - or omit for stdin unless using --code.
+    source: Option<PathBuf>,
+    /// Complete ForgeScript text instead of SOURCE, e.g. 'part p=box(80,50,8)'.
+    #[arg(long)]
+    code: Option<String>,
+    /// Edit a .iforge input once: add param/let/part or extend a local part. Use --save to persist.
+    #[arg(long)]
+    patch: Option<String>,
+    /// Base directory for relative references in --code or stdin.
+    #[arg(long)]
+    base_dir: Option<PathBuf>,
+    /// Exact build or read-only layout from a prepared cache.
+    #[arg(long)]
+    mode: Option<String>,
+    /// Create a new cache in exact mode; consume it in layout mode.
+    #[arg(long)]
+    cache: Option<PathBuf>,
+    /// JSON object keyed by external declaration name; use --save for the updated source.
+    #[arg(long)]
+    asset_updates: Option<String>,
+    /// Replace a param expression with NAME=NUMBER; repeat for multiple parameters.
+    #[arg(long="set",value_parser=parse_set)]
+    set: Vec<(String, f64)>,
+    /// Write .iforge, .step/.stp, .brep, .stl, .fscene or .png; repeat up to 16 including --save.
+    #[arg(long = "out")]
+    out: Vec<PathBuf>,
+    /// Save full edited .iforge to a new path. CLI calls do not share a session.
+    #[arg(long)]
+    save: Option<PathBuf>,
+    /// PNG view: quad, front, back, left, right, top or iso.
+    #[arg(long, default_value = "quad")]
+    view: String,
+    /// PNG-only JSON controls: camera, visibility, clipping and markers. See spec --topic views.
+    #[arg(long,value_parser=parse_preview)]
+    preview: Option<Value>,
+    /// PNG size in pixels (128..2048).
+    #[arg(long, default_value_t = 1024)]
+    size: usize,
+    /// Select a leaf path or rigid group. Repeat for multiple objects.
+    #[arg(long, conflicts_with = "part")]
+    selection: Vec<String>,
+    /// Save a portable project into a new directory.
+    #[arg(long)]
+    bundle: Option<PathBuf>,
+    /// Export one part or instance; never restricts validation or .iforge source.
+    #[arg(long)]
+    part: Option<String>,
+    /// Include build, feature and output timings in JSON.
+    #[arg(long, requires = "json")]
+    profile: bool,
+    /// Print full-precision JSON including validation, exports and any failures.
+    #[arg(long)]
+    json: bool,
+}
+
+impl EvalArgs {
+    fn run(self, session: &mut Session<Isolated>) -> Result<(Value, bool), String> {
+        let EvalArgs {
+            mut source,
+            mut code,
+            patch,
+            base_dir,
+            asset_updates,
+            selection,
+            bundle,
+            mode,
+            cache,
+            set,
+            mut out,
+            save,
+            view,
+            preview,
+            size,
+            profile,
+            part,
+            json,
+        } = self;
+        if patch.is_some()
+            && (source
+                .as_deref()
+                .is_none_or(|p| p == std::path::Path::new("-"))
+                || code.is_some()
+                || base_dir.is_some()
+                || !set.is_empty()
+                || asset_updates.is_some()
+                || cache.is_some()
+                || bundle.is_some()
+                || mode.as_deref().is_some_and(|m| m != "exact"))
+        {
+            return Err("--patch requires a .iforge file and exact mode; omit --code, --base-dir, --set, --asset-updates, --cache and --bundle".into());
+        }
+        if source.is_some() && code.is_some() {
+            return Err("use either code or file".into());
+        }
+        if code.is_none()
+            && source
+                .as_deref()
+                .is_none_or(|p| p == std::path::Path::new("-"))
+        {
+            let mut text = String::new();
+            io::stdin()
+                .take(1048577)
+                .read_to_string(&mut text)
+                .map_err(|e| e.to_string())?;
+            code = Some(text);
+            source = None
+        }
+        if let Some(p) = save {
+            if !p
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("iforge"))
+            {
+                return Err("--save requires .iforge".into());
+            }
+            out.push(p);
+        }
+        let mut request = json!({
+            "selection":(!selection.is_empty()).then_some(selection), "out":out, "profile":profile,
+            "view":view, "preview":preview, "size":size, "part":part
+        });
+        if let Some(fragment) = patch {
+            // Load once, with no outputs. Only this invocation owns this revision.
+            let loaded = session.call("eval", json!({"file":source}));
+            if loaded.get("error").is_some() {
+                return Ok((loaded, json));
+            }
+            request["patch"] = Value::String(fragment);
+            request["base_revision"] = loaded["revision"].clone();
+        } else {
+            request["code"] = json!(code);
+            request["file"] = json!(source);
+            request["base_dir"] = json!(base_dir);
+            request["mode"] = json!(mode);
+            request["cache"] = json!(cache);
+            request["bundle"] = json!(bundle);
+            request["asset_updates"] = asset_updates
+                .map(|s| serde_json::from_str::<Value>(&s).map_err(|e| e.to_string()))
+                .transpose()?
+                .unwrap_or_default();
+            request["set"] = json!(set.into_iter().collect::<Params>());
+        }
+        let mut result = session.call("eval", request);
+        if result.get("base_revision").is_some() && result["state_changed"] == true {
+            result["recovery"] = json!(
+                "Retry failed outputs from the saved .iforge, or use the original input plus --patch in a fresh process. Never reapply to an edited file."
+            );
+        }
+        Ok((result, json))
+    }
+}
+
 fn parse_preview(s: &str) -> Result<Value, String> {
     serde_json::from_str::<Value>(s)
         .map_err(|e| e.to_string())
@@ -218,54 +321,13 @@ fn run(cmd: Command) -> Result<Option<(Value, bool)>, String> {
         Command::Spec { topic } => {
             println!(
                 "{}",
-                spec(&topic).ok_or_else(|| format!(
+                cli_spec(&topic).ok_or_else(|| format!(
                     "unknown spec topic: {topic}; run `fanshape spec` for the core index"
                 ))?
             );
             return Ok(None);
         }
-        Command::Eval {
-            mut source,
-            mut code,base_dir,asset_updates,selection,bundle,mode,cache,
-            set,
-            mut out,
-            save,
-            view,
-            preview,
-            size,
-            profile,
-            part,
-            json,
-        } => {
-            if source.is_some() && code.is_some() {
-                return Err("use either code or file".into());
-            }
-            if code.is_none()
-                && source
-                    .as_deref()
-                    .is_none_or(|p| p == std::path::Path::new("-"))
-            {
-                let mut text = String::new();
-                io::stdin()
-                    .take(1048577)
-                    .read_to_string(&mut text)
-                    .map_err(|e| e.to_string())?;
-                code = Some(text);
-                source = None
-            }
-            if let Some(p) = save {
-                if !p
-                    .extension()
-                    .is_some_and(|e| e.eq_ignore_ascii_case("iforge"))
-                {
-                    return Err("--save requires .iforge".into());
-                }
-                out.push(p);
-            }
-            let asset_updates=asset_updates.map(|s|serde_json::from_str::<Value>(&s).map_err(|e|e.to_string())).transpose()?;
-            let changes: Params = set.into_iter().collect();
-            (session.call("eval",json!({"file":source,"code":code,"base_dir":base_dir,"mode":mode,"cache":cache,"asset_updates":asset_updates,"selection":(!selection.is_empty()).then_some(selection),"bundle":bundle,"set":changes,"out":out,"profile":profile,"view":view,"preview":preview,"size":size,"part":part})),json)
-        }
+        Command::Eval(args) => args.run(&mut session)?,
         Command::Inspect {
             source,
             against,
@@ -425,6 +487,10 @@ fn main() -> ExitCode {
         println!("{result}")
     } else if code.is_some() {
         eprintln!("{result:#}")
+    } else if result.get("base_revision").is_some() {
+        println!("{}", fanshape_mcp::feedback("eval", &result));
+    } else if result["source"].is_string() && result["span"].is_array() {
+        println!("{}", fanshape_mcp::feedback("inspect", &result));
     } else if let Some(text) = fanshape_mcp::measurement(&result) {
         println!("{text}");
     } else if let Some(parts) = result["parts"].as_object() {

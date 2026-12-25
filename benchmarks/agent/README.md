@@ -4,16 +4,16 @@
 
 ## 固定回执对照
 
-[agent-baseline.mjs](../../scripts/agent-baseline.mjs) 是开发回归脚本，不是模型驱动。每次用独立的真实 MCP 进程执行同一组动作，不改变下方参与者题组、预算或文件权限。在仓库根目录运行；`$oldExe` 和 `$newExe` 是分别保留的两个程序，旁边的 `runtime/bin` 内容必须相同。`$oldSkill` 指向基线入口文件。以下使用 PowerShell 7，报告用 UTF-8 保存。
+[agent-baseline.mjs](../../scripts/agent-baseline.mjs) 是开发回归脚本，不是模型驱动。每次用独立的真实 MCP 进程执行同一组动作，不改变下方参与者题组、预算或文件权限。在仓库根目录运行；`$oldExe` 和 `$newExe` 是分别保留的两个程序，旁边的 `runtime/bin` 内容必须相同。协议回放默认不读取 Skill；可选 `--skill` 只记录指定文件的历史版本摘要，不将内容提供给服务或参与者。以下使用 PowerShell 7，报告用 UTF-8 保存。
 
 ```powershell
-node scripts/agent-baseline.mjs --exe $oldExe --skill $oldSkill > target/before.json
-node scripts/agent-baseline.mjs --exe $oldExe --against target/before.json > target/skill-only.json
-node scripts/agent-baseline.mjs --exe $newExe --skill $oldSkill --against target/before.json > target/program-only.json
+node scripts/agent-baseline.mjs --exe $oldExe > target/before.json
 node scripts/agent-baseline.mjs --exe $newExe --against target/before.json > target/after.json
 ```
 
-`--against` 核对平台、Node、套件、运行库、工具清单和调用顺序。除三份改动的主题与四个预期错误外，逐项核对整个 MCP `result` 的摘要。错误另验错误码、修订与未提交状态；选择错误还验匹配数。`actionBytes` 是调用参数对象，`textBytes` 为第一段原文，`structuredBytes` 和 `resultBytes` 为解析后按 `JSON.stringify` 重编码的 UTF-8 字节。`resultBytes` 已含两种通道，不再相加；不含 JSON-RPC 外壳。脚本只读取 Skill 的大小和摘要，并不向模型注入。评估首个正确动作前的阅读及真实修复率仍需独立参与者。
+`--against` 核对平台、Node、套件、运行库、工具清单和调用顺序。0.3 的对照只对 `eval` 的 `patch/base_revision` 和对应的两条工具描述做兼容归一化；除 `topic/core` 索引和 `topic/paths` 分入口调用示例外，逐项核对整个 MCP `result` 的摘要，包含错误。错误另验错误码、修订与未提交状态；选择错误还验匹配数。`actionBytes` 是调用参数对象，`textBytes` 为第一段原文，`structuredBytes` 和 `resultBytes` 为解析后按 `JSON.stringify` 重编码的 UTF-8 字节。`resultBytes` 已含两种通道，不再相加；不含 JSON-RPC 外壳。评估首个正确动作前的阅读及真实修复率仍需独立参与者。
+
+**P5.E 增量对照**：`node scripts/agent-incremental.mjs` 回放创建、局部编辑、失败恢复、共享定义、关联草图、锁定依赖、长管道和改参。另用 `--baseline --exe <旧程序>` 对照未支持补丁的版本。记录实际文件写入、请求和回执字节、重建、特征复用、失败次数、单独采集的构建时间及端到端时间；每个场景检查最终几何和参数。基线详情见[工程记录](../../docs/IncrementalEditing.md)。重新编译可能改变本机桥接库摘要；固定回执比较时先使用同一套兼容运行库，再以各自运行库复核，不略过摘要检查。
 
 **P5.0 工程对照**：Windows x64，Node 24.16.0，OCCT 8.0.2，`5b0d18c` debug 与工作区 release，均自报 0.2.2。同一套运行库下，39 次调用有 32 次完整结果相同，包括 19 次 `interference / compare / path / reach / motion` 查询。净距题覆盖改孔径、只改姿态、阈值未决、穿透、接触与包含；另验错误后原设计保留、选面修复和路径改参。换回新程序自己的运行库单独复查，39 项结果与受控新程序一致。只换 Skill 时回执相同是固定动作的预期，不代表模型成绩。
 
@@ -43,6 +43,7 @@ node scripts/agent-baseline.mjs --exe $newExe --against target/before.json > tar
 | `spatial` | `typed-tip` | 同样的运动条件，源中声明局部基准所有者 |
 | | `seat-owner` | 修复实例所有者；保留别名、消费路径、几何和运动 |
 | | `persistent-bore` | 从 `E_SELECTION` 的多匹配修复定义空间规则；改孔距、孔径、厚度重选 |
+| `editing` | `edit-margins`、`edit-sleeve`、`edit-shared` | 在已加载的板、轴或共享方块上添加关联几何；隔离复建并隐藏改参 |
 | `design` | `edge-margin`、`constant-wall` | 参数化单件：矩形板孔位边距、圆环壁厚与轴向尺寸 |
 | | `radial-fit`、`rectangular-fit` | 配套：轴套的径向余量、矩形窗口四侧的净空；独立检查材料和干涉 |
 | | `opposed-jaws`、`upright-stop` | 布局：对称共用定义、旋转后的支撑高度和板间距 |
@@ -54,7 +55,9 @@ node scripts/agent-baseline.mjs --exe $newExe --against target/before.json > tar
 
 只在双方都支持的组内比较。每题每轮启动干净的 MCP 进程与临时目录。修复题给源和初始回执，只读题不给源；初始建模不计入参与者提交。只读题至少要有一次成功的当前模型检查，文档查询不算。答案与独立解析值比较：位置和尺寸绝对误差 ≤ 0.001 mm，方向分量 ≤ 10⁻⁶，体积相对误差 ≤ 10⁻⁶。证据门槛不能证明参与者实际利用了证据。
 
-建模题提交完整源，结束后在隔离验证进程逐个复建有效提交，分别验初始参数和一组未在题面提供的改参；检查位姿、约束、几何或绑定，不按源字符串、面号或自述打分。`valid=true` 不代表通过。最后一次提交失败不能借用之前成功修订；改参失败也不通过。评分过程及其工具回执不返回给参与者。内核异常、意外修订变化、协议错误、启动或超时问题中止运行，不作为解题失败计分。
+仅 `--suite editing` 题目提供活动 `revision` 而不直接给源。可使用 `inspect` 的 `query.kind=source` 读单个本地声明，提交仅含 `patch` 和 `base_revision` 的 `eval`，不准整体替换或写文件。参与者结束后，评分器私下导出最后成功修订的完整源，记录 `sourceSha256`，用全新进程复建并做隐藏改参。中间成功尝试在另一条连接上复现以统计首轮与修复指标。最后一次 `eval` 失败仍判失败。旧题组明确拒绝 `source` 和补丁。
+
+原有建模题提交完整源，结束后在隔离验证进程逐个复建有效提交，分别验初始参数和一组未在题面提供的改参；检查位姿、约束、几何或绑定，不按源字符串、面号或自述打分。`valid=true` 不代表通过。最后一次提交失败不能借用之前成功修订；改参失败也不通过。评分过程及其工具回执不返回给参与者。内核异常、意外修订变化、协议错误、启动或超时问题中止运行，不作为解题失败计分。
 
 ## 运行
 
@@ -76,7 +79,7 @@ node scripts/agent-benchmark.mjs run --suite design --model participant-id --set
 {"name":"finish","answer":{"point":[0,0,0],"normal":[0,0,1]}}
 ```
 
-每题工具预算默认 8（1–32）。`inspect` 可用 `part/query/topic/lint`，建模与修复题另可用 `eval {code}`。禁止文件、草稿源、导出、事务和其他工具；违规动作收到 `E_POLICY`，与出错的工具调用一样消耗预算。剩余 0 时仍可 `finish`；继续请求工具则本题失败。建模题 `finish` 无需答案，只读题按题面字段作答。交互模式在末尾输出整组汇总；`--out` 要求新路径。
+每题工具预算默认 8（1–32）。`inspect` 可用 `part/query/topic/lint`，原有建模与修复题另可用 `eval {code}`，编辑题只用 `eval {patch,base_revision}` 修改。禁止文件、草稿源、导出、事务和其他工具；违规动作收到 `E_POLICY`，与出错的工具调用一样消耗预算。剩余 0 时仍可 `finish`；继续请求工具则本题失败。建模题 `finish` 无需答案，只读题按题面字段作答。交互模式在末尾输出整组汇总；`--out` 要求新路径。
 
 ### 独立模型驱动
 

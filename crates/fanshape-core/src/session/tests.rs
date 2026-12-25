@@ -1,6 +1,7 @@
 //! Protocol faults must not publish a candidate, pop undo, or clear checkpoints.
 mod acceptance;
 mod dimensions;
+mod patch;
 use super::*;
 use fanshape_kernel::{MeasurementReport, ShapeSummary, ValidationReport};
 
@@ -33,6 +34,7 @@ fn receipt(t: f64) -> BuildReport {
         warnings: vec![],
     };
     BuildReport {
+        placements: Default::default(),
         checks: vec![],
         readings: BTreeMap::new(),
         assets: Default::default(),
@@ -57,6 +59,7 @@ fn build_request(profile: bool) -> Request {
             radii: Arc::default(),
         }),
         profile,
+        delta: false,
         trial: false,
     }
 }
@@ -206,6 +209,7 @@ fn missing_or_mismatched_asset_receipts_cannot_replace_the_replay_source() {
             files: BTreeMap::from([(sha.clone(), "unused.step".into())]),
         }),
         profile: false,
+        delta: false,
         trial: false,
     };
     assert!(

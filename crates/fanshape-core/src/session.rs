@@ -1,6 +1,7 @@
 //! Durable transaction boundary. Snapshots contain sources, not native handles.
 pub(crate) mod assets;
 mod backend;
+mod delta;
 mod eval;
 mod export;
 mod history;
@@ -100,13 +101,25 @@ impl<B: Backend> Session<B> {
     pub fn call(&mut self, name: &str, arguments: Json) -> Json {
         let old = self.revision;
         let result = match name {
+            "eval"
+                if ["patch", "base_revision"]
+                    .iter()
+                    .any(|k| arguments.get(*k).is_some_and(Json::is_null)) =>
+            {
+                Err(invalid(
+                    "omit unused patch fields; null is not a patch or revision",
+                ))
+            }
             "eval" => parse(
                 arguments,
-                "use code or file, numeric set and optional out; see topic=parameters",
+                "use code/file, numeric set or patch with base_revision; see topic=parameters",
             )
             .and_then(|a| self.eval(a)),
             "inspect" => {
                 let hint = match arguments["query"]["kind"].as_str() {
+                    Some("source") => {
+                        "supply a local param, let or part name and optional byte offset; see topic=parameters"
+                    }
                     Some("export") => "supply file and query.kind=export; see topic=export",
                     Some("reach" | "path") => {
                         "check trajectory, path and clearance fields; see topic=paths"

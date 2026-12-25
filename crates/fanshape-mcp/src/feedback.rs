@@ -193,7 +193,40 @@ fn warnings(text: &mut String, data: &Value) {
 
 pub(super) fn build(data: &Value) -> String {
     let mut text = format!("OK rev={} valid={}", data["revision"], data["valid"]);
-    if let Some(changes) = data["changed"].as_object() {
+    let patch = data.get("base_revision").is_some();
+    if patch {
+        for key in ["edited", "added", "unplaced"] {
+            if let Some(names) = data[key].as_array().filter(|n| !n.is_empty()) {
+                text.push_str(&format!(
+                    "\n{key}: {}",
+                    names
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ));
+            }
+        }
+        let rebuilt = data["truncated"]["rebuilt"]["total"]
+            .as_u64()
+            .unwrap_or_else(|| data["rebuilt"].as_array().map_or(0, Vec::len) as u64);
+        text.push_str(&format!(
+            "\nrebuilt: {rebuilt} definitions; unchanged: {} visible",
+            data["unchanged"]
+        ));
+        if let Some(a) = data.get("assembly") {
+            text.push_str(&format!("\n{}", assembly(a)));
+        }
+        if let Some(t) = data.get("truncated") {
+            text.push_str(&format!(
+                "\ntruncated: {t} {}",
+                data["more"].as_str().unwrap_or_default()
+            ));
+        }
+        if let Some(w) = data.get("warnings") {
+            text.push_str(&format!("\nwarnings: {w}"));
+        }
+    } else if let Some(changes) = data["changed"].as_object() {
         text.push_str(" delta (changed parts/instances only; inspect {} for all)");
         if changes.is_empty() && data["parts"].as_object().is_some_and(|p| p.is_empty()) {
             text.push_str("; no parameter or geometry changes reported");
@@ -204,7 +237,7 @@ pub(super) fn build(data: &Value) -> String {
     } else {
         text.push_str(" full build");
     }
-    if let Some(a) = data.get("assembly") {
+    if !patch && let Some(a) = data.get("assembly") {
         text.push_str(&format!(
             "\n{} rebuilt={} changed={}\nInspect kind=assembly for poses/joints; interference for pairs.",
             assembly(a), data["rebuilt"].as_array().map_or(0, Vec::len),
@@ -226,6 +259,9 @@ pub(super) fn build(data: &Value) -> String {
             ));
             if data.get("assembly").is_some() && part["centroid"].is_array() {
                 text.push_str(&format!(" center={} mm", vector(&part["centroid"])));
+            }
+            if let Some(change) = part["change"].as_str() {
+                text.push_str(&format!(" {change} at={}", vector(&part["pose"]["origin"])));
             }
             if let Some(prev) = part["previous_volume"].as_f64() {
                 let percent = (volume / prev - 1.) * 100.;

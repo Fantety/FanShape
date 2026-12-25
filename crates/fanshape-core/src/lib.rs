@@ -274,6 +274,7 @@ impl<K: Kernel> Engine<K> {
             |a, b| proximity::measure(self.kernel.as_ref(), &visible[a].solid, &visible[b].solid),
         )?;
         let report = BuildReport {
+            placements: Default::default(),
             checks: passes,
             readings,
             assets: asset_report.clone().into(),
@@ -462,6 +463,7 @@ impl<K: Kernel> Engine<K> {
             return Err(invalid("use lint and query in separate requests"));
         }
         match q {
+            Query::Source { .. } => Err(invalid("source requires an active design session")),
             Query::Definition {
                 name,
                 child,

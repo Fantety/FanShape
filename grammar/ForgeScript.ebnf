@@ -1,7 +1,12 @@
-(* ForgeScript v0.2. UTF-8, ASCII names, case sensitive. Whitespace and
+(* ForgeScript v0.3. UTF-8, ASCII names, case sensitive. Whitespace and
    comments separate tokens. A newline is required between consecutive
    declarations unless a semicolon is present. Expressions may span lines. *)
 source      = declaration, { separator, declaration }, [ ";" ] ;
+(* Independent eval.patch entry, never a source declaration. Only old local
+   parts, once per target. Calls must be registered pipeline features. *)
+patch       = edit, { separator, edit }, [ ";" ] ;
+edit        = ("param" | "let" | "part"), name, "=", expression
+            | "extend", name, "|", call, { "|", call } ;
 separator   = ";" | ? a line break between complete declarations ? ;
 declaration = ("param" | "let" | "part" | "instance" | "mate"), name, "=", expression
             | "external", name, "=", "asset", "(", argument, { ",", argument }, [ "," ], ")" ;

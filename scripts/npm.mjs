@@ -11,11 +11,11 @@ const dist = join(root, 'target/dist');
 const json = path => JSON.parse(readFileSync(path, 'utf8'));
 const targets = json(join(root, 'npm/platforms.json'));
 const occt = json(join(root, 'scripts/occt-source.json'));
-const skill = join(dist, 'skills/fanshape');
-const manifest = json(join(skill, 'manifest.json'));
+const portable = join(dist, 'portable');
+const manifest = json(join(portable, 'manifest.json'));
 const { version, platform } = manifest;
 assert.match(version, /^\d+\.\d+\.\d+$/);
-assert.equal(manifest.kind, 'skill');
+assert.equal(manifest.kind, 'portable');
 const target = targets[platform];
 const [os, cpu] = target.split('-');
 assert.equal(os, process.platform);
@@ -44,20 +44,27 @@ function pack(name, properties, files) {
   assert.equal(report.name, name);
   assert.equal(report.version, version);
   const allowed = new Set(['package.json', 'LICENSE', 'README.md', ...config.files]);
-  if (config.os) {
-    allowed.delete('skills/fanshape');
-    allowed.add('skills/fanshape/manifest.json');
-    for (const file of manifest.files) {
-      assert(!/^(source\.zip|target\/|\.git|node_modules\/)|\.(rs|cpp|pdb|obj|lib|hxx|a)$/.test(file.path));
-      assert.equal(createHash('sha256').update(readFileSync(join(skill, file.path))).digest('hex'), file.sha256);
-      allowed.add(`skills/fanshape/${file.path}`);
-    }
-  }
   assert.deepEqual(new Set(report.files.map(file => file.path)), allowed);
   console.log(`${report.filename} ${report.integrity}`);
 }
 try {
-  pack(`${entry}-${target}`, { os: [os], cpu: [cpu], ...(os === 'linux' && { libc: ['glibc'] }) }, { 'skills/fanshape': skill });
+  // Package only the verified portable runtime, not guides, tests or examples.
+  const exe = os === 'win32' ? 'fanshape.exe' : 'fanshape';
+  assert.equal(manifest.cli, exe);
+  const native = {};
+  for (const file of manifest.files) {
+    const path = file.path;
+    assert(!/(^\/|[:\\]|(^|\/)\.{1,2}(\/|$))/.test(path));
+    const notice = path.startsWith('licenses/');
+    if (!notice && !path.startsWith('runtime/') && path !== exe && path !== 'VCRUNTIME140.dll') continue;
+    assert(!/\.(rs|cpp|pdb|obj|lib|hxx|a)$|(^|\/)SKILL\.md$/i.test(path));
+    const src = join(portable, path);
+    assert.equal(createHash('sha256').update(readFileSync(src)).digest('hex'), file.sha256, path);
+    native[notice ? path : `bin/${path}`] = src;
+  }
+  assert(native[`bin/${exe}`] && native['bin/runtime/libraries.txt'] && native['licenses/cargo.json']);
+  for (const lib of manifest.libraries) assert(native[`bin/runtime/bin/${lib}`], lib);
+  pack(`${entry}-${target}`, { os: [os], cpu: [cpu], ...(os === 'linux' && { libc: ['glibc'] }) }, native);
   pack(entry, {
     engines: { node: '>=22.20.0' }, bin: { [entry]: 'cli.cjs' },
     optionalDependencies: Object.fromEntries(Object.values(targets).map(t => [`${entry}-${t}`, version])),

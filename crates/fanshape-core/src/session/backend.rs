@@ -23,7 +23,18 @@ pub struct BuildInput {
 }
 
 #[derive(Debug, Serialize, Deserialize)]
+pub(crate) struct Placement {
+    pub definition: String,
+    pub origin: [f64; 3],
+    pub u: [f64; 3],
+    pub v: [f64; 3],
+}
+
+#[derive(Debug, Serialize, Deserialize)]
 pub struct BuildReport {
+    // Optional worker evidence for changed occurrences. Not an input to replay.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) placements: BTreeMap<String, Placement>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) checks: Vec<Pass>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -60,6 +71,16 @@ pub enum Response {
     Report(Json),
 }
 impl BuildReport {
+    pub(super) fn placements_match(&self, delta: bool) -> bool {
+        let Some(scene) = self.assembly.as_ref().filter(|_| delta) else {
+            return self.placements.is_empty();
+        };
+        self.placements.keys().eq(&scene.changed_instances)
+            && self.placements.values().all(|p| {
+                scene.definitions.binary_search(&p.definition).is_ok()
+                    && fanshape_kernel::geometry::Frame::new(p.origin, p.u, p.v).is_some()
+            })
+    }
     fn readings_match(&self, radii: &[RadiusBinding]) -> bool {
         self.readings.len() == radii.len()
             && radii.iter().all(|b| {
@@ -209,6 +230,8 @@ pub enum Request {
         input: Arc<BuildInput>,
         profile: bool,
         trial: bool,
+        #[serde(default)]
+        delta: bool,
     },
     Sketch {
         files: BTreeMap<String, PathBuf>,
@@ -275,6 +298,7 @@ impl Request {
                     input,
                     profile,
                     trial: false,
+                    delta,
                 },
                 Response::Built(r),
             )
@@ -283,9 +307,10 @@ impl Request {
                     input,
                     profile,
                     trial: true,
+                    delta,
                 },
                 Response::Trial { build: r, .. },
-            ) => input.accepts(r, *profile),
+            ) => input.accepts(r, *profile) && r.placements_match(*delta),
             (Self::Layout(_), Response::Report(r)) => {
                 r["mode"] == "layout"
                     && r["verified"] == false
@@ -323,6 +348,7 @@ impl<K: Kernel> Backend for Engine<K> {
                 input,
                 profile,
                 trial,
+                delta,
             } => {
                 let BuildInput {
                     source,
@@ -352,8 +378,24 @@ impl<K: Kernel> Backend for Engine<K> {
                         features,
                     })
                 } else {
-                    self.project(source, profile, &mut loader, &checks, &radii)
-                        .map(Response::Built)
+                    let mut build = self.project(source, profile, &mut loader, &checks, &radii)?;
+                    if delta && let (Some(summary), Some(scene)) = (&build.assembly, &self.assembly)
+                    {
+                        for path in &summary.changed_instances {
+                            let root = path.split('/').next().unwrap();
+                            let pose = self.leaves[path].pose;
+                            build.placements.insert(
+                                path.clone(),
+                                Placement {
+                                    definition: scene.instances[root].definition.clone(),
+                                    origin: pose.origin(),
+                                    u: pose.u(),
+                                    v: pose.v(),
+                                },
+                            );
+                        }
+                    }
+                    Ok(Response::Built(build))
                 }
             }
             Request::Prepare { source, dir } => {

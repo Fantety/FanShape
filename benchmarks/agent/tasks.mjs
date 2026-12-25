@@ -10,6 +10,30 @@ const tip = {
   prompt: '求解后 arm 上的 tip 位于该零件局部 (1,2,8)，法向为局部 +Z。返回世界坐标 point 和单位方向 normal，均为三元数组，不使用放置初值。',
 };
 export const suites = {
+  editing: [
+    {
+      id:'edit-margins', type:'edit', category:'part',
+      prompt:'保留居中板 panel（参数 width=64，Y 长 34，厚 5）及参数 margin=9。追加两个 Z 向直径 6 通孔，y=0，分别距两 X 端面 margin，改参后边距仍联动。仅此一件。',
+      seed:'param width=64\nparam margin=9\npart panel=box(width,34,5)',
+      defaults:{width:64,margin:9}, edit:{width:76,margin:12},
+    },
+    {
+      id:'edit-sleeve', type:'edit', category:'fit',
+      prompt:'已有原点居中、直径 diameter=10、高 24 的 Z 轴 shaft。添加独立参数 gap=0.25 和一件同心居中、外半径 12、高 10 的直通 sleeve；内壁到轴的单边净距始终为 gap。',
+      seed:'param diameter=10\npart shaft=cyl(d=diameter,h=24)',
+      defaults:{diameter:10,gap:0.25}, edit:{diameter:13,gap:0.6},
+    },
+    {
+      id:'edit-shared', type:'edit', category:'layout',
+      prompt:'固定的 left 和 right 共用居中方块 pad（20×16×6），中心 X=±pitch/2，Y=Z=0。保留 pitch=50 和 bore=4 的参数驱动，为两件各加一个居中 Z 通孔，孔径 bore，不改变装配。',
+      seed:`param pitch=50; param bore=4
+part pad=box(20,16,6)
+instance left=place(pad,at=(-pitch/2,0,0))
+instance right=place(pad,at=(pitch/2,0,0))
+mate a=ground(left); mate b=ground(right)`,
+      defaults:{pitch:50,bore:4}, edit:{pitch:60,bore:7},
+    },
+  ],
   design: [
     {
       id:'edge-margin', category:'part', type:'build',

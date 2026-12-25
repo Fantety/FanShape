@@ -22,7 +22,7 @@ const pack = (name, fields) => {
 };
 try {
   process.chdir(work);
-  for (const dir of ['scripts', 'npm', 'package', 'target/artifacts', 'target/dist/skills/fanshape']) mkdirSync(dir, { recursive: true });
+  for (const dir of ['scripts', 'npm', 'package', 'target/artifacts', 'target/dist/portable']) mkdirSync(dir, { recursive: true });
   copyFileSync(join(root, 'npm/platforms.json'), 'npm/platforms.json');
   const occt = { version: '8.0.2', commit: 'fixture', sha256: createHash('sha256').update('source').digest('hex') };
   json('scripts/occt-source.json', occt);
@@ -35,7 +35,7 @@ try {
     for (const kind of ['', '-skill']) writeFileSync(`target/dist/FanShape-${version}-${platform}${kind}.${ext}`, platform);
     const [os, cpu] = target.split('-');
     pack(`${entry}-${target}`, { os: [os], cpu: [cpu], ...(os === 'linux' && { libc: ['glibc'] }) });
-    json('target/dist/skills/fanshape/manifest.json', { version, platform, occt });
+    json('target/dist/portable/manifest.json', { version, platform, occt });
     release('stage', platform);
     renameSync('target/publish', `target/artifacts/native-${platform}`);
   }

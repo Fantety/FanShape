@@ -26,7 +26,7 @@ function filesFor(platform, version) {
   return files;
 }
 function stage(platform) {
-  const manifest = json('target/dist/skills/fanshape/manifest.json');
+  const manifest = json('target/dist/portable/manifest.json');
   assert.equal(manifest.platform, platform);
   assert.equal(manifest.occt.commit, occt.commit, 'Only pinned source builds may be published');
   assert.equal(manifest.occt.sha256, occt.sha256);

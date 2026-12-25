@@ -292,3 +292,35 @@ fn bad_requests_fail_before_reporting_false_confidence() {
         assert!(m.call("inspect", bad.clone())["error"].is_object());
     }
 }
+
+#[test]
+fn patch_obstacle_and_adjust_bend_preserves_path_and_motion_evidence() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut hot = Mcp::new(dir.path());
+    hot.call("eval", json!({"code":ROUTE}));
+    let r = hot.call(
+        "eval",
+        json!({"base_revision":1,"patch":"extend stop | move(0,0,4)","out":["route.iforge"]}),
+    );
+    assert_eq!(r["rebuilt"], json!(["stop"]), "{r}");
+    let mut cold = Mcp::new(dir.path());
+    cold.call("eval", json!({"file":"route.iforge"}));
+    let path = json!({"part":"track","query":{"kind":"path","samples":3,"min_radius":12,"neighbors":["stop"],"clearance":1}});
+    for session in [&mut hot, &mut cold] {
+        assert_eq!(
+            session.call("eval", json!({"set":{"bend":14}}))["valid"],
+            true
+        );
+    }
+    for q in [path, crossing(7, 1.)] {
+        let mut a = hot.call("inspect", q.clone());
+        let b = cold.call("inspect", q);
+        assert!(a.get("error").is_none(), "{a}");
+        assert_eq!(
+            a.as_object_mut().unwrap().remove("stale"),
+            Some(json!(["route.iforge"]))
+        );
+        a["revision"] = b["revision"].clone();
+        assert_eq!(a, b);
+    }
+}

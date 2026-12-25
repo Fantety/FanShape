@@ -1,0 +1,4 @@
+interface:
+  display_name: "FanShape"
+  short_description: "Build and verify parametric mechanical CAD locally"
+  default_prompt: "Use $fanshape to model a mounting plate, check its dimensions and verify a STEP export."

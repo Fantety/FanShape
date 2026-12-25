@@ -21,29 +21,31 @@ FanShape 是面向 AI Agent 的无界面参数化 CAD 工具。通过 Skill、�
 - **[工程视图](docs/Agent.md#工程视图与场景交接)**：固定比例对照关键帧、剖切和隔离对象，以 `.fscene` 交接带颜色的世界坐标网格。见 `fanshape spec --topic views`。
 - **修改与导出**：修改 `.iforge` 源文件中的参数后重建模型，导出 STEP/BREP 实体、STL 网格或 PNG 预览。
 
-**0.2.2 新增**：在[双定位单元示例](examples/paired-units.iforge)中复用同一个子装配，在布局模式下调整间距，再用精确模式重建并验证。可按[发布说明](docs/releases/v0.2.2.md)快速复验。
+**0.3.0 新增**：用 `patch` 一次新增多条声明、追加加工，用 `inspect` 按名读取已提交声明，保存后仍是完整的 `.iforge`。[发布说明与示例](docs/releases/v0.3.0.md)。
 
 ## 下载
 
-以下链接指向 v0.2.2。如果安装包尚未上线，请查看[已发布版本](https://github.com/Fantety/FanShape/releases)。
+以下链接指向 v0.3.0。如果安装包尚未上线，请查看[已发布版本](https://github.com/Fantety/FanShape/releases)。
 
-**完整 Skill** 附带命令行和 MCP。只用命令行或 MCP 时，下载**便携包**即可。两者均含运行库，无需另装 CAD 软件。
+两种工作流独立，任选其一。**离线 Skill** 自带本地 CLI，以设计文件为中心工作；**便携包** 提供独立命令行和 MCP 服务端。两者均含运行库，无需互装。见[接入与验收要求](docs/AgentInterfaces.md)。
 
 | 平台 | 完整 Skill | CLI / MCP 便携包 |
 |---|---|---|
-| Windows x64 | [ZIP](https://github.com/Fantety/FanShape/releases/download/v0.2.2/FanShape-0.2.2-windows-x64-skill.zip) | [ZIP](https://github.com/Fantety/FanShape/releases/download/v0.2.2/FanShape-0.2.2-windows-x64.zip) |
-| Linux x64（glibc） | [TAR.GZ](https://github.com/Fantety/FanShape/releases/download/v0.2.2/FanShape-0.2.2-linux-x64-skill.tar.gz) | [TAR.GZ](https://github.com/Fantety/FanShape/releases/download/v0.2.2/FanShape-0.2.2-linux-x64.tar.gz) |
-| macOS Apple Silicon | [TAR.GZ](https://github.com/Fantety/FanShape/releases/download/v0.2.2/FanShape-0.2.2-macos-arm64-skill.tar.gz) | [TAR.GZ](https://github.com/Fantety/FanShape/releases/download/v0.2.2/FanShape-0.2.2-macos-arm64.tar.gz) |
-| macOS Intel | [TAR.GZ](https://github.com/Fantety/FanShape/releases/download/v0.2.2/FanShape-0.2.2-macos-x64-skill.tar.gz) | [TAR.GZ](https://github.com/Fantety/FanShape/releases/download/v0.2.2/FanShape-0.2.2-macos-x64.tar.gz) |
+| Windows x64 | [ZIP](https://github.com/Fantety/FanShape/releases/download/v0.3.0/FanShape-0.3.0-windows-x64-skill.zip) | [ZIP](https://github.com/Fantety/FanShape/releases/download/v0.3.0/FanShape-0.3.0-windows-x64.zip) |
+| Linux x64（glibc） | [TAR.GZ](https://github.com/Fantety/FanShape/releases/download/v0.3.0/FanShape-0.3.0-linux-x64-skill.tar.gz) | [TAR.GZ](https://github.com/Fantety/FanShape/releases/download/v0.3.0/FanShape-0.3.0-linux-x64.tar.gz) |
+| macOS Apple Silicon | [TAR.GZ](https://github.com/Fantety/FanShape/releases/download/v0.3.0/FanShape-0.3.0-macos-arm64-skill.tar.gz) | [TAR.GZ](https://github.com/Fantety/FanShape/releases/download/v0.3.0/FanShape-0.3.0-macos-arm64.tar.gz) |
+| macOS Intel | [TAR.GZ](https://github.com/Fantety/FanShape/releases/download/v0.3.0/FanShape-0.3.0-macos-x64-skill.tar.gz) | [TAR.GZ](https://github.com/Fantety/FanShape/releases/download/v0.3.0/FanShape-0.3.0-macos-x64.tar.gz) |
 
-[发布说明 · v0.2.2](https://github.com/Fantety/FanShape/releases/tag/v0.2.2) · [SHA-256 校验清单](https://github.com/Fantety/FanShape/releases/download/v0.2.2/SHA256SUMS)
+[发布说明 · v0.3.0](https://github.com/Fantety/FanShape/releases/tag/v0.3.0) · [SHA-256 校验清单](https://github.com/Fantety/FanShape/releases/download/v0.3.0/SHA256SUMS)
 
 ## 使用
 
 ### Skill
 
 1. 解压 Skill 包，将整个 `fanshape/` 文件夹放入 Agent 的 Skills 目录。
-2. 让 Agent 加载 `fanshape`，指定零件尺寸和输出格式。无需配置 MCP。更新时请整体替换该目录，不要只替换 `SKILL.md`，以免说明、示例和可执行文件版本不一致。
+2. 让 Agent 加载 `fanshape`，指定零件尺寸和输出格式。每次编辑读取明确的输入文件并另存新版本。更新时请整体替换该目录，不要只替换 `SKILL.md`，以免说明、示例和可执行文件版本不一致。
+
+从仓库安装时，复制 [Skill 入口](skills/fanshape/SKILL.md) 所在的整个 `skills/fanshape/` 目录。源码版不含二进制，需要指定可信的 FanShape 0.3.x 程序绝对路径（`FANSHAPE_CLI`）及其配套运行库。先检查 `--version` 和 `doctor --json`。
 
 ### 命令行
 
@@ -59,7 +61,7 @@ FanShape 是面向 AI Agent 的无界面参数化 CAD 工具。通过 Skill、�
 
 ### MCP
 
-将以下配置加入 MCP 客户端，`command` 填可执行文件的绝对路径。程序位于便携包根目录或 Skill 的 `bin/` 目录，Windows 文件名为 `fanshape.exe`。
+将以下配置加入 MCP 客户端，`command` 填可执行文件的绝对路径。程序位于便携包根目录，Windows 文件名为 `fanshape.exe`。
 
 ```json
 {

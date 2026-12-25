@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -37,15 +37,6 @@ function probe(cwd, args) {
   assert.match(readFileSync(join(cwd, 'npm.step'), 'utf8'), /ISO-10303-21/);
   console.log('PASS npx: initialize, tools/list, eval, STEP, clean EOF');
 }
-function verifySkill(cwd, manifest) {
-  const dir = join(cwd, '.agents/skills/fanshape');
-  for (const file of manifest.files) {
-    const data = readFileSync(join(dir, file.path));
-    assert.equal(createHash('sha256').update(data).digest('hex'), file.sha256, file.path);
-  }
-  const info = JSON.parse(run(cwd, join(dir, manifest.cli), ['doctor', '--json']));
-  assert(info.isolated && info.ok && info.platform === manifest.platform);
-}
 try {
   if (process.argv[2] === '--registry') {
     const version = process.argv[3];
@@ -53,23 +44,26 @@ try {
     probe(work, ['-y', `fanshape-mcp@${version}`]);
   } else {
     const dist = join(root, 'target/dist');
-    const skill = join(dist, 'skills/fanshape');
-    const manifest = JSON.parse(readFileSync(join(skill, 'manifest.json'), 'utf8'));
+    const manifest = JSON.parse(readFileSync(join(dist, 'portable', 'manifest.json'), 'utf8'));
     const targets = JSON.parse(readFileSync(join(root, 'npm/platforms.json'), 'utf8'));
     const name = `fanshape-mcp-${targets[manifest.platform]}`;
     const tarball = id => join(dist, `${id}-${manifest.version}.tgz`);
     writeFileSync(join(work, 'package.json'), '{"private":true}');
     run(work, 'npm', ['install', '--offline', '--ignore-scripts', '--no-audit', '--no-fund', tarball(name), tarball('fanshape-mcp')]);
-    assert(existsSync(join(work, 'node_modules', name, 'skills/fanshape/SKILL.md')));
+    const native = join(work, 'node_modules', name);
+    assert.equal(manifest.kind, 'portable');
+    for (const dir of [native,join(work,'node_modules','fanshape-mcp')]) {
+      assert(!existsSync(join(dir,'skills')));
+      assert(!readdirSync(dir,{recursive:true}).some(p=>/(^|[\\/])SKILL\.md$/i.test(p)));
+    }
+    for (const {path,sha256} of manifest.files) {
+      const notice = path.startsWith('licenses/');
+      if (!notice && !path.startsWith('runtime/') && path !== manifest.cli && path !== 'VCRUNTIME140.dll') continue;
+      const data = readFileSync(join(native,notice ? '' : 'bin',path));
+      assert.equal(createHash('sha256').update(data).digest('hex'),sha256,path);
+    }
     probe(work, ['--offline', '-y', 'fanshape-mcp']);
-    const skills = ['-y', 'skills@1.11.0'];
-    run(work, 'npx', [...skills, 'sync', '--copy', '-a', 'codex', '-y', '--no-remote', '--no-frozen-lockfile']);
-    verifySkill(work, manifest);
-    const copy = join(work, 'copy');
-    mkdirSync(copy);
-    run(copy, 'npx', [...skills, 'add', skill, '--copy', '-a', 'codex', '-y']);
-    verifySkill(copy, manifest);
-    console.log('PASS skills sync and skills add: checksums, executable permissions and isolated doctor');
+    console.log('PASS standalone npm server: native runtime and notices, no skill files');
   }
 } finally {
   rmSync(work, { recursive: true, force: true, maxRetries: 3 });

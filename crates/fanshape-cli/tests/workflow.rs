@@ -16,6 +16,8 @@ const EXE: &str = env!("CARGO_BIN_EXE_fanshape");
 mod assets;
 #[path = "workflow/export.rs"]
 mod export;
+#[path = "workflow/patch.rs"]
+mod patch;
 #[path = "workflow/paths.rs"]
 mod paths;
 #[path = "workflow/presentation.rs"]
@@ -104,11 +106,11 @@ impl Drop for Mcp {
     }
 }
 const SKILL: &str = include_str!("../../../skills/fanshape/SKILL.md");
+const MODELING: &str = include_str!("../../../skills/fanshape/references/modeling.md");
 
 #[test]
-fn discover_guides_before_loading_a_design() {
+fn discover_cli_guides_before_loading_a_design() {
     let dir = tempfile::tempdir().unwrap();
-    let mut m = Mcp::new(dir.path());
     let cli = |args: &[&str]| {
         let out = Command::new(EXE)
             .current_dir(dir.path())
@@ -144,16 +146,56 @@ fn discover_guides_before_loading_a_design() {
     assert!(topics.contains(&"reference"));
     assert!(topics.contains(&"paths"));
     for topic in topics {
+        let guide = cli(&["spec", "--topic", topic]);
+        assert_eq!(guide.trim_end(), fanshape_lang::cli_spec(topic).unwrap());
+        for protocol in [
+            "MCP",
+            "structuredContent",
+            "base_revision",
+            "tx checkpoint",
+            "tools/call",
+            r#""query":{"#,
+        ] {
+            assert!(!guide.contains(protocol), "{topic}: {protocol}");
+        }
+        if topic == "core" {
+            assert_eq!(index, guide);
+        }
+        if topic == "parameters" {
+            for flag in ["--patch", "--set", "--save", "--query"] {
+                assert!(guide.contains(flag));
+            }
+        }
+    }
+}
+
+#[test]
+fn discover_protocol_guides_before_loading_a_design() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut m = Mcp::new(dir.path());
+    let index = m.call("inspect", json!({"topic":"core"}));
+    let topics: Vec<_> = index["spec"]
+        .as_str()
+        .unwrap()
+        .lines()
+        .filter_map(|l| l.split_once(": ").map(|(k, _)| k))
+        .filter(|k| k.bytes().all(|b| b.is_ascii_lowercase()))
+        .collect();
+    assert!(topics.contains(&"core") && topics.contains(&"parameters"));
+    for topic in topics {
         let r = m.rpc(
             "tools/call",
             json!({"name":"inspect","arguments":{"topic":topic}}),
         );
         assert_eq!(r["structuredContent"]["revision"], 0);
-        let guide = cli(&["spec", "--topic", topic]);
-        assert_eq!(r["structuredContent"]["spec"], guide.trim_end());
-        assert_eq!(r["content"][0]["text"], guide.trim_end());
-        if topic == "core" {
-            assert_eq!(index, guide);
+        let guide = fanshape_lang::spec(topic).unwrap();
+        assert_eq!(r["structuredContent"]["spec"], guide);
+        assert_eq!(r["content"][0]["text"], guide);
+        for dependency in ["SKILL.md", "--query", "--patch", "--save", "CLI:"] {
+            assert!(!guide.contains(dependency), "{topic}: {dependency}");
+        }
+        if topic == "parameters" {
+            assert!(guide.contains("base_revision") && guide.contains("tx checkpoint"));
         }
     }
     for (name, args, hint) in [
@@ -177,10 +219,23 @@ fn discover_guides_before_loading_a_design() {
     }
 }
 
+fn skill_cli(cwd: &Path, args: &[&str]) -> Json {
+    assert!(matches!(
+        args.first(),
+        Some(&"eval" | &"inspect" | &"lint" | &"export")
+    ));
+    let out = Command::new(EXE)
+        .current_dir(cwd)
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{args:?}: {out:?}");
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+
 #[test]
 fn skill_examples_build_edit_check_and_export() {
     let dir = tempfile::tempdir().unwrap();
-    let mut m = Mcp::new(dir.path());
     let block = |lang: &str| {
         SKILL
             .split_once(&format!("```{lang}"))
@@ -191,56 +246,62 @@ fn skill_examples_build_edit_check_and_export() {
             .0
             .trim()
     };
-    let plate = m.call("eval", json!({"code":block("text")}));
-    assert_eq!(
-        plate["parts"]["plate"]["size"],
-        json!([80., 50., 8.]),
-        "{plate}"
-    );
-    m.call("tx", json!({"action":"reset"}));
-    for line in block("jsonl").lines() {
-        let r = m.rpc("tools/call", serde_json::from_str(line).unwrap());
-        assert_eq!(r["isError"], false, "{}", r["structuredContent"]);
-    }
-    for path in ["v2.iforge", "v2.step", "v2.png"] {
-        assert!(dir.path().join(path).is_file());
-    }
-    assert_eq!(
-        m.call("eval", json!({"file":"v2.iforge"}))["params"]["t"],
-        8.
-    );
+    fs::write(dir.path().join("plate.iforge"), block("text")).unwrap();
+    // These documented commands use plain words and single-quoted arguments.
+    // Do not run the Markdown through a shell.
+    let reports: Vec<_> = block("sh")
+        .lines()
+        .map(|line| {
+            let mut args = Vec::new();
+            for (i, value) in line
+                .strip_prefix("fanshape ")
+                .unwrap()
+                .split('\'')
+                .enumerate()
+            {
+                if i % 2 == 0 {
+                    args.extend(value.split_whitespace());
+                } else {
+                    args.push(value);
+                }
+            }
+            skill_cli(dir.path(), &args)
+        })
+        .collect();
+    assert_eq!(reports.len(), 7);
+    assert_eq!(reports[0]["parts"]["plate"]["size"], json!([80., 50., 8.]));
+    assert_eq!(reports[1]["params"]["width"], 100.);
+    let volume = |n: usize| reports[n]["parts"]["plate"]["volume"].as_f64().unwrap();
+    assert!((volume(1) - volume(2) - 128. * std::f64::consts::PI).abs() < 1e-5);
+    assert!(reports[3]["source"].as_str().unwrap().contains("hole(d=8)"));
+    assert_eq!(reports[4]["lint"], true);
+    assert_eq!(reports[6]["verified"], true);
+    assert_eq!(reports[6]["checks"]["source_match"], true);
 }
 
 #[test]
 fn skill_spatial_queries_run_as_written_on_the_linked_examples() {
     let dir = tempfile::tempdir().unwrap();
-    let mut m = Mcp::new(dir.path());
-    // Read the inline query objects, not hand-maintained copies of the examples.
-    let inspect = |m: &mut Mcp, kind: &str, revision: &Json| {
-        let q = SKILL
+    let inspect = |file: &str, kind: &str| {
+        let query = MODELING
             .split('`')
-            .filter_map(|s| serde_json::from_str::<Json>(s).ok())
-            .find(|q| q["kind"] == kind)
+            .find(|s| serde_json::from_str::<Json>(s).is_ok_and(|q| q["kind"] == kind))
             .unwrap_or_else(|| panic!("missing {kind} query in Skill"));
-        let data = m.call("inspect", json!({"query":q}));
-        assert!(data.get("error").is_none(), "{data}");
-        assert_eq!(&data["revision"], revision);
-        data
+        skill_cli(dir.path(), &["inspect", file, "--query", query, "--json"])
     };
-    let pin = include_str!("../../../examples/relative_datums.iforge");
-    let built = m.call("eval", json!({"code":pin}));
-    let rev = &built["revision"];
-    let datums = inspect(&mut m, "datums", rev);
+    let pin = include_str!("../../../skills/fanshape/assets/examples/relative_datums.iforge");
+    fs::write(dir.path().join("pin.iforge"), pin).unwrap();
+    let datums = inspect("pin.iforge", "datums");
     assert_eq!(
         datums["entries"]["pin_tip"]["world_frame"]["origin"],
         json!([30., 32., 10.])
     );
-    let points = inspect(&mut m, "sketch", rev);
+    let points = inspect("pin.iforge", "sketch");
     assert_eq!(
         points["points"]["center"]["solved_world"],
         json!([30., 24., 10.])
     );
-    let graph = inspect(&mut m, "dependencies", rev);
+    let graph = inspect("pin.iforge", "dependencies");
     let edges = graph["edges"].as_array().unwrap();
     for (role, name) in [
         ("depends_on", "pin_length"),
@@ -253,14 +314,19 @@ fn skill_spatial_queries_run_as_written_on_the_linked_examples() {
                 .any(|e| e["from"] == "pin_tip" && e["kind"] == role && e["to"] == name)
         );
     }
-    let housing = include_str!("../../../examples/bound_interfaces.iforge");
-    let built = m.call("eval", json!({"code":housing}));
-    let candidates = inspect(&mut m, "interfaces", &built["revision"]);
+    let housing = include_str!("../../../skills/fanshape/assets/examples/bound_interfaces.iforge");
+    fs::write(dir.path().join("housing.iforge"), housing).unwrap();
+    let candidates = inspect("housing.iforge", "interfaces");
     assert_eq!(candidates["total"], 1);
     let rule = candidates["entries"][0]["forge_script"].as_str().unwrap();
-    let replay = m.call(
-        "eval",
-        json!({"code":format!("{housing}\nlet checked = {rule}")}),
+    let replay = skill_cli(
+        dir.path(),
+        &[
+            "eval",
+            "--code",
+            &format!("{housing}\nlet checked = {rule}"),
+            "--json",
+        ],
     );
     assert_eq!(replay["valid"], true, "{replay}");
 }

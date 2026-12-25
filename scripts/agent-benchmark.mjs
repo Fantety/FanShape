@@ -74,7 +74,7 @@ async function main() {
         mode:v.driver ? 'driver' : 'interactive',driverHash:v.driver ? digest(readFileSync(v.driver)) : null,
         budget:Number(v.budget ?? 8),repeat:Number(v.repeat ?? 1)},actorFactory(v.driver,input));
     } finally { input?.close(); }
-  } else throw Error('run --out FILE --model ID --settings STRING [--suite common|spatial|design] [--exe PATH] [--driver SCRIPT.mjs] [--budget 8] [--repeat 1] | compare BEFORE AFTER [--out FILE] | replay REPORT [--exe PATH]');
+  } else throw Error('run --out FILE --model ID --settings STRING [--suite common|spatial|design|editing] [--exe PATH] [--driver SCRIPT.mjs] [--budget 8] [--repeat 1] | compare BEFORE AFTER [--out FILE] | replay REPORT [--exe PATH]');
   if (v.out) {
     mkdirSync(dirname(v.out),{recursive:true});
     writeFileSync(v.out, JSON.stringify(report,null,2)+'\n',{flag:'wx'});

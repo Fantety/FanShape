@@ -8,11 +8,11 @@ import { digest } from '../benchmarks/agent/run.mjs';
 
 const { values } = parseArgs({ options: {
   exe: { type:'string', default:`target/release/fanshape${process.platform === 'win32' ? '.exe' : ''}` },
-  skill: { type:'string', default:'skills/fanshape/SKILL.md' },
+  skill: { type:'string' },
   against: { type:'string' },
 }});
 const exe = resolve(values.exe);
-const skill = readFileSync(values.skill);
+const skill = values.skill ? readFileSync(values.skill) : null;
 const runtime = join(dirname(exe),'runtime','bin');
 const hash = data => digest(JSON.stringify(data));
 const bytes = data => Buffer.byteLength(JSON.stringify(data));
@@ -24,12 +24,28 @@ const report = {
   suiteSha256:hash([load(import.meta.url),load('../benchmarks/agent/mcp.mjs'),load('../benchmarks/agent/run.mjs'),route,stage]),
   executableSha256:digest(readFileSync(exe)),
   runtimeSha256:hash(readdirSync(runtime).sort().map(name => [name,digest(readFileSync(join(runtime,name)))])),
-  skillSha256:digest(skill), skillBytes:skill.length, calls:[],
+  skillSha256:skill ? digest(skill) : null, skillBytes:skill?.length ?? 0, calls:[],
 };
 
 await withMcp(exe,async (call,tools,server) => {
   assert.deepEqual(tools.map(t => t.name).sort(),['eval','export','inspect','tx']);
   Object.assign(report,{server,toolsSha256:hash(tools),toolsBytes:bytes(tools)});
+  // Normalize only the versioned additions. Removing or changing any old field
+  // (including strictness and required lists) still changes this fingerprint.
+  const legacy = structuredClone(tools);
+  const evalTool = legacy.find(t => t.name === 'eval'), inspectTool = legacy.find(t => t.name === 'inspect');
+  const fields = evalTool.inputSchema.properties;
+  if (fields.patch || fields.base_revision || server.version === '0.3.0') {
+    assert.deepEqual(fields.patch,{type:'string'});
+    assert.deepEqual(fields.base_revision,{type:'integer',minimum:0});
+    assert.match(evalTool.description,/patch .*base_revision/);
+    assert.match(inspectTool.description,/^kind: source\|/);
+    delete fields.patch;
+    delete fields.base_revision;
+    evalTool.description = 'ForgeScript code/file or set. mm/deg Z up.';
+    inspectTool.description = inspectTool.description.replace('kind: source|','kind: ');
+  }
+  report.legacyToolsSha256 = hash(legacy);
   async function step(id,name,args,expectedError) {
     const r = await call(name,args);
     const d = r.structuredContent;
@@ -40,7 +56,15 @@ await withMcp(exe,async (call,tools,server) => {
   }
   const build = (id,code,error) => step(id,'eval',{code},error);
   const inspect = (id,query) => step(id,'inspect',{query});
-  for (const topic of ['core','profiles','assets','paths']) await step(`topic/${topic}`,'inspect',{topic});
+  for (const topic of ['core','profiles','assets','paths']) {
+    const {spec,revision} = await step(`topic/${topic}`,'inspect',{topic});
+    assert.equal(revision,0);
+    assert.ok(spec.startsWith(`${topic}: `));
+    if (topic === 'paths') {
+      for (const kind of ['reach','path']) assert.ok(spec.includes(`"kind":"${kind}"`));
+      assert.ok(spec.includes('first_issue') && spec.includes('failed_segments'));
+    }
+  }
   await build('plate','param w=60;part p=box(w,40,12)|hole(d=10)');
   await build('error/conflict','part p=cyl(r=2,d=4,h=6)','E_TYPE');
   await build('error/missing','part p=cyl(h=6)','E_TYPE');
@@ -90,10 +114,11 @@ await withMcp(exe,async (call,tools,server) => {
 });
 if (values.against) {
   const before = JSON.parse(readFileSync(values.against,'utf8'));
-  for (const key of ['schema','node','platform','suiteSha256','runtimeSha256','toolsSha256']) assert.equal(report[key],before[key],key);
+  for (const key of ['schema','node','platform','suiteSha256','runtimeSha256','legacyToolsSha256']) assert.equal(report[key],before[key],key);
   assert.deepEqual(report.calls.map(c => c.id),before.calls.map(c => c.id));
-  // Only changed guides and diagnostics may differ; include both MCP channels everywhere else.
-  const stable = r => r.calls.filter(c => !c.id.startsWith('error/') && !['topic/core','topic/assets','topic/profiles'].includes(c.id));
+  // Only the index and invocation examples in the paths guide changed. Keep
+  // every modeling, query, error and other documentation receipt exact.
+  const stable = r => r.calls.filter(c => !['topic/core', 'topic/paths'].includes(c.id));
   assert.deepEqual(stable(report),stable(before),'Modeling or geometry receipt changed');
 }
 console.log(JSON.stringify(report,null,2));

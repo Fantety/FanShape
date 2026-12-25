@@ -21,29 +21,31 @@ FanShape is a headless parametric CAD tool for AI agents. Create, inspect, and e
 - **[Engineering views](docs/Agent.md#工程视图与场景交接):** Compare poses at fixed scale, clip or isolate objects, and hand off colored world meshes via `.fscene`. See `fanshape spec --topic views`.
 - **Editing and export:** Change parameters in an `.iforge` source file, rebuild the model, and export STEP/BREP solids, STL meshes, or PNG previews.
 
-**New in 0.2.2:** [Mount two copies of a locating unit](examples/paired-units.iforge), change their spacing in layout mode, then rebuild in exact mode to verify the design. See the [release notes](docs/releases/v0.2.2.md) for a quick check.
+**New in 0.3.0:** Add declarations and extend local parts in one revision, inspect one committed declaration, and save the full `.iforge` for the next session. [Release notes and example](docs/releases/v0.3.0.md).
 
 ## Downloads
 
-The links below target v0.2.2. If the assets are not available yet, see [published releases](https://github.com/Fantety/FanShape/releases).
+The links below target v0.3.0. If the assets are not available yet, see [published releases](https://github.com/Fantety/FanShape/releases).
 
-The **Skill** includes the CLI and MCP server. For CLI or MCP use only, download the **portable package**. Both include the runtime libraries. No separate CAD installation is required.
+Choose one independent workflow. The **offline Skill** uses a bundled local CLI and saved design files. The **portable package** provides the command line and a standalone MCP server. Both include the native runtime. Neither requires the other. See [interface requirements](docs/AgentInterfaces.md).
 
 | Platform | Full Skill | Portable CLI / MCP |
 |---|---|---|
-| Windows x64 | [ZIP](https://github.com/Fantety/FanShape/releases/download/v0.2.2/FanShape-0.2.2-windows-x64-skill.zip) | [ZIP](https://github.com/Fantety/FanShape/releases/download/v0.2.2/FanShape-0.2.2-windows-x64.zip) |
-| Linux x64 (glibc) | [TAR.GZ](https://github.com/Fantety/FanShape/releases/download/v0.2.2/FanShape-0.2.2-linux-x64-skill.tar.gz) | [TAR.GZ](https://github.com/Fantety/FanShape/releases/download/v0.2.2/FanShape-0.2.2-linux-x64.tar.gz) |
-| macOS Apple Silicon | [TAR.GZ](https://github.com/Fantety/FanShape/releases/download/v0.2.2/FanShape-0.2.2-macos-arm64-skill.tar.gz) | [TAR.GZ](https://github.com/Fantety/FanShape/releases/download/v0.2.2/FanShape-0.2.2-macos-arm64.tar.gz) |
-| macOS Intel | [TAR.GZ](https://github.com/Fantety/FanShape/releases/download/v0.2.2/FanShape-0.2.2-macos-x64-skill.tar.gz) | [TAR.GZ](https://github.com/Fantety/FanShape/releases/download/v0.2.2/FanShape-0.2.2-macos-x64.tar.gz) |
+| Windows x64 | [ZIP](https://github.com/Fantety/FanShape/releases/download/v0.3.0/FanShape-0.3.0-windows-x64-skill.zip) | [ZIP](https://github.com/Fantety/FanShape/releases/download/v0.3.0/FanShape-0.3.0-windows-x64.zip) |
+| Linux x64 (glibc) | [TAR.GZ](https://github.com/Fantety/FanShape/releases/download/v0.3.0/FanShape-0.3.0-linux-x64-skill.tar.gz) | [TAR.GZ](https://github.com/Fantety/FanShape/releases/download/v0.3.0/FanShape-0.3.0-linux-x64.tar.gz) |
+| macOS Apple Silicon | [TAR.GZ](https://github.com/Fantety/FanShape/releases/download/v0.3.0/FanShape-0.3.0-macos-arm64-skill.tar.gz) | [TAR.GZ](https://github.com/Fantety/FanShape/releases/download/v0.3.0/FanShape-0.3.0-macos-arm64.tar.gz) |
+| macOS Intel | [TAR.GZ](https://github.com/Fantety/FanShape/releases/download/v0.3.0/FanShape-0.3.0-macos-x64-skill.tar.gz) | [TAR.GZ](https://github.com/Fantety/FanShape/releases/download/v0.3.0/FanShape-0.3.0-macos-x64.tar.gz) |
 
-[Release notes · v0.2.2](https://github.com/Fantety/FanShape/releases/tag/v0.2.2) · [SHA-256 checksums](https://github.com/Fantety/FanShape/releases/download/v0.2.2/SHA256SUMS)
+[Release notes · v0.3.0](https://github.com/Fantety/FanShape/releases/tag/v0.3.0) · [SHA-256 checksums](https://github.com/Fantety/FanShape/releases/download/v0.3.0/SHA256SUMS)
 
 ## Usage
 
 ### Skill
 
 1. Extract the Skill archive and copy the entire `fanshape/` folder into your agent's skills directory.
-2. Ask the agent to use `fanshape` and specify the part dimensions and output format. No MCP configuration is required. When updating, replace the complete folder, not just `SKILL.md`, so the guide, examples and executable stay in sync.
+2. Ask the agent to use `fanshape` and specify the part dimensions and output format. Each edit reads a file and saves a new one. When updating, replace the complete folder, not just `SKILL.md`, so the guide, examples and executable stay in sync.
+
+For a source-only install, copy [the entire skill directory](skills/fanshape/SKILL.md) with its resources and supply a trusted absolute path to a FanShape 0.3.x CLI with its runtime (`FANSHAPE_CLI`). This variant does not contain binaries. Check `--version` and `doctor --json` first.
 
 ### CLI
 
@@ -59,7 +61,7 @@ Run these commands from the root of the extracted portable package. In Windows P
 
 ### MCP
 
-Add the following to your MCP client configuration. Set `command` to the absolute path of the executable in the portable package root or the Skill's `bin/` directory. On Windows, use `fanshape.exe`.
+Add the following to your MCP client configuration. Set `command` to the absolute path of the executable in the portable package root. On Windows, use `fanshape.exe`.
 
 ```json
 {

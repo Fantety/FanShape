@@ -127,7 +127,19 @@ async function designChecks(id, p, parts, solid, inspect) {
     return pair.state === 'separated' && near(pair.distance,gap);
   };
   switch (id) {
-    case 'edge-margin': {
+    case 'edit-shared': {
+      const {instances = {}, dof} = await inspect({kind:'assembly'});
+      const names = ['left','right'];
+      const checks = {fixed:only(...names) && dof === 0};
+      for (const [i,name] of names.entries()) {
+        const center = [(i ? 1 : -1)*p.pitch/2,0,0], r = p.bore/2;
+        checks[`space.${name}`] = instances[name]?.definition === 'pad' && instances[name].grounded &&
+          pose(instances[name].pose,center) && centered(name,6*(320-pi*r*r),[20,16,6],center) &&
+          cylinder(await faces(name),r,6,center);
+      }
+      return checks;
+    }
+    case 'edit-margins': case 'edge-margin': {
       const {width,margin} = p, x = width/2-margin;
       const fs = await faces('panel');
       return {
@@ -143,7 +155,7 @@ async function designChecks(id, p, parts, solid, inspect) {
         walls: cylinder(fs,outer,h) && cylinder(fs,inner,h),
       };
     }
-    case 'radial-fit': {
+    case 'edit-sleeve': case 'radial-fit': {
       const r = p.diameter/2, bore = r+p.gap;
       const fs = await faces('sleeve');
       return {

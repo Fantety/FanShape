@@ -1,0 +1,10 @@
+# Source rules use the housing definition, never the occurrence's world coordinates.
+param height = 20
+param bore_d = 10
+part housing = box(80,60,height) | hole(d=bore_d)
+let mounting = datum_plane(housing,faces(type=plane,normal=z),u=x)
+let bore = datum_axis(housing,faces(type=cylinder,axis=z,radius=bore_d/2),u=x)
+let fixture = datum((30,15,60),space=world)
+let pose = datum_align(mounting,fixture)
+instance installed = place(housing,frame=pose)
+mate fixed = ground(installed)

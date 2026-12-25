@@ -87,3 +87,46 @@ fn restart_reselects_definition_measurements_without_replaying_a_trial_or_failur
             < 1e-5
     );
 }
+
+#[test]
+fn patch_recovery_replays_only_the_committed_source() {
+    struct RestartOnInspect(isolation::Isolated);
+    impl Backend for RestartOnInspect {
+        fn request(
+            &mut self,
+            request: Request,
+        ) -> fanshape_lang::Result<fanshape_core::session::Response> {
+            if matches!(request, Request::Inspect { .. }) {
+                self.0.restart(Path::new(env!("CARGO_BIN_EXE_fanshape")))?;
+            }
+            self.0.request(request)
+        }
+    }
+    let mut worker = isolation::Isolated::default();
+    worker
+        .restart(Path::new(env!("CARGO_BIN_EXE_fanshape")))
+        .unwrap();
+    let mut s = fanshape_core::session::Session::new(RestartOnInspect(worker));
+    s.call("eval", json!({"code":"param w=20\npart p=box(w,12,8)"}));
+    let a = s.call(
+        "eval",
+        json!({"patch":"extend p | move(4,0,0)","base_revision":1}),
+    );
+    assert_eq!(a["revision"], 2, "{a}");
+    let fail = s.call(
+        "eval",
+        json!({"patch":"extend p | hole(d=100)","base_revision":2}),
+    );
+    assert_eq!(fail["state_changed"], false, "{fail}");
+    for (rev, x) in [(2, 4.), (3, 6.)] {
+        let d = s.call("inspect", json!({}));
+        assert_eq!(d["revision"], rev, "{d}");
+        assert!((d["parts"]["p"]["centroid"][0].as_f64().unwrap() - x).abs() < 1e-6);
+        if rev == 2 {
+            s.call(
+                "eval",
+                json!({"patch":"extend p | move(2,0,0)","base_revision":2}),
+            );
+        }
+    }
+}

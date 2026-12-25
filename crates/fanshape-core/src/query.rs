@@ -226,6 +226,11 @@ pub struct PathQuery {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
 pub enum Query {
+    Source {
+        name: String,
+        #[serde(default)]
+        offset: usize,
+    },
     Definition {
         name: String,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -760,6 +765,7 @@ mod tests {
     #[test]
     fn queries_round_trip_through_the_worker_schema() {
         for q in [
+            json!({"kind":"source","name":"plate","offset":123}),
             json!({"kind":"reference","member":1,"detail":{"kind":"faces"}}),
             json!({"kind":"compare","objects":[{"id":"a","part":"body","to":{"origin":[1,2,3]}}]}),
             json!({"kind":"reach","objects":[],"moving":["body"],"trajectory":{"type":"poses","poses":[{"origin":[0,0,0]}]}}),

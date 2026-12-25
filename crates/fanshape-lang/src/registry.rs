@@ -446,7 +446,15 @@ pub(super) fn lookup(name: &str) -> Option<&'static Operation> {
 mod topics;
 
 pub fn spec(topic: &str) -> Option<String> {
-    let mut text = topics::guide(topic)?;
+    render_spec(topic, topics::Interface::Mcp)
+}
+
+pub fn cli_spec(topic: &str) -> Option<String> {
+    render_spec(topic, topics::Interface::Cli)
+}
+
+fn render_spec(topic: &str, interface: topics::Interface) -> Option<String> {
+    let mut text = topics::guide(topic, interface)?;
     let operations = OPS.iter().filter(|op| op.topic == topic);
     // Keep the trailing machine-readable signatures and their field order unchanged.
     for op in operations.clone() {
@@ -478,6 +486,23 @@ pub fn spec(topic: &str) -> Option<String> {
 mod tests {
     use super::*;
     use std::collections::BTreeSet;
+    #[test]
+    fn patch_entry_uses_exactly_the_registered_feature_set() {
+        let syntax = include_str!("../../../grammar/ForgeScript.ebnf");
+        assert!(
+            syntax.contains("patch       = edit")
+                && syntax.contains(r#""extend", name, "|", call"#)
+        );
+        assert!(spec("parameters").unwrap().contains("extend p |"));
+        for op in OPS {
+            // This phase checks syntax and name binding. Required arguments are validated at build time.
+            let patch = format!("extend p | {}()", op.name);
+            let accepted =
+                crate::apply_patch("part p=box(1,1,1)", &patch, &mut crate::PatchMap::default())
+                    .is_ok();
+            assert_eq!(accepted, op.pipe(), "{patch}");
+        }
+    }
     #[test]
     fn every_operation_has_a_unique_documented_signature() {
         let mut names = BTreeSet::new();

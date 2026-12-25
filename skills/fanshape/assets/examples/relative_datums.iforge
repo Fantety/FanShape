@@ -1,0 +1,13 @@
+# Local X of the carrier points along world Y; no world-coordinate arithmetic.
+param reach = 12
+param pin_length = 8
+# Extrude from local Z=0 so the tip always lies on the end face.
+let pin_base = sketch([pt(center,0,0)],[scircle(rim,center,2)],
+    [fix(center,0,0),radius(rim,2)])
+part pin = extrude(pin_base,pin_length)
+let carrier = datum((30,20,10),u=y,v=(-1,0,0),space=world)
+let target = datum_relative(carrier,offset=(reach,0,0),axis=y,angle=90)
+let pin_tip = datum((0,0,pin_length),space=part,owner=pin)
+let placement = datum_align(pin_tip,target)
+instance mounted = place(pin,frame=placement)
+mate fixed = ground(mounted)

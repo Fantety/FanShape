@@ -22,14 +22,14 @@ fn tools() -> Value {
         json!({"name":name,"description":description,"inputSchema":schema})
     };
     json!({"tools":[
-    tool("eval","ForgeScript code/file or set. mm/deg Z up.",json!({"base_dir":string,"cache":string,"mode":string,"asset_updates":{"type":"object"},"selection":{"type":"array"},"bundle":string,"code":string,"file":string,"set":{"type":"object"},"out":paths,"profile":{"type":"boolean"},"view":view,"preview":{"type":"object"},"size":size,"part":string}),&[]),
-    tool("inspect","kind: assets|asset_diff|definition|bom|datums|dependencies|interfaces|scene|assembly|motion|path|distance|interference|sketch|structure|relations|thickness|features|adjacency|faces|edges|section|reference|compare|reach|export. topic=core.",json!({"selection":{"type":"array"},"file":string,"sha256":string,"member":{"type":"integer","minimum":1,"maximum":256},"part":string,"lint":{"type":"boolean"},"query":{"type":"object"},"topic":string}),&[]),
+    tool("eval","ForgeScript code/file, set or patch + base_revision (add param/let/part or extend part; topic=parameters). mm/deg Z up.",json!({"base_dir":string,"cache":string,"mode":string,"asset_updates":{"type":"object"},"selection":{"type":"array"},"bundle":string,"code":string,"patch":string,"base_revision":{"type":"integer","minimum":0},"file":string,"set":{"type":"object"},"out":paths,"profile":{"type":"boolean"},"view":view,"preview":{"type":"object"},"size":size,"part":string}),&[]),
+    tool("inspect","kind: source|assets|asset_diff|definition|bom|datums|dependencies|interfaces|scene|assembly|motion|path|distance|interference|sketch|structure|relations|thickness|features|adjacency|faces|edges|section|reference|compare|reach|export. topic=core.",json!({"selection":{"type":"array"},"file":string,"sha256":string,"member":{"type":"integer","minimum":1,"maximum":256},"part":string,"lint":{"type":"boolean"},"query":{"type":"object"},"topic":string}),&[]),
     tool("tx","checkpoint/rollback: tag; undo/reset.",json!({"action":{"enum":["checkpoint","rollback","undo","reset"]},"tag":string}),&["action"]),
     tool("export","Save paths or bundle.",json!({"selection":{"type":"array"},"bundle":string,"paths":paths,"part":string,"profile":{"type":"boolean"},"view":view,"preview":{"type":"object"},"size":size}),&[])
     ]})
 }
 // Keep full precision in structuredContent. Only the agent-facing text is rounded.
-fn feedback(name: &str, data: &Value) -> String {
+pub fn feedback(name: &str, data: &Value) -> String {
     if let Some(spec) = data["spec"].as_str() {
         return spec.to_owned();
     }
@@ -55,6 +55,15 @@ fn feedback(name: &str, data: &Value) -> String {
             e["reason"].as_str().unwrap_or_default(),
             e["suggestion"].as_str().unwrap_or_default()
         ));
+        if let Some(edit) = data.get("edit") {
+            text.push_str(&format!("\nedit {edit}"));
+        }
+        if let Some(recovery) = data["recovery"].as_str() {
+            text.push_str(&format!("\n{recovery}"));
+        }
+        if data.get("base_revision").is_some() && data["state_changed"] == true {
+            text.push_str(&format!("\n{}", feedback::build(data)));
+        }
         if let Some(failures) = data["failures"].as_array() {
             for f in failures {
                 text.push_str(&format!(
@@ -63,9 +72,9 @@ fn feedback(name: &str, data: &Value) -> String {
                     f["error"]["reason"].as_str().unwrap_or_default()
                 ));
             }
-            text.push_str(
-                "\nAfter fixing the cause, retry only failed paths with export in this session.",
-            );
+            if data.get("recovery").is_none() {
+                text.push_str("\nAfter fixing the cause, retry only failed paths with export in this session.");
+            }
         }
         if let Some(mates) = e["assembly"].get("mates") {
             text.push_str(&format!("\nmates: {mates}"));
@@ -76,6 +85,19 @@ fn feedback(name: &str, data: &Value) -> String {
         text
     } else {
         match name {
+            "inspect" if data["source"].is_string() && data["span"].is_array() => {
+                let next = data
+                    .get("next_offset")
+                    .map(|n| format!(" truncated; next offset={n}"))
+                    .unwrap_or_default();
+                format!(
+                    "rev={rev} line={} offset={}{}\n{}",
+                    data["line"],
+                    data["offset"],
+                    next,
+                    data["source"].as_str().unwrap()
+                )
+            }
             "inspect" if data["parts"].is_object() => feedback::summary(data),
             "inspect" => feedback::inspect(data).unwrap_or_else(|| data.to_string()),
             "eval" if data["mode"] == "layout" => format!(

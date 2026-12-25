@@ -80,6 +80,13 @@ jobs:
         run: ./scripts/package.ps1
       - name: Verify agent benchmark scoring offline
         run: node --test tests/agent-benchmark.mjs
+      - name: Measure incremental editing on the verified portable server
+        run: |
+          $portable = 'target/dist/portable'
+          $manifest = Get-Content -Encoding UTF8 -Raw "$portable/manifest.json" | ConvertFrom-Json
+          node scripts/agent-incremental.mjs --exe "$portable/$($manifest.cli)" > target/incremental.json
+      - name: Verify source and offline skill installations in separate clean projects
+        run: node tests/skill-install.mjs
       - name: Pack native npm dependency and launcher
         run: |
           if ('${{ matrix.platform }}' -eq 'linux-x64') {
@@ -88,7 +95,7 @@ jobs:
           } else {
             node scripts/npm.mjs
           }
-      - name: Verify npm install, stdio, skills sync and skills add
+      - name: Verify standalone npm server installation and stdio offline
         run: node tests/npm-smoke.mjs
       - name: Select and checksum artifacts
         run: node scripts/release.mjs stage ${{ matrix.platform }}

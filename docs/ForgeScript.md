@@ -1,6 +1,21 @@
-# ForgeScript v0.2
+# ForgeScript v0.3
 
 ForgeScript 是有限、声明式的机械建模语言。它没有任意函数、循环、脚本执行、任意文件 I/O、Shell、Python 或动态库加载能力。一个 `.iforge` 文件包含 `param`、`let`、`external`、`part` 声明，可追加 `instance` 和 `mate` 声明；引擎对整个源文件进行确定性求值。
+
+## 独立补丁入口
+
+`.iforge` 与 `eval.code` 始终是完整源。只有 `eval.patch` 和 CLI `--patch` 接受下列片段，例如对[初始板](../examples/incremental-base.iforge)一次增加参数、派生量、加工和关联盖板：
+
+```text
+param margin=12
+let span=width-2*margin
+extend plate | hole(d=6,at=[(-span/2,0),(span/2,0)],tag=mounts) | chamfer(top_outer,1)
+part lid=box(width,depth,3) | move(0,0,20)
+```
+
+新声明可以前向引用，但不能重名、成环或改变旧引用的绑定。`extend` 后必须是基线中已有的本地 `part` 名称，接一个或多个注册为管道特征的调用。同一目标每批至多一次；新件的操作直接写在声明内。语句以换行或 `;` 分隔。不得修改实例、配合、外部声明或替换、删除、重排已有语句。
+
+补丁按解析字节位置将管道接在原表达式之后、分号或尾注释之前，新增声明放在文件末尾；不重印未编辑区域。`extend` 不是全局保留字，也不作为指令保存。片段与合成源分别受 1 MiB、词法和嵌套预算限制，合成源还要通过完整建模检查。单行追加不另起一行；多行改动可能使后续诊断行号改变并触发保守重建。会话修订、出错和保存见[增量编辑](Agent.md#增量编辑与局部纠错)。
 
 ## 坐标和单位
 

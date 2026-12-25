@@ -120,6 +120,30 @@ impl<B: Backend> Session<B> {
             })?;
             return Ok(json!({"spec":guide}));
         }
+        if let Some(Query::Source { name, offset }) = query {
+            if lint || part.is_some() {
+                return Err(invalid(
+                    "source requires only query with local name and optional offset",
+                ));
+            }
+            let current = self.current.as_ref().ok_or_else(no_design)?;
+            let d = fanshape_lang::source_declaration(&current.snapshot.source, &name)?;
+            if offset >= d.text.len() || !d.text.is_char_boundary(offset) {
+                return Err(invalid(
+                    "offset must be a UTF-8 boundary inside the declaration",
+                ));
+            }
+            let mut end = (offset + 8192).min(d.text.len());
+            while !d.text.is_char_boundary(end) {
+                end -= 1;
+            }
+            let mut result = json!({"name":name,"kind":d.kind,"line":d.line,"span":[d.span.start,d.span.end],
+                "source":&d.text[offset..end],"offset":offset,"bytes":d.text.len(),"truncated":end < d.text.len()});
+            if end < d.text.len() {
+                result["next_offset"] = json!(end);
+            }
+            return Ok(result);
+        }
         if let Some(Query::Sketch {
             name,
             code,

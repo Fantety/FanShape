@@ -371,3 +371,28 @@ fn proxy_and_source_only_paths_cannot_claim_measured_designs() {
     assert!(exact.get("error").is_none(), "{exact}");
     assert_eq!(s.revision, 1);
 }
+
+#[test]
+fn patch_keeps_internal_bindings_and_rechecks_clearance() {
+    let mut s = session();
+    s.eval(fit()).unwrap();
+    let fail = s.call(
+        "eval",
+        json!({"base_revision":1,"patch":"extend pin | move(0.4,0,0)"}),
+    );
+    assert_eq!(fail["error"]["code"], "E_CLEARANCE", "{fail}");
+    let ok = s.call(
+        "eval",
+        json!({"base_revision":1,"patch":"extend pin | move(0,0,1)"}),
+    );
+    assert_eq!(ok["revision"], 2, "{ok}");
+    let state = s.current.as_ref().unwrap();
+    assert_eq!(state.report.readings.len(), 1);
+    assert_eq!(state.report.checks.len(), 1);
+    let err = s.call(
+        "eval",
+        json!({"base_revision":2,"patch":"let n=1","out":["never.iforge"]}),
+    );
+    assert_eq!(err["error"]["code"], "E_CAPABILITY");
+    assert_eq!(err["state_changed"], false);
+}

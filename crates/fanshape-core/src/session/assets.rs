@@ -249,6 +249,7 @@ impl Snapshot {
             }),
             profile,
             trial,
+            delta: false,
         }
     }
     pub fn protect(&self, path: &Path) -> Result<()> {
@@ -509,6 +510,7 @@ impl<B: Backend> Session<B> {
                 }),
                 profile: false,
                 trial: true,
+                delta: false,
             })?
             .trial(checks, radii)
     }

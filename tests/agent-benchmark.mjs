@@ -38,8 +38,9 @@ function play(suite, actions, options={}) {
 test('fixed MCP receipts cover edits, recovery, geometry and both response channels', () => {
   const report = JSON.parse(execFileSync(process.execPath,['scripts/agent-baseline.mjs','--exe',exe],{encoding:'utf8'}));
   assert.equal(report.schema,'fanshape.fixed-receipts.v1');
-  assert.equal(report.skillBytes,readFileSync('skills/fanshape/SKILL.md').length);
-  for (const key of ['suiteSha256','runtimeSha256','executableSha256','skillSha256','toolsSha256']) {
+  assert.equal(report.skillBytes,0);
+  assert.equal(report.skillSha256,null);
+  for (const key of ['suiteSha256','runtimeSha256','executableSha256','toolsSha256']) {
     assert.match(report[key],/^[a-f0-9]{64}$/);
   }
   const ids = new Set(report.calls.map(c => c.id));
@@ -297,4 +298,47 @@ test('design: docs, unchecked poses and unrelated pairs are not evidence; no cla
   assert.equal(r.summary.issueDetection.rate,0);
   assert.equal(r.summary.editRetention.rate,null);
   assert.equal(r.summary.unsupportedVerification.rate,null);
+});
+
+const patch = (patch,base_revision=1) => ({name:'eval',arguments:{patch,base_revision}});
+test('only editing tasks can patch or read a committed declaration, without file capabilities', () => {
+  const read = query('source',{name:'pad'}), edit = patch('extend pad | hole(d=bore)');
+  for (const action of [read,edit]) {
+    assert.equal(allowed(action,false,true),true);
+    for (const readOnly of [true,false]) assert.equal(allowed(action,readOnly),false);
+    assert.equal(allowed(action,true,true),false);
+  }
+  for (const action of [submit(pin),patch('let a=1',-1),patch('let a=1',1.5),
+    query('source',{name:'../secret'}),query('source',{name:'pad',file:'secret.iforge'}),
+    {name:'eval',arguments:{...edit.arguments,out:['secret.step']}},
+    {name:'eval',arguments:{...edit.arguments,asset_updates:{}}},
+    {name:'export',arguments:{paths:['secret.iforge']}}]) assert.equal(allowed(action,false,true),false);
+});
+
+test('editing freezes full snapshots, grades hidden edits in isolation and replays deterministically',async () => {
+  const r=await play('editing',{
+    'edit-margins':[event=>{assert.equal(event.revision,1);return query('source',{name:'panel'});},
+      event=>{assert.match(event.result.structuredContent.source,/part panel/);return patch('let x=width/2-margin');},
+      patch('extend panel | hole(d=6,at=[(-x,0),(x,0)])',2)],
+    'edit-sleeve':[patch('param gap=0.25\npart sleeve=cyl(12,10) | hole(d=diameter+2*gap)')],
+    'edit-shared':[patch('extend pad | hole(d=999)'),patch('extend pad | hole(d=bore)')],
+  });
+  assert.equal(r.summary.tasks.count,3,JSON.stringify(r.rows));
+  assert.equal(r.summary.firstBuild.count,1);
+  assert.equal(r.summary.editRetention.count,3);
+  assert.equal(r.rows[0].attempts[0].passed,false);
+  assert.match(r.rows[0].turns.at(-1).sourceSha256,/^[a-f0-9]{64}$/);
+  assert.equal(JSON.stringify(r).includes('fanshape-grade-'),false);
+  assert.equal((await replay(r,exe)).matched,true);
+});
+
+test('a later failure or hard-coded fit cannot inherit an editing score',async () => {
+  const r=await play('editing',{
+    'edit-sleeve':[patch('param gap=0.25\npart sleeve=cyl(12,10) | hole(d=10.5)')],
+    'edit-shared':[patch('extend pad | hole(d=bore)'),patch('extend pad | hole(d=2)')],
+  });
+  assert.equal(r.summary.tasks.count,0);
+  assert.equal(r.rows[1].attempts[0].initialPassed,true);
+  assert.equal(r.rows[2].attempts[0].passed,true);
+  assert.equal(r.rows[2].attempts[1].error,'E_REVISION');
 });

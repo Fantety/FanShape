@@ -65,11 +65,14 @@ cargo test --locked --offline --workspace
 - `target/dist/FanShape-<版本>-<平台>[-skill].zip`（Windows）或 `.tar.gz`（Unix，保留可执行权限），另有同名 `.sha256`；`target/dist/skills/fanshape` 可直接复制。
 - `FanShape-<版本>-source.zip` 是独立的项目源码快照，仅包含重建和使用所需文件。`OCCT-8.0.2-source.tar.gz` 是单独的上游归档，两者均不嵌入 Skill。
 - `manifest.json` 列出 `kind`、相对入口 `cli`、`platform`、`libraries` 和文件哈希。便携版 CLI 在根目录，Skill 位于 `bin/`。其旁 `runtime/libraries.txt` 列出 `runtime/bin/` 的共享库。Windows 自带 CRT，Linux 使用 `$ORIGIN`，macOS 使用 `@loader_path`，调整后逐个本地签名；没有 Developer ID 公证。
-- 解压后在任意可写目录使用绝对路径调用 `fanshape[.exe] doctor --json`，或用 PowerShell 运行包根目录的 `verify.ps1`。验收清理 SDK 和动态库环境变量，覆盖校验和、全部示例和真实 MCP 会话，包括改参后将基准投影与真实端面比对、核对草图点和定义空间接口。完整包只需要系统基础运行库，Linux 不支持 musl。
+- [独立性要求](AgentInterfaces.md)：打包分别解压到暂存目录，用仓库里的 `tests/verify.ps1 -Package <解压根目录>` 验收，不把验收脚本放入产品。验收通过的便携版同步保留为 `target/dist/portable`；只有它提供 npm 服务端的原生运行文件。完整包只需要系统基础运行库，Linux 不支持 musl。
+- Skill 的 `agents/`、`references/`、`assets/`、`scripts/` 来自 `skills/fanshape/`，可在不打包的情况下指定本地 CLI。仓库中的少量示例副本与 `examples/` 按字节核对；离线版还会补齐其他示例、语法和平台运行库。编辑示例时保持两处一致。更新 0.3.x 兼容范围时同步修改入口、版本检查和安装说明。
+- 运行 `./tests/skill.ps1` 检查仓库技能目录；`./tests/skill.ps1 -Directory target/dist/skills/fanshape -Bundled` 检查发行目录的路径、资源闭合和协议隔离。两者均为离线项目检查，不代替官方 `skills-ref validate <目录>`。
+- 实际运行检查：清除 SDK 和动态库环境变量，分别执行 `doctor --json`、全部样例和导出回读。Skill 额外用纯 CLI 做连续文件编辑、故障恢复、装配和批量交付；便携包单独验证标准输入输出协议、工具发现、修订保护、回滚与交付。验收结果写入 `target/acceptance/` 下独立目录。
 
 ### npm 与安装测试
 
-在 `package.ps1` 通过后执行 `node scripts/npm.mjs` 和 `node tests/npm-smoke.mjs`。后者使用临时项目、空 npm 缓存和本地 `.tgz`，验证 MCP 交互、退出及 STEP 导出；另联网运行固定版本的 Skills CLI，测试 `skills add` 和 `skills sync` 后的文件哈希与可执行权限。仅 Linux 发布构建先运行 `./scripts/build-occt.ps1 -SourceOnly` 并使用 `node scripts/npm.mjs --source`，生成公共入口、对应源码和 Linux 平台包。其他平台只汇总各自的原生依赖。
+`./scripts/package.ps1 -Package Portable` 通过后即可运行 `node scripts/npm.mjs` 和 `node tests/npm-smoke.mjs`。平台依赖直接携带 `bin/` 和 `licenses/`。测试通过临时项目、空 npm 缓存和本地 `.tgz` 验证离线安装、独立 MCP 启动、交互、退出及 STEP 导出，无需任何 Skill 目录。`-Package Skill` 通过后另运行 `node tests/skill-install.mjs`，使用固定版本的 Skills CLI（可能联网），分别安装仓库目录和完整发行目录，验证资源、版本、程序诊断与建模。仅 Linux 发布构建先运行 `./scripts/build-occt.ps1 -SourceOnly` 并使用 `node scripts/npm.mjs --source`，生成公共入口、对应源码和 Linux 平台包。其他平台只汇总各自的原生依赖。
 
 `node tests/release.mjs` 使用临时文件与内存中的模拟 registry 离线检查四端产物汇总、缺失或损坏的包、版本冲突、发布顺序及中断后重试。它不运行 `npm publish`，也不需要令牌。
 
