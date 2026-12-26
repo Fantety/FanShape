@@ -79,7 +79,7 @@ jobs:
       - name: Test workspace, build release and verify extracted archives
         run: ./scripts/package.ps1
       - name: Verify agent benchmark scoring offline
-        run: node --test tests/agent-benchmark.mjs
+        run: node --test tests/agent-benchmark.mjs tests/reconstruction.mjs
       - name: Measure incremental editing on the verified portable server
         run: |
           $portable = 'target/dist/portable'

@@ -31,7 +31,16 @@ const TOPICS: &[Topic] = &[
         details: "Start with the outcome. Separate required limits and interfaces from preferences. Record the unit, frame and source of critical dimensions. A measured feature is not a specified fit; keep estimates adjustable and ask if an unknown blocks a decision.\n\
             Model the controlling constraint first (function, interface, shape or available space). Use param for inputs, let or projected references for relationships. Allow for required access and intermediate states, not just occupied volume.\n\
             Use the smallest relevant check: compare summary dimensions and validation to the requirement; for local shape inspect faces or section. Check world poses and interference, including distance vs required gap. Use motion with explicit pairs for joints, reach for prescribed poses or path for bend and sweep geometry (topic=paths). Unchecked is not clear; samples do not prove continuous safety.\n\
-            After an edit trace affected dependencies, exercise a representative parameter change on a copy, recheck preserved constraints and regenerate stale outputs. Report key results, assumptions and unverified limits separately. Export success is not file validation. See topic=views for visual review.",
+            After an edit trace affected dependencies, exercise a representative parameter change on a copy, recheck preserved constraints and regenerate stale outputs. Report key results, assumptions and unverified limits separately. Export success is not file validation. See topic=views for visual review or topic=reconstruction for photos and drawings.",
+    },
+    Topic {
+        name: "reconstruction",
+        summary: "Recreate objects from photos, screenshots or drawings; compare views and verify design intent.",
+        details: "Identify use, state, scale, frame and an asymmetric landmark across views. Map silhouettes, repeated features, openings, labels, layers, mounting and access directions. Separate specified/measured, derived, estimated and unknown facts. Parameterize estimates; ask only when uncertainty blocks a critical interface or function. Never invent hidden internals or scale a perspective photo as a drawing.\n\
+            Use overrides first: LOD 0 envelope, LOD 1 basic shape and interfaces, LOD 2 major contours and functions, LOD 3 evidence-backed visible details, connections and appearance regions (default for replicas), LOD 4 internals, manufacturing features and tolerances only with engineering data. Not certification. For original designs follow function, not part count.\n\
+            Anchor interfaces and dependent positions before details. Inspect the principal and at least one complementary PNG against the references. Compare proportions, counts, facing, occlusion and transitions. Correct discrepancies, repeat affected measurements and re-render with fixed direction, up, center, span and size per view (topic=views). If images cannot be read, visual review is unverified.\n\
+            Name each intended region, pair and state. Check solved alignment, interference or compare for contact vs penetration or required clearance; deliberate gaps are valid. For routes verify both path endpoints and actual solid contacts at their respective ports, not incidental contact elsewhere. Use reach or motion for sampled access. Validity, zero freedom or zero distance alone cannot prove connection.\n\
+            For coupled inputs test at least one non-default value, specified limits and relevant intermediate states. Recheck both changed and preserved relationships. Restore the intended design before delivery. Report pass, violation or unverified per requirement with measurements, assumptions and omissions; unchecked, uncertain, null or missing evidence never passes.",
     },
     Topic {
         name: "parameters",
@@ -171,6 +180,25 @@ fn instructions(name: &str, interface: Interface) -> &'static str {
         }
         ("assets", Mcp) => {
             r#"inspect file + query.kind=reference gives verified occurrence numbers and forge_script. external pin=asset("pin.step",member=1,sha256="<64 hex>"); instance p=place(pin). Paths relative to declaring file or eval.base_dir. Use part="name" for .iforge; assembly=true for rigid groups. Read-only: interfaces, datum_plane/axis, project_edge, not booleans. Static mates: paired fa/fb replace points/directions. Inspect assets, asset_diff and bom; change paths/pins via eval.asset_updates. export.bundle writes a portable directory. Before placement: {"kind":"definition","name":"pin","detail":{"kind":"faces"}}. Group leaf: child="path"; project interface: datum_child(group,"name"). Select via part or selection=["group","other/leaf"]. Create eval.cache, then reuse in mode=layout for read-only PNG/poses. Layout never commits or verifies; rerun exact eval for validation/export."#
+        }
+        ("reconstruction", Cli) => {
+            r#"Example for a local fixture.iforge: render two fresh views, check the seated collar, then inspect the lifted copy. Keep the original.
+export fixture.iforge --out oblique.png --size 768 --preview '{"direction":[1,-2,1],"center":[0,0,0],"span":110}' --json
+export fixture.iforge --out top.png --size 768 --preview '{"direction":[0,0,1],"center":[0,0,0],"span":110}' --json
+inspect fixture.iforge --query '{"kind":"interference","a":"base","b":"pin_b"}' --json
+eval fixture.iforge --set lift=6 --save trial.iforge --json
+inspect trial.iforge --query '{"kind":"interference","a":"base","b":"pin_b"}' --json"#
+        }
+        ("reconstruction", Mcp) => {
+            r#"Use the images supplied by the host. Example with an active fixture design (base and pin_b, lift=0): inspect returned PNG images, check contact, test separation and restore. Use fresh output paths and a fresh checkpoint tag.
+{"name":"export","arguments":{"paths":["oblique.png"],"size":768,"preview":{"direction":[1,-2,1],"center":[0,0,0],"span":110}}}
+{"name":"export","arguments":{"paths":["top.png"],"size":768,"preview":{"direction":[0,0,1],"center":[0,0,0],"span":110}}}
+{"name":"inspect","arguments":{"query":{"kind":"interference","a":"base","b":"pin_b"}}}
+{"name":"tx","arguments":{"action":"checkpoint","tag":"before_trial"}}
+{"name":"eval","arguments":{"set":{"lift":6}}}
+{"name":"inspect","arguments":{"query":{"kind":"interference","a":"base","b":"pin_b"}}}
+{"name":"tx","arguments":{"action":"rollback","tag":"before_trial"}}
+{"name":"inspect","arguments":{"query":{"kind":"interference","a":"base","b":"pin_b"}}}"#
         }
         ("parameters", Cli) => {
             r#"Each invocation starts fresh. eval p.iforge --set width=90 --save v2.iforge --json replaces the whole param expression with a literal; keep formulas in let.

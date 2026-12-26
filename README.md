@@ -19,25 +19,26 @@ FanShape is a headless parametric CAD tool for AI agents. Create, inspect, and e
 - **Cross-model checks:** Page mixed STEP/BREP files, align verified occurrences with parts or instances, and check pairs for interference and required clearance without importing them. See `fanshape spec --topic reference`.
 - **Path analysis:** Sample temporary rigid motion without mates, inspect analytic bends and section frames, and measure a swept body's clearance to its neighbors. See `fanshape spec --topic paths`.
 - **[Delivery checks](docs/Agent.md#导出与交付验证):** Verify binary STL files or compare STEP/BREP to an editable source with `inspect file.step --against design.iforge --json`. Use `eval --profile --json` to diagnose rebuild and export costs.
+- **[Reconstruct from references](docs/Design.md#从照片或尺寸图还原实物):** `fanshape spec --topic reconstruction` or `inspect {"topic":"reconstruction"}` guides an image-capable agent through interpreting views, checking connections and testing a parameter change. Not automatic image conversion.
 - **[Engineering views](docs/Agent.md#工程视图与场景交接):** Compare poses at fixed scale, clip or isolate objects, and hand off colored world meshes via `.fscene`. See `fanshape spec --topic views`.
 - **Editing and export:** Change parameters in an `.iforge` source file, rebuild the model, and export STEP/BREP solids, STL meshes, or PNG previews.
 
-**New in 0.3.0:** Add declarations and extend local parts in one revision, inspect one committed declaration, and save the full `.iforge` for the next session. [Release notes and example](docs/releases/v0.3.0.md).
+**New in 0.3.1:** Use a second view to spot missing features, check where parts connect, and retest the fit after a parameter change. [Release notes](docs/releases/v0.3.1.md).
 
 ## Downloads
 
-Download **v0.3.0** for your platform below, or browse [all releases](https://github.com/Fantety/FanShape/releases).
+Download **v0.3.1** for your platform below, or browse [all releases](https://github.com/Fantety/FanShape/releases).
 
 Choose one independent workflow. The **offline Skill** uses a bundled local CLI and saved design files. The **portable package** provides the command line and a standalone MCP server. Both include the native runtime. Neither requires the other. See [interface requirements](docs/AgentInterfaces.md).
 
 | Platform | Full Skill | Portable CLI / MCP |
 |---|---|---|
-| Windows x64 | [ZIP](https://github.com/Fantety/FanShape/releases/download/v0.3.0/FanShape-0.3.0-windows-x64-skill.zip) | [ZIP](https://github.com/Fantety/FanShape/releases/download/v0.3.0/FanShape-0.3.0-windows-x64.zip) |
-| Linux x64 (glibc) | [TAR.GZ](https://github.com/Fantety/FanShape/releases/download/v0.3.0/FanShape-0.3.0-linux-x64-skill.tar.gz) | [TAR.GZ](https://github.com/Fantety/FanShape/releases/download/v0.3.0/FanShape-0.3.0-linux-x64.tar.gz) |
-| macOS Apple Silicon | [TAR.GZ](https://github.com/Fantety/FanShape/releases/download/v0.3.0/FanShape-0.3.0-macos-arm64-skill.tar.gz) | [TAR.GZ](https://github.com/Fantety/FanShape/releases/download/v0.3.0/FanShape-0.3.0-macos-arm64.tar.gz) |
-| macOS Intel | [TAR.GZ](https://github.com/Fantety/FanShape/releases/download/v0.3.0/FanShape-0.3.0-macos-x64-skill.tar.gz) | [TAR.GZ](https://github.com/Fantety/FanShape/releases/download/v0.3.0/FanShape-0.3.0-macos-x64.tar.gz) |
+| Windows x64 | [ZIP](https://github.com/Fantety/FanShape/releases/download/v0.3.1/FanShape-0.3.1-windows-x64-skill.zip) | [ZIP](https://github.com/Fantety/FanShape/releases/download/v0.3.1/FanShape-0.3.1-windows-x64.zip) |
+| Linux x64 (glibc) | [TAR.GZ](https://github.com/Fantety/FanShape/releases/download/v0.3.1/FanShape-0.3.1-linux-x64-skill.tar.gz) | [TAR.GZ](https://github.com/Fantety/FanShape/releases/download/v0.3.1/FanShape-0.3.1-linux-x64.tar.gz) |
+| macOS Apple Silicon | [TAR.GZ](https://github.com/Fantety/FanShape/releases/download/v0.3.1/FanShape-0.3.1-macos-arm64-skill.tar.gz) | [TAR.GZ](https://github.com/Fantety/FanShape/releases/download/v0.3.1/FanShape-0.3.1-macos-arm64.tar.gz) |
+| macOS Intel | [TAR.GZ](https://github.com/Fantety/FanShape/releases/download/v0.3.1/FanShape-0.3.1-macos-x64-skill.tar.gz) | [TAR.GZ](https://github.com/Fantety/FanShape/releases/download/v0.3.1/FanShape-0.3.1-macos-x64.tar.gz) |
 
-[Release notes · v0.3.0](https://github.com/Fantety/FanShape/releases/tag/v0.3.0) · [SHA-256 checksums](https://github.com/Fantety/FanShape/releases/download/v0.3.0/SHA256SUMS)
+[Release notes · v0.3.1](https://github.com/Fantety/FanShape/releases/tag/v0.3.1) · [SHA-256 checksums](https://github.com/Fantety/FanShape/releases/download/v0.3.1/SHA256SUMS)
 
 ## Usage
 

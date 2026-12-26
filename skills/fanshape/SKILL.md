@@ -1,6 +1,6 @@
 ---
 name: fanshape
-description: Create, edit and verify local parametric mechanical parts and assemblies with FanShape ForgeScript (.iforge). Use for machining, constrained sketches, fit and motion checks, STEP/STP/BREP inspection, or CAD, mesh and preview delivery.
+description: Create, edit and verify local parametric mechanical parts and assemblies with FanShape ForgeScript (.iforge). Use for reconstructing objects from photos, dimensioned drawings or product screenshots, machining, constrained sketches, fit and motion checks, STEP/STP/BREP inspection, or CAD, mesh and preview delivery.
 ---
 
 # FanShape
@@ -14,6 +14,11 @@ Resolve paths relative to **this SKILL.md**, not the project directory.
 - Full offline installation: use `bin/fanshape` (`bin/fanshape.exe` on Windows). Check `manifest.json` at the skill root: its `cli` must match that relative path, and the executable version must match the manifest. A missing binary, manifest or runtime in a bundled installation means the installation needs repair; do not mix installations.
 - Source-only installation (no `bin/` or manifest): use the user's trusted absolute CLI path, e.g. `FANSHAPE_CLI`. If unavailable, ask for a FanShape 0.3.x executable with its runtime or the full offline skill for this platform. Do not install software or run a same-named program from the project.
 - In the commands below `fanshape` means that resolved executable. In PowerShell use `& $cli` with its full path. Check `--version` (0.3.x) and `doctor --json` before modeling in a new installation. Stop on mismatches or a failed probe. PowerShell users can do the lookup and checks with [Resolve-FanShape.ps1](scripts/Resolve-FanShape.ps1), which returns the absolute path. Other shells can do the checks directly.
+
+## Choose the task
+
+- Recreating a physical object from images? Follow [reconstruction](references/reconstruction.md) before modeling. Default to evidence-backed visible detail (LOD 3) unless the requested use calls for simplification. [Compare views](references/visual-review.md), correct differences and recheck the result.
+- For connections, fit or coupled parameters, [verify design intent](references/quality.md). For a simple original part, check the stated dimensions and build without a reconstruction checklist.
 
 ## Design and edit
 
@@ -54,6 +59,7 @@ Run `fanshape spec --topic NAME` without a model. The installed registry gives t
 | `core` | Topic index, centered primitives, Boolean add/cut/intersect |
 | `assets` | Locked files, rigid groups, BOM, bundles, layout |
 | `design` | Requirements, design order, edit checks |
+| `reconstruction` | Photos and drawings, fidelity, visual correction and acceptance |
 | `parameters` | Expressions, file edits, rebuilds and profiling |
 | `profiles` | Datums, extrusion, revolve, loft, sweep, function curves and surfaces |
 | `sketches` | Constraints, projection, regions and diagnosis |

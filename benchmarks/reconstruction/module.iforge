@@ -1,0 +1,17 @@
+# A keyed edge receptacle, an adjustable terminal, a row and an arched lead.
+param rise = 6
+let roof = rise+14
+part card = box(60,36,2,z0=0) | fillet(vertical,3) | hole(d=3,at=grid(2,2,50,26))
+part jack = box(14,12,8,at=(-23,0,6)) | cut(box(12,8,4,at=(-26,0,6)))
+part terminal = box(10,12,rise,at=(18,0,2+rise/2)) | fillet(vertical,1)
+part post = box(2,2,6,z0=2) | chamfer(top_outer,0.35)
+let route = path([(-23,0,10),(-23,0,roof-5),arc((-22,0,roof-2),(-18,0,roof)),
+    (13,0,roof),arc((16,0,roof-1),(18,0,roof-5)),(18,0,2+rise)])
+part wire = sweep(circle(1),route,xdir=y)
+instance board = place(card)
+instance socket = place(jack)
+instance pad = place(terminal)
+instance lead = place(wire)
+instance p1 = place(post,at=(-6,-12,0))
+instance p2 = place(post,at=(0,-12,0))
+instance p3 = place(post,at=(6,-12,0))

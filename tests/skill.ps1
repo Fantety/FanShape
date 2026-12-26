@@ -18,6 +18,7 @@ if ($Bundled) {
     }
 }
 foreach ($file in 'SKILL.md','agents/openai.yaml','references/editing.md','references/modeling.md','references/delivery.md',
+    'references/reconstruction.md','references/visual-review.md','references/quality.md',
     'scripts/Publish-Design.ps1','scripts/Resolve-FanShape.ps1','scripts/Convert-SceneToObj.ps1','assets/examples/incremental-base.iforge',
     'assets/examples/relative_datums.iforge','assets/examples/bound_interfaces.iforge','assets/examples/fixture.iforge','assets/examples/function-spring.iforge') {
     if ($file -cnotin $paths) { throw "Missing skill file: $file" }

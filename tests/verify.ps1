@@ -114,12 +114,15 @@ try {
         $guide = & $exe spec --topic $topic
         if ($topic -eq 'parameters') { $parameterGuide = $guide -join "`n" }
         if ($guide -match '\b(mcp|base_revision|structuredContent|tools/call)\b') { throw "Protocol instructions in CLI topic $topic" }
+        if ($topic -eq 'reconstruction') { $replicaGuide = $guide -join "`n" }
         if ($topic -eq 'design') { $designGuide = $guide -join "`n" }
         if ($topic -eq 'reference') { $referenceGuide = $guide -join "`n" }
         if ($topic -eq 'profiles') { $functionGuide = $guide -join "`n" }
         if ($topic -eq 'paths') { $pathsGuide = $guide -join "`n" }
         if ($LASTEXITCODE -or !$guide) { throw "Missing topic guide: $topic" }
     }
+    if ($designGuide -notmatch 'topic=reconstruction' -or $replicaGuide -notmatch 'LOD 3' -or
+        $replicaGuide -notmatch '--preview' -or $replicaGuide -notmatch '--save trial.iforge') { throw 'Missing reconstruction guide' }
     $probe = Invoke-ForgeCheck @('doctor')
     if ($probe.platform -cne $manifest.platform -or !$probe.ok -or !$probe.isolated -or $probe.roundtrip.Count -ne 2) { throw 'Missing STEP/BREP readback' }
     $examples = @(Get-ChildItem -LiteralPath "$Package/$examplePath" -File -Filter '*.iforge')
@@ -221,6 +224,28 @@ try {
         if (!$LASTEXITCODE -or !($badFunction | ConvertFrom-Json).error -or (Test-Path -LiteralPath 'invalid-spring.iforge')) { throw 'Bad function edit committed' }
         Write-Host 'PASS function geometry: CLI discovery, fit evidence, parameter propagation, recovery'
         # Do not start a service, even as a verifier. Read back each saved file with a new CLI invocation.
+        # Exercise the packaged quality example, including a deliberate separation and a preserved seat.
+        $before = (Get-FileHash -LiteralPath 'fixture.iforge').Hash
+        $receipts = @()
+        foreach ($ref in 'visual-review','quality') {
+            $text = Get-Content -Raw -Encoding UTF8 -LiteralPath "$Package/references/$ref.md"
+            foreach ($match in [regex]::Matches($text, '(?m)^fanshape (export|inspect) (fixture|trial)\.iforge (?:--out (oblique\.png|top\.png) --size 768 )?--(preview|query) ''([^'']+)'' --json\r?$')) {
+                $arg = $match.Groups[5].Value
+                if ($windows -and ($PSVersionTable.PSVersion -lt [version]'7.3' -or $PSNativeCommandArgumentPassing -eq 'Legacy')) { $arg = $arg.Replace('"','\"') }
+                $out = $match.Groups[3].Value
+                if ($out) {
+                    $null = Invoke-ForgeCheck @('export','fixture.iforge','--out',$out,'--size','768','--preview',$arg)
+                } else {
+                    if ($receipts.Count -eq 1) { $null = Invoke-ForgeCheck @('eval','fixture.iforge','--set','lift=6','--save','trial.iforge') }
+                    $receipts += Invoke-ForgeCheck @('inspect',($match.Groups[2].Value + '.iforge'),'--query',$arg)
+                }
+            }
+        }
+        if (@((Get-FileHash -LiteralPath 'oblique.png','top.png').Hash | Sort-Object -Unique).Count -ne 2 -or
+            $receipts.Count -ne 3 -or ($receipts[0].pairs.state -join ',') -ne 'contact,contact' -or
+            $receipts[1].state -ne 'separated' -or $receipts[2].state -ne 'contact' -or
+            (Get-FileHash -LiteralPath 'fixture.iforge').Hash -ne $before) { throw 'Skill reconstruction trial failed' }
+        Write-Host 'PASS reconstruction: Skill views, seats and non-destructive trial'
         $fragment = [regex]::Match((Get-Content -Raw -Encoding UTF8 "$Package/references/editing.md"), '(?ms)^```text\r?\n(.*?)^```')
         if (!$fragment.Success) { throw 'Missing file edit example' }
         $rejected = & $exe eval incremental-base.iforge --patch 'extend plate | hole(d=999)' --save rejected.iforge --json
@@ -336,6 +361,28 @@ try {
     $info = $specReply[1].result.structuredContent
     if ($LASTEXITCODE -or $info.revision -ne 0 -or $info.spec -notmatch 'base_revision' -or $info.spec -notmatch 'next_offset' -or
         $info.spec -notmatch 'tx checkpoint' -or $info.spec -match 'SKILL.md') { throw 'Missing standalone MCP edit guide' }
+    $discovery = @($messages[0],$messages[1],'{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"inspect","arguments":{"topic":"reconstruction"}}}')
+    $helpReplies = @($discovery | & $exe mcp | ForEach-Object { $_ | ConvertFrom-Json })
+    $helpInfo = $helpReplies[1].result.structuredContent
+    if ($LASTEXITCODE -or $helpInfo.revision -ne 0 -or $helpInfo.spec -notmatch 'LOD 3' -or
+        $helpInfo.spec -match 'SKILL.md|--preview') { throw 'Missing independent reconstruction guide' }
+    $trial = @($messages[0],$messages[1],'{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"eval","arguments":{"file":"fixture.iforge"}}}')
+    $seq = 2
+    foreach ($line in ($helpInfo.spec -split '\r?\n' | Where-Object { $_ -match '^\{"name":' })) {
+        $call = $line | ConvertFrom-Json
+        $a = $call.arguments
+        if ($call.name -notin 'eval','inspect','tx','export' -or $a.out -or $a.code -or $a.file -or $a.cache -or $a.bundle -or
+            ($call.name -eq 'export' -and ($a.paths -join ',') -notin 'oblique.png','top.png')) { throw 'Unexpected reconstruction example' }
+        $seq++
+        $trial += '{"jsonrpc":"2.0","id":' + $seq + ',"method":"tools/call","params":' + $line + '}'
+    }
+    $review = @($trial | & $exe mcp | ForEach-Object { ($_ | ConvertFrom-Json).result })
+    if ($LASTEXITCODE -or $review.Count -ne 10 -or $review.isError -contains $true -or
+        $review[2].content[1].data -notlike 'iVBOR*' -or $review[3].content[1].data -notlike 'iVBOR*' -or
+        $review[2].content[1].data -eq $review[3].content[1].data -or
+        $review[4].structuredContent.state -ne 'contact' -or $review[7].structuredContent.state -ne 'separated' -or
+        $review[9].structuredContent.state -ne 'contact' -or $review[9].structuredContent.params.lift -ne 0) { throw 'MCP reconstruction trial failed' }
+    Write-Host 'PASS reconstruction: MCP inline views, changed contact and rollback'
     $batch = @($messages[0],$messages[1])
     $seq = 1
     foreach ($line in ($editCase.Groups[1].Value.Trim() -split '\r?\n')) {

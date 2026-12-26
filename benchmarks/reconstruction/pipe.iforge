@@ -1,0 +1,14 @@
+# A hollow return line above a keep-out block; both ports open underneath.
+param spacing = 40
+let x = spacing/2
+part flange = box(12,16,12,z0=0) | fillet(vertical,2) | hole(d=4)
+part obstacle = box(14,20,24,z0=0) | chamfer(top_outer,1)
+let ring = sketch([pt(o,0,0)], [scircle(inner,o,2),scircle(outer,o,4)],
+    [fix(o,0,0),radius(inner,2),radius(outer,4)])
+let route = path([(-x,0,12),(-x,0,24),arc((-x+1.6,0,28.8),(-x+8,0,32)),
+    (x-8,0,32),arc((x-3.2,0,30.4),(x,0,24)),(x,0,12)])
+part tube = sweep(ring,route,xdir=y)
+instance inlet = place(flange,at=(-x,0,0))
+instance outlet = place(flange,at=(x,0,0))
+instance guard = place(obstacle)
+instance hose = place(tube)

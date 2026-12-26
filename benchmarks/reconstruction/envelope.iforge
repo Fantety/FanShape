@@ -1,0 +1,4 @@
+# Reference only: the requested deliverable is the occupied envelope, not this handle.
+param span = 70
+part foot = box(span,30,4,z0=0) | fillet(vertical,4) | hole(d=4,at=grid(2,2,span-12,18))
+part grip = box(span-24,14,22,z0=4) | cut(box(span-36,18,20,z0=-2)) | fillet(vertical,2)

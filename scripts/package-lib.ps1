@@ -29,6 +29,11 @@ function Get-ProjectFiles($Root, $Assets, $Template) {
                        'pilot-windows-x64/before.json','pilot-windows-x64/after.json','pilot-windows-x64/spatial.json') {
         Get-Item -LiteralPath "$Root/benchmarks/agent/$name"
     }
+    # No study output, private submissions or reviewers' records in the source kit.
+    foreach ($name in 'README.md','cases.mjs','grade.mjs','review.mjs','run.mjs',
+                       'module.iforge','pipe.iforge','tray.iforge','envelope.iforge') {
+        Get-Item -LiteralPath "$Root/benchmarks/reconstruction/$name"
+    }
     Get-ChildItem -LiteralPath "$Root/crates", "$Root/native" -File -Recurse | Where-Object {
         $_.Name -match '^(Cargo\.toml|CMakeLists\.txt|.+\.(rs|h|hxx|hpp|cpp|inc|cmake))$' -and
         $_.FullName.Substring($Root.Length) -notmatch '[/\\](target|out|\.git|CMakeFiles)[/\\]'

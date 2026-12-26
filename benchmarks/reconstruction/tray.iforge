@@ -1,0 +1,10 @@
+# Open electronics tray. The payload rests on rails, not on the floor.
+param wall = 2
+part tray = box(48,34,18,z0=0) | fillet(vertical,5) | shell(wall,open=top)
+  | cut(box(12,10,6,at=(0,-17,10)))
+part skid = box(4,20,2,z0=wall)
+part insert = box(38,24,9,z0=wall+2) | fillet(vertical,2) | chamfer(top_outer,0.5)
+instance housing = place(tray)
+instance left = place(skid,at=(-14,0,0))
+instance right = place(skid,at=(14,0,0))
+instance load = place(insert)

@@ -143,6 +143,7 @@ fn discover_cli_guides_before_loading_a_design() {
     assert_eq!(topics, keys);
     assert!(topics.contains(&"core"));
     assert!(topics.contains(&"design"));
+    assert!(topics.contains(&"reconstruction"));
     assert!(topics.contains(&"reference"));
     assert!(topics.contains(&"paths"));
     for topic in topics {
@@ -182,6 +183,7 @@ fn discover_protocol_guides_before_loading_a_design() {
         .filter(|k| k.bytes().all(|b| b.is_ascii_lowercase()))
         .collect();
     assert!(topics.contains(&"core") && topics.contains(&"parameters"));
+    assert!(topics.contains(&"reconstruction"));
     for topic in topics {
         let r = m.rpc(
             "tools/call",
