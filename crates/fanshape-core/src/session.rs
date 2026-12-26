@@ -1,6 +1,7 @@
 //! Durable transaction boundary. Snapshots contain sources, not native handles.
 pub(crate) mod assets;
 mod backend;
+mod build;
 mod delta;
 mod eval;
 mod export;
@@ -8,9 +9,11 @@ mod history;
 mod inspect;
 #[cfg(test)]
 mod tests;
-use crate::acceptance::Clearance;
-pub use backend::{Backend, BuildInput, BuildReport, Request, Response};
-use fanshape_lang::{Error, RadiusBinding, Result, invalid};
+pub mod text;
+pub use backend::{Backend, BuildReport, Request, Response};
+pub(crate) use build::Rules;
+pub use build::{AssetDetails, BuildInput, BuildMode, BuildRequest, TrialEvidence};
+use fanshape_lang::{Error, Result, invalid};
 use serde::Deserialize;
 use serde_json::{Value as Json, json};
 use std::{
@@ -26,9 +29,8 @@ struct Active {
 }
 #[derive(Clone)]
 pub(crate) struct Snapshot {
-    source: Arc<str>,
-    checks: Arc<[Clearance]>,
-    radii: Arc<[RadiusBinding]>,
+    // The replay input names private files; pins keep their bytes alive.
+    input: Arc<BuildInput>,
     origin: Option<PathBuf>,
     base: PathBuf,
     pins: Arc<assets::Pins>,
@@ -116,31 +118,7 @@ impl<B: Backend> Session<B> {
             )
             .and_then(|a| self.eval(a)),
             "inspect" => {
-                let hint = match arguments["query"]["kind"].as_str() {
-                    Some("source") => {
-                        "supply a local param, let or part name and optional byte offset; see topic=parameters"
-                    }
-                    Some("export") => "supply file and query.kind=export; see topic=export",
-                    Some("reach" | "path") => {
-                        "check trajectory, path and clearance fields; see topic=paths"
-                    }
-                    Some("reference" | "compare") => {
-                        "check occurrence ids, file digests and frame fields in topic=reference"
-                    }
-                    Some("interfaces" | "datums" | "dependencies" | "scene") => {
-                        "check definition, name, instance and pagination in topic=scene"
-                    }
-                    Some("motion") => "check drives, duration, steps and pairs; see topic=motion",
-                    Some("sketch") => {
-                        "supply name with instance for active projection, or code/file for a draft; see topic=sketches"
-                    }
-                    Some("structure" | "relations" | "thickness") => {
-                        "check allowed fields and limits in topic=structure"
-                    }
-                    _ => {
-                        "check query kind and fields in topic=inspection; omit unused fields, not null"
-                    }
-                };
+                let hint = crate::Query::hint(arguments["query"]["kind"].as_str());
                 parse(arguments, hint).and_then(|a| self.inspect(a))
             }
             "tx" => parse(

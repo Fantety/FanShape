@@ -3,7 +3,9 @@ mod acceptance;
 mod dimensions;
 mod patch;
 use super::*;
+use crate::acceptance::Clearance;
 use fanshape_kernel::{MeasurementReport, ShapeSummary, ValidationReport};
+use fanshape_lang::RadiusBinding;
 
 #[derive(Default)]
 struct Scripted(VecDeque<Response>);
@@ -52,18 +54,18 @@ fn receipt(t: f64) -> BuildReport {
     }
 }
 fn build_request(profile: bool) -> Request {
-    Request::Build {
-        input: Arc::new(BuildInput {
-            source: String::new(),
-            files: BTreeMap::new(),
-            checks: Arc::default(),
-            radii: Arc::default(),
-        }),
-        profile,
-        delta: false,
-        trial: false,
+    let input = BuildInput::new(String::new(), &assets::Pins::default(), Rules::default());
+    Request::Build(input.request(BuildMode::Commit { placements: false }, profile))
+}
+
+fn build_mode(trial: bool) -> BuildMode {
+    if trial {
+        BuildMode::Trial(TrialEvidence::AssetDiff)
+    } else {
+        BuildMode::Commit { placements: false }
     }
 }
+
 #[test]
 fn invalid_arguments_never_reach_worker() {
     let mut session = Session::new(Scripted::default());
@@ -174,6 +176,22 @@ fn assembly_receipts_separate_rebuilt_definitions_and_changed_instances() {
         request.check_response(Response::Built(copy)).is_ok()
     };
     assert!(check(&report));
+    // An edit receipt must cover exactly the changed world occurrences.
+    assert!(!report.placements_match(true));
+    report.placements.insert(
+        "p".into(),
+        crate::build::world::Placement {
+            definition: "stock".into(),
+            origin: [0.; 3],
+            u: [1., 0., 0.],
+            v: [0., 1., 0.],
+        },
+    );
+    assert!(report.placements_match(true));
+    assert!(!check(&report)); // a full build did not request poses
+    report.placements.get_mut("p").unwrap().v = [1., 0., 0.];
+    assert!(!report.placements_match(true));
+    report.placements.clear();
     report.assembly.as_mut().unwrap().instances = 2;
     assert!(!check(&report));
     report.assembly.as_mut().unwrap().instances = 1;
@@ -200,34 +218,126 @@ fn worker_must_echo_the_profile_mode_before_publishing_a_build() {
 #[test]
 fn missing_or_mismatched_asset_receipts_cannot_replace_the_replay_source() {
     let sha = "a".repeat(64);
-    let request = Request::Build {
-        input: Arc::new(BuildInput {
-            checks: Arc::default(),
-            radii: Arc::default(),
-            source: format!(
-                r#"external pin=asset("a.step",member=1,sha256="{sha}");part p=box(1,1,1)"#
-            ),
-            files: BTreeMap::from([(sha.clone(), "unused.step".into())]),
-        }),
-        profile: false,
-        delta: false,
-        trial: false,
-    };
+    let input = Arc::new(BuildInput {
+        rules: Rules::default(),
+        source: format!(
+            r#"external pin=asset("a.step",member=1,sha256="{sha}");part p=box(1,1,1)"#
+        ),
+        files: BTreeMap::from([(sha.clone(), "unused.step".into())]),
+    });
+    let request = Request::replay(&input);
     assert!(
         request
             .check_response(Response::Built(receipt(1.)))
             .is_err()
     );
-    for (key, status, ok) in [
-        (format!("step:{sha}:2"), "verified", false),
-        (format!("step:{sha}:1"), "unchecked", false),
-        (format!("step:{sha}:1"), "verified", true),
+    let id = format!("step:{sha}:1");
+    for (row, ok) in [
+        (
+            json!({"identity":format!("step:{sha}:2"),"status":"verified"}),
+            false,
+        ),
+        (json!({"identity":id,"status":"unchecked"}), false),
+        (json!({"identity":id}), false),
+        (json!([id, "verified"]), false),
+        (
+            json!({"identity":id,"status":"verified","reused":true}),
+            true,
+        ),
     ] {
         let mut r = receipt(1.);
-        r.assets = Arc::new(BTreeMap::from([(
-            "pin".into(),
-            json!({"status":status,"identity":key}),
-        )]));
-        assert_eq!(request.check_response(Response::Built(r)).is_ok(), ok);
+        r.assets = Arc::new(BTreeMap::from([("pin".into(), row)]));
+        let wire = serde_json::to_vec(&Response::Built(r)).unwrap();
+        let from_wire = || serde_json::from_slice(&wire).unwrap();
+        assert_eq!(request.check_response(from_wire()).is_ok(), ok);
+        let mut backend = Scripted(VecDeque::from([from_wire()]));
+        assert_eq!(input.commit(&mut backend, false, false).is_ok(), ok);
     }
+}
+
+#[test]
+fn asset_diff_requires_one_feature_result_per_single_definition_not_per_group() {
+    let sha = "b".repeat(64);
+    let input = Arc::new(BuildInput {
+        source: format!(
+            r#"external pin=asset("a.step",member=1,sha256="{sha}");
+            external group=asset("a.step",assembly=true,sha256="{sha}");part p=box(1,1,1)"#
+        ),
+        files: BTreeMap::from([(sha.clone(), "unused.step".into())]),
+        rules: Rules::default(),
+    });
+    let request = Request::Build(input.request(BuildMode::Trial(TrialEvidence::AssetDiff), false));
+    for (features, ok) in [
+        (json!({}), false),
+        (json!({"other":{}}), false),
+        (json!({"pin":null}), false),
+        (json!({"pin":{}}), false),
+        (
+            json!({"pin":{"features":[]}, "group":{"features":[]}}),
+            false,
+        ),
+        (json!({"pin":{"features":[]}}), true),
+        (json!({"pin":{"error":{"code":"E_CAPABILITY"}}}), true),
+    ] {
+        let mut build = receipt(1.);
+        build.assets = Arc::new(BTreeMap::from([
+            (
+                "pin".into(),
+                json!({"identity":format!("step:{sha}:1"),"status":"verified"}),
+            ),
+            (
+                "group".into(),
+                json!({"identity":format!("step:{sha}:*"),"status":"verified"}),
+            ),
+        ]));
+        let details = Some(AssetDetails {
+            interfaces: json!({}),
+            features: serde_json::from_value(features).unwrap(),
+        });
+        assert_eq!(
+            request
+                .check_response(Response::Trial { build, details })
+                .is_ok(),
+            ok
+        );
+    }
+}
+
+#[test]
+fn trial_evidence_is_requested_explicitly_and_never_becomes_replay_state() {
+    let mut engine = crate::Engine::new(fanshape_occt::OcctKernel::new().unwrap());
+    let pins = assets::Pins::default();
+    let active = BuildInput::new("part active=box(5,6,7)".into(), &pins, Rules::default());
+    active.commit(&mut engine, false, false).unwrap();
+    let trial = BuildInput::new("part candidate=box(10,6,7)".into(), &pins, Rules::default());
+    let (report, details) = trial.trial(&mut engine, TrialEvidence::Validation).unwrap();
+    assert!(report.parts.contains_key("candidate"));
+    assert!(details.is_none());
+    let diff = Request::Build(trial.request(BuildMode::Trial(TrialEvidence::AssetDiff), false));
+    assert!(
+        diff.check_response(Response::Trial {
+            build: report,
+            details
+        })
+        .is_err()
+    );
+    let (report, details) = trial.trial(&mut engine, TrialEvidence::AssetDiff).unwrap();
+    assert!(details.is_some());
+    let plain = Request::Build(trial.request(BuildMode::Trial(TrialEvidence::Validation), false));
+    assert!(
+        plain
+            .check_response(Response::Trial {
+                build: report,
+                details
+            })
+            .is_err()
+    );
+    for req in [plain, diff] {
+        assert!(Arc::ptr_eq(
+            &req.replay_after_success(&Some(active.clone())).unwrap(),
+            &active
+        ));
+    }
+    assert!(engine.parts.contains_key("active"));
+    assert!(!engine.parts.contains_key("candidate"));
 }

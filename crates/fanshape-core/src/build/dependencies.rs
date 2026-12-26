@@ -75,15 +75,16 @@ impl Schedule {
 
 /// Structural comparison across two compilations, without expanding a shared
 /// subtree exponentially. Addresses avoid duplicate work; they never decide
-/// equality between revisions. Keep line numbers for feature diagnostics.
-pub(crate) fn same(a: &Value, b: &Value) -> bool {
+/// equality between revisions. Source positions belong to the current expression
+/// graph, never to the geometry returned by this comparison.
+pub(crate) fn same_geometry(a: &Value, b: &Value) -> bool {
     let mut seen = BTreeSet::new();
     let mut lists = BTreeSet::new();
     let mut pairs = vec![(a, b)];
     while let Some((a, b)) = pairs.pop() {
         match (a, b) {
             (Value::Num(x), Value::Num(y)) if x.to_bits() == y.to_bits() => (),
-            (Value::Function(x), Value::Function(y)) if x == y => (),
+            (Value::Function(x), Value::Function(y)) if x.same_program(y) => (),
             (Value::Text(x), Value::Text(y)) if x == y => (),
             (Value::Symbol(x), Value::Symbol(y)) if x == y => (),
             (Value::List(x), Value::List(y)) if x.len() == y.len() => {
@@ -100,7 +101,6 @@ pub(crate) fn same(a: &Value, b: &Value) -> bool {
                         x.name.as_str(),
                         "datum_plane" | "datum_axis" | "datum_child"
                     ) && x.references.get("part") != y.references.get("part"))
-                    || x.line != y.line
                     || x.input.is_some() != y.input.is_some()
                     || !x.args.keys().eq(y.args.keys())
                 {

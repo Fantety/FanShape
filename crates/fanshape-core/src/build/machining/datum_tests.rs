@@ -23,7 +23,7 @@ fn build(engine: &mut Engine<OcctKernel>, source: &str) -> Result<BuildReport> {
         staged,
         &loader,
         &Timer::start(false),
-        false,
+        crate::BuildOptions::default(),
         acceptance::Plan::new(&[])?,
         &[],
     )

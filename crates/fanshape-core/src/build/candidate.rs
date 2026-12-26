@@ -153,7 +153,7 @@ impl<S: Clone> Candidate<S> {
                     reused.insert(name.clone(), 0);
                 }
                 if let Some(leaf) = data.leaves.get("") {
-                    let def = assets::definition(expr, &leaf.local);
+                    let def = assets::definition(&leaf.local);
                     links.insert(key, def.clone());
                     next.insert(name.clone(), def);
                 }
@@ -177,9 +177,13 @@ impl<S: Clone> Candidate<S> {
                 row.features.limit = t.remaining;
                 row
             });
-            let part = if let Some(p) =
-                previous.filter(|p| build::dependencies::same(&p.expr, expr))
-            {
+            let part = if let Some(p) = previous.filter(|_| {
+                engine
+                    .expressions
+                    .parts
+                    .get(name)
+                    .is_some_and(|old| build::dependencies::same_geometry(old, expr))
+            }) {
                 if let Some(r) = &mut row {
                     r.reason = "unchanged";
                     r.reused_features = p.local.solid.report().feature_count;
@@ -234,7 +238,6 @@ impl<S: Clone> Candidate<S> {
                     bindings: binding_key,
                     sketches,
                     cost,
-                    expr: expr.clone(),
                     features,
                     alignments,
                     local: Part {

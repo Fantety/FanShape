@@ -4,6 +4,19 @@
 
 **P5.0 实施记录**：以下观察以原版为准。工作区已将[成对事实与净距](../crates/fanshape-core/src/proximity.rs)从 JSON 组装中分离，将普通定义和组叶路由集中到[同一绑定器](../crates/fanshape-core/src/datum/binding.rs)。[固定回执对照](../benchmarks/agent/README.md#固定回执对照)单独记录说明、诊断与模型查询的差异。[P5.1A](#p51a-实施记录) 和 [P5.1B](#p51b-实施记录) 分别验证了候选验收和定义空间数值驱动，均未引入源内语法或工具参数。[P5.2A](#p52a-实施记录) 已将旧六向加工改为逐位置计划，[P5.2B-1](#p52b-1-实施记录) 在同一执行器上验证了基准定深。
 
+## 0.3.1 之后的重构记录
+
+下文保留早期评审结论。相对 `dd3bbb3`，当前实现收紧了以下边界，不改变 ForgeScript 语义或四个工具的输入：
+
+| 维护者要改什么 | 修改位置与不变量 |
+|---|---|
+| 扩展构建规则、试算证据 | [构建输入与请求](../crates/fanshape-core/src/session/build.rs)区分可恢复输入、执行模式和按需证据。[回执校验](../crates/fanshape-core/src/session/backend.rs)由会话和监督进程共用。撤销和重启不逐条拼装规则；冷试算不替换活动模型。资产比较须覆盖所有单实体依赖，刚性组无需伪造单件特征。 |
+| 调整装配和候选验收 | [候选场景](../crates/fanshape-core/src/build/world.rs)生成世界实体和按需位姿。核验候选后整体替换；移动实例即使没有重建定义，也要在新位姿上复验。 |
+| 调整可见回执或交付 | [变更投影](../crates/fanshape-core/src/session/delta.rs)从完整报告取事实，不能用截断后的字段恢复模型。[交付结果](../crates/fanshape-core/src/session/export.rs)逐项保留，失败不能取消已提交修订。 |
+| 调整增量复用或查询 | 比较[几何语义](../crates/fanshape-core/src/build/dependencies.rs)，诊断读当前表达式。新查询登记在[目录](../crates/fanshape-core/src/query/catalog.rs)并补充往返用例。两种入口共用只读展示逻辑，指导下一步的文案由各入口决定。 |
+
+**回归口径**：运行[增量回放](../scripts/agent-incremental.mjs)和[两包独立验收](../tests/verify.ps1)。另以 96 个独立定义复核：仅在首件追加孔时把参数换到下一行，原版重建 96 件、整条 JSON-RPC 响应 9,897 B；现在与同行写法相同，只重建 1 件、708 B，末件失败仍分别定位到第 97、98 行。共享定义改宽仍影响所有 96 个实例，单独移动一个实例不重建定义。这里量的是重建数量和回执字节，不是通用耗时提升。为兼容旧版，非装配 `set` 仍返回全量验证。
+
 ## 1. 复审结论与证据
 
 | 优先项 | 证据 | 对原计划的影响 |

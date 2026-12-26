@@ -124,7 +124,7 @@ pub(crate) fn inspect<K: Kernel>(
             if let Some(leaf) = asset.leaves.get("") {
                 links.insert(
                     std::ptr::from_ref(v.call()?),
-                    crate::assets::definition(v, &leaf.local),
+                    crate::assets::definition(&leaf.local),
                 );
             }
             groups.insert(key.clone(), asset);
@@ -141,17 +141,10 @@ pub(crate) fn inspect<K: Kernel>(
     )
 }
 
-/// Keep names and part roots from the same source graph. Cached geometry may
-/// come from another graph, so comparing its expression addresses is unsound.
-#[derive(Default)]
-pub(crate) struct Committed {
-    pub profiles: BTreeMap<String, Value>,
-    pub parts: BTreeMap<String, Value>,
-}
 impl<K: Kernel> crate::Engine<K> {
     pub(crate) fn project_sketch(&self, name: &str, instance: &str) -> Result<Json> {
         let solved = self.solved_instance(instance)?;
-        let source = &self.sketch_sources;
+        let source = &self.expressions;
         let profile = source.profiles.get(name).ok_or_else(|| {
             Error::new(
                 "E_DEPENDENCY",

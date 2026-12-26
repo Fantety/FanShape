@@ -24,7 +24,7 @@ fn session() -> Session<Engine<OcctKernel>> {
 }
 fn design(args: Json, checks: Vec<Clearance>) -> eval::Eval {
     let mut args: eval::Eval = serde_json::from_value(args).unwrap();
-    args.checks = checks.into();
+    args.rules.checks = checks.into();
     args
 }
 fn distance(reply: &Json) -> f64 {
@@ -214,7 +214,10 @@ instance moving=place(block,at=(11,0,0))"#
             assert_eq!(updated["error"]["code"], expected, "{updated}");
             assert_eq!(updated["state_changed"], false);
             assert_eq!(updated["revision"], 1);
-            assert_eq!(s.current.as_ref().unwrap().snapshot.source.as_ref(), code);
+            assert_eq!(
+                s.current.as_ref().unwrap().snapshot.input.source.as_str(),
+                code
+            );
         }
     }
     let group = code.replace("part=\"stock\"", "assembly=true");
@@ -244,7 +247,7 @@ fn all_build_modes_bind_the_whole_receipt_to_the_originating_request() {
         .unwrap();
     let snapshot = &s.current.as_ref().unwrap().snapshot;
     for (profile, trial) in [(false, false), (true, false), (false, true)] {
-        let request = snapshot.request(profile, trial);
+        let request = Request::Build(snapshot.input.request(build_mode(trial), profile));
         let wire = serde_json::to_vec(&request).unwrap();
         let response = s
             .backend
@@ -300,11 +303,10 @@ fn all_build_modes_bind_the_whole_receipt_to_the_originating_request() {
         root.as_object_mut().unwrap().remove("checks");
         let absent: Response = serde_json::from_value(absent).unwrap();
         assert_eq!(request.check_response(absent).unwrap_err().code, "E_KERNEL");
-        let mut plain = snapshot.clone();
-        plain.checks = Arc::default();
+        let mut plain = snapshot.input.clone();
+        Arc::make_mut(&mut plain).rules.checks = Arc::default();
         assert!(
-            plain
-                .request(profile, trial)
+            Request::Build(plain.request(build_mode(trial), profile))
                 .check_response(serde_json::from_value(wire).unwrap())
                 .is_err()
         );
@@ -319,7 +321,7 @@ fn a_backend_cannot_drop_the_plan_on_set_undo_or_rollback() {
     let snapshot = &engine.current.as_ref().unwrap().snapshot;
     let good = engine
         .backend
-        .request(snapshot.request(false, false))
+        .request(Request::replay(&snapshot.input))
         .unwrap();
     let mut bad = json!(good);
     bad["Built"]["checks"] = json!([]);

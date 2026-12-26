@@ -2,7 +2,15 @@
 #[allow(dead_code)] // This test drives the supervisor; the CLI executable runs the worker.
 #[path = "../src/isolation.rs"]
 mod isolation;
-use fanshape_core::session::{Backend, Request};
+use fanshape_core::session::{Backend, BuildMode, Request, TrialEvidence};
+
+fn mode(trial: bool) -> BuildMode {
+    if trial {
+        BuildMode::Trial(TrialEvidence::Validation)
+    } else {
+        BuildMode::Commit { placements: false }
+    }
+}
 use serde_json::json;
 use std::path::Path;
 
@@ -11,9 +19,9 @@ fn build(x: f64, trial: bool) -> Request {
         "part block=box(10,8,6);instance base=place(block);instance slider=place(block,({x},0,0))"
     );
     serde_json::from_value(json!({"Build":{
-        "input":{"source":source,"files":{},"checks":[
+        "input":{"source":source,"files":{},"rules":{"checks":[
             {"name":"travel_gap","line":4,"a":"base","b":"slider","min":0.5}
-        ]},"profile":!trial,"trial":trial
+        ]}},"profile":!trial,"mode":mode(trial)
     }}))
     .unwrap()
 }
@@ -51,9 +59,9 @@ fn restart_reselects_definition_measurements_without_replaying_a_trial_or_failur
     let build = |shape: &str, trial: bool| -> Request {
         let source = format!("part gauge=box(2*r,8,1);let wall=faces(axis=z);part stock={shape}");
         serde_json::from_value(json!({"Build":{
-            "input":{"source":source,"files":{},"radii":[
+            "input":{"source":source,"files":{},"rules":{"radii":[
                 {"name":"r","line":1,"part":"stock","selector":"wall"}
-            ]},"profile":!trial,"trial":trial
+            ]}},"profile":!trial,"mode":mode(trial)
         }}))
         .unwrap()
     };

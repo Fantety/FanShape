@@ -233,7 +233,7 @@ impl Layout {
         if !d.parts.keys().eq(old.parts.keys())
             || d.parts
                 .iter()
-                .any(|(name, v)| !build::dependencies::same(v, &old.parts[name]))
+                .any(|(name, v)| !build::dependencies::same_geometry(v, &old.parts[name]))
         {
             return Err(error(
                 "definitions changed; run an exact build with a new cache",

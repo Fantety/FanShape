@@ -1,5 +1,7 @@
 //! Read-only queries shared by model revisions and external solids.
+mod catalog;
 use crate::diagnostic::query_error;
+pub use catalog::{QueryScope, QuerySpec};
 use fanshape_kernel::geometry::{Frame, dot, unit};
 use fanshape_kernel::{Edge, Face, Kernel, SurfaceKind, TOL, TopologyHistory, Vector3};
 use fanshape_lang::{Error, Result, invalid};
@@ -451,17 +453,7 @@ impl Query {
         }
     }
     pub(crate) fn is_shape(&self) -> bool {
-        matches!(
-            self,
-            Self::Faces(_)
-                | Self::Edges {}
-                | Self::Section { .. }
-                | Self::Features { .. }
-                | Self::Adjacency { .. }
-                | Self::Structure { .. }
-                | Self::Relations { .. }
-                | Self::Thickness { .. }
-        )
+        self.spec().scope == QueryScope::Shape
     }
 }
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -764,7 +756,12 @@ mod tests {
     use super::*;
     #[test]
     fn queries_round_trip_through_the_worker_schema() {
+        let mut seen = std::collections::BTreeSet::new();
         for q in [
+            json!({"kind":"assets"}),
+            json!({"kind":"asset_diff","name":"block"}),
+            json!({"kind":"definition","name":"stock","detail":{"kind":"edges"}}),
+            json!({"kind":"bom"}),
             json!({"kind":"source","name":"plate","offset":123}),
             json!({"kind":"reference","member":1,"detail":{"kind":"faces"}}),
             json!({"kind":"compare","objects":[{"id":"a","part":"body","to":{"origin":[1,2,3]}}]}),
@@ -800,9 +797,18 @@ mod tests {
         ] {
             let query = Query::parse(q).unwrap();
             let encoded = serde_json::to_value(&query).unwrap();
+            let spec = query.spec();
+            assert_eq!(encoded["kind"], spec.kind);
+            assert_eq!(Query::lookup(spec.kind).unwrap().scope, spec.scope);
+            seen.insert(spec.kind);
             let decoded = Query::parse(encoded.clone()).unwrap();
             assert_eq!(serde_json::to_value(decoded).unwrap(), encoded);
         }
+        assert_eq!(
+            seen.len(),
+            Query::CATALOG.len(),
+            "missing or duplicate query fixture"
+        );
         for q in [
             json!({"kind":"motion","steps":2,"duration":1,"drives":[{"joint":"j","coordinate":"travel","from":0,"to":1,"rate":null}]}),
             json!({"kind":"export","format":"png"}),

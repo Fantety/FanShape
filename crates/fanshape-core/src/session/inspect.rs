@@ -1,5 +1,5 @@
 use super::*;
-use crate::Query;
+use crate::{Query, QueryScope};
 use fanshape_lang::spec;
 
 #[derive(Deserialize)]
@@ -36,20 +36,21 @@ impl<B: Backend> Session<B> {
             query,
             lint,
         } = args;
+        let scope = query.as_ref().map(|q| q.spec().scope);
         if let Some(names) = &selection
             && (part.is_some()
                 || file.is_some()
                 || topic.is_some()
                 || names.is_empty()
                 || names.len() > 256
-                || !matches!(query, None | Some(Query::Scene {} | Query::Bom { .. })))
+                || !matches!(scope, None | Some(QueryScope::Selection)))
         {
             return Err(invalid(
                 "selection requires 1..256 roots for active summary, lint, scene or bom; omit part",
             ));
         }
         let selection = selection.unwrap_or_default();
-        if matches!(query, Some(Query::Assets { .. } | Query::AssetDiff { .. })) {
+        if scope == Some(QueryScope::Project) {
             if part.is_some() || lint || topic.is_some() || member.is_some() || sha256.is_some() {
                 return Err(invalid("asset query takes only a project file"));
             }
@@ -84,9 +85,7 @@ impl<B: Backend> Session<B> {
             if part.is_some()
                 || topic.is_some()
                 || lint
-                || query.as_ref().is_some_and(|q| {
-                    !q.is_shape() && !matches!(q, Query::Reference(_) | Query::Export(_))
-                })
+                || !matches!(scope, None | Some(QueryScope::Shape | QueryScope::External))
             {
                 return Err(invalid(
                     "external inspection accepts member, sha256 and faces/edges/section/features/adjacency/structure/relations/thickness, reference or export queries only",
@@ -127,7 +126,7 @@ impl<B: Backend> Session<B> {
                 ));
             }
             let current = self.current.as_ref().ok_or_else(no_design)?;
-            let d = fanshape_lang::source_declaration(&current.snapshot.source, &name)?;
+            let d = fanshape_lang::source_declaration(&current.snapshot.input.source, &name)?;
             if offset >= d.text.len() || !d.text.is_char_boundary(offset) {
                 return Err(invalid(
                     "offset must be a UTF-8 boundary inside the declaration",
@@ -164,11 +163,11 @@ impl<B: Backend> Session<B> {
                 }
                 (None, None) => {
                     let cur = &self.current.as_ref().ok_or_else(no_design)?.snapshot;
-                    if !cur.radii.is_empty() {
+                    if !cur.input.rules.radii.is_empty() {
                         return Err(exact_dimensions_only());
                     }
                     (
-                        cur.source.to_string(),
+                        cur.input.source.to_string(),
                         cur.base.clone(),
                         Some(cur.pins.clone()),
                     )
@@ -189,10 +188,7 @@ impl<B: Backend> Session<B> {
                 })?
                 .report();
         }
-        if matches!(
-            query,
-            Some(Query::Compare(_) | Query::Reference(_) | Query::Reach(_))
-        ) {
+        if matches!(scope, Some(QueryScope::Standalone | QueryScope::External)) {
             return self
                 .backend
                 .request(Request::Inspect {

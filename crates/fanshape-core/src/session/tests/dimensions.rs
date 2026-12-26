@@ -18,7 +18,7 @@ fn radius(name: &str, part: &str) -> RadiusBinding {
 }
 fn design(args: Json, radii: Vec<RadiusBinding>) -> eval::Eval {
     let mut args: eval::Eval = serde_json::from_value(args).unwrap();
-    args.radii = radii.into();
+    args.rules.radii = radii.into();
     args
 }
 fn near(n: &Json, target: f64) {
@@ -39,7 +39,7 @@ instance moving=place(pin,at=(shift,0,0))
 instance spare=place(jig,at=(100,0,0))";
 fn fit() -> eval::Eval {
     let mut args = design(json!({"code":FIT}), vec![radius("inner", "housing")]);
-    args.checks = vec![Clearance {
+    args.rules.checks = vec![Clearance {
         name: "clear".into(),
         a: "installed".into(),
         b: "moving".into(),
@@ -81,9 +81,12 @@ fn same_axis_new_radius_invalidates_definitions_and_only_changed_feature_suffixe
     near(&changed["checks"][0]["facts"]["distance"], 0.6);
     assert_eq!(s.backend.datums["seat"].resolved.frame, frame);
     let active = s.current.as_ref().unwrap();
-    assert_eq!(&*active.snapshot.source, FIT.replace("bore=20", "bore=24"));
+    assert_eq!(
+        &*active.snapshot.input.source,
+        FIT.replace("bore=20", "bore=24")
+    );
     let mut cold = session();
-    let req = active.snapshot.request(false, false);
+    let req = Request::replay(&active.snapshot.input);
     let response = cold
         .backend
         .request(serde_json::from_value(json!(req)).unwrap())
@@ -232,7 +235,10 @@ part pin=cyl(size-gap,16)"#
             let fail = s.call("eval", json!({"asset_updates":t["proposed_updates"]}));
             assert_eq!(fail["error"]["code"], "E_SELECTION", "{fail}");
             assert_eq!(fail["state_changed"], false);
-            assert_eq!(s.current.as_ref().unwrap().snapshot.source.as_ref(), code);
+            assert_eq!(
+                s.current.as_ref().unwrap().snapshot.input.source.as_str(),
+                code
+            );
         }
         let t = trial(&mut s, "v2");
         assert_eq!(t["buildable"], true, "{t}");
@@ -312,7 +318,7 @@ fn incomplete_or_mismatched_measurement_evidence_cannot_become_replay_state() {
     s.eval(fit()).unwrap();
     let snapshot = &s.current.as_ref().unwrap().snapshot;
     for (profile, trial) in [(false, false), (true, false), (false, true)] {
-        let req = snapshot.request(profile, trial);
+        let req = Request::Build(snapshot.input.request(build_mode(trial), profile));
         let input = serde_json::to_vec(&req).unwrap();
         let response = s
             .backend

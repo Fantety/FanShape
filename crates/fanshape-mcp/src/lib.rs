@@ -3,7 +3,8 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use fanshape_core::session::{Backend, Session};
 use serde_json::{Value, json};
 mod feedback;
-pub use feedback::{datum_warnings, measurement};
+use fanshape_core::session::text;
+pub use fanshape_core::session::text::{datum_warnings, measurement};
 use std::{
     fs,
     io::{self, BufRead, Write},
@@ -21,9 +22,14 @@ fn tools() -> Value {
         }
         json!({"name":name,"description":description,"inputSchema":schema})
     };
+    let kinds = fanshape_core::Query::CATALOG
+        .iter()
+        .map(|s| s.kind)
+        .collect::<Vec<_>>()
+        .join("|");
     json!({"tools":[
     tool("eval","ForgeScript code/file, set or patch + base_revision (add param/let/part or extend part; topic=parameters). mm/deg Z up.",json!({"base_dir":string,"cache":string,"mode":string,"asset_updates":{"type":"object"},"selection":{"type":"array"},"bundle":string,"code":string,"patch":string,"base_revision":{"type":"integer","minimum":0},"file":string,"set":{"type":"object"},"out":paths,"profile":{"type":"boolean"},"view":view,"preview":{"type":"object"},"size":size,"part":string}),&[]),
-    tool("inspect","kind: source|assets|asset_diff|definition|bom|datums|dependencies|interfaces|scene|assembly|motion|path|distance|interference|sketch|structure|relations|thickness|features|adjacency|faces|edges|section|reference|compare|reach|export. topic=core.",json!({"selection":{"type":"array"},"file":string,"sha256":string,"member":{"type":"integer","minimum":1,"maximum":256},"part":string,"lint":{"type":"boolean"},"query":{"type":"object"},"topic":string}),&[]),
+    tool("inspect",&format!("kind: {kinds}. topic=core."),json!({"selection":{"type":"array"},"file":string,"sha256":string,"member":{"type":"integer","minimum":1,"maximum":256},"part":string,"lint":{"type":"boolean"},"query":{"type":"object"},"topic":string}),&[]),
     tool("tx","checkpoint/rollback: tag; undo/reset.",json!({"action":{"enum":["checkpoint","rollback","undo","reset"]},"tag":string}),&["action"]),
     tool("export","Save paths or bundle.",json!({"selection":{"type":"array"},"bundle":string,"paths":paths,"part":string,"profile":{"type":"boolean"},"view":view,"preview":{"type":"object"},"size":size}),&[])
     ]})
@@ -62,7 +68,22 @@ pub fn feedback(name: &str, data: &Value) -> String {
             text.push_str(&format!("\n{recovery}"));
         }
         if data.get("base_revision").is_some() && data["state_changed"] == true {
-            text.push_str(&format!("\n{}", feedback::build(data)));
+            text.push_str(&format!("\n{}", text::build(data, "structuredContent")));
+        }
+        if let Some(failures) = data["delivery_failures"].as_object() {
+            for (stage, info) in failures {
+                text.push_str(&format!(
+                    "\nfailed {stage} {}: {}",
+                    info["path"],
+                    info["error"]["reason"].as_str().unwrap_or_default()
+                ));
+            }
+            if failures.contains_key("bundle") {
+                text.push_str("\nRetry the bundle with export to a new directory.");
+            }
+            if failures.contains_key("cache") {
+                text.push_str("\nCache creation needs a separate exact eval from the saved design and a new directory; it creates a new revision.");
+            }
         }
         if let Some(failures) = data["failures"].as_array() {
             for f in failures {
@@ -86,17 +107,7 @@ pub fn feedback(name: &str, data: &Value) -> String {
     } else {
         match name {
             "inspect" if data["source"].is_string() && data["span"].is_array() => {
-                let next = data
-                    .get("next_offset")
-                    .map(|n| format!(" truncated; next offset={n}"))
-                    .unwrap_or_default();
-                format!(
-                    "rev={rev} line={} offset={}{}\n{}",
-                    data["line"],
-                    data["offset"],
-                    next,
-                    data["source"].as_str().unwrap()
-                )
+                text::source(data)
             }
             "inspect" if data["parts"].is_object() => feedback::summary(data),
             "inspect" => feedback::inspect(data).unwrap_or_else(|| data.to_string()),
@@ -104,7 +115,7 @@ pub fn feedback(name: &str, data: &Value) -> String {
                 "Layout only (unverified); exact revision {rev} unchanged. Capabilities {} unavailable sources {}",
                 data["capabilities"], data["unavailable_sources"]
             ),
-            "eval" => feedback::build(data),
+            "eval" => text::build(data, "structuredContent"),
             "tx" if data["checkpoint"].is_string() => {
                 format!("rev={rev} checkpoint {} (session only)", data["checkpoint"])
             }
@@ -120,18 +131,7 @@ pub fn feedback(name: &str, data: &Value) -> String {
             _ => return data.to_string(),
         }
     };
-    for key in ["bundle", "cache"] {
-        if let Some(info) = data.get(key) {
-            text.push_str(&format!("\n{key} {info}"));
-        }
-    }
-    text.push_str(&datum_warnings(data));
-    if let Some(paths) = data.get("exports") {
-        text.push_str(&format!("\nexports {paths}"));
-    }
-    if let Some(paths) = data.get("stale") {
-        text.push_str(&format!("\nstale (not current): {paths}"));
-    }
+    text::append_status(&mut text, data);
     text
 }
 fn response<B: Backend>(session: &mut Session<B>, r: Value) -> Option<Value> {

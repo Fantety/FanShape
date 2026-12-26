@@ -239,19 +239,6 @@ fn relative(target: &Path, dir: &Path) -> String {
     }
 }
 impl Snapshot {
-    pub fn request(&self, profile: bool, trial: bool) -> Request {
-        Request::Build {
-            input: Arc::new(BuildInput {
-                source: self.source.to_string(),
-                files: self.pins.files(),
-                checks: self.checks.clone(),
-                radii: self.radii.clone(),
-            }),
-            profile,
-            trial,
-            delta: false,
-        }
-    }
     pub fn protect(&self, path: &Path) -> Result<()> {
         let mut target = path.canonicalize().ok();
         if target.is_none()
@@ -276,13 +263,13 @@ impl Snapshot {
     }
     pub fn rebase(&self, parent: &Path) -> Result<String> {
         if self.pins.targets.is_empty() {
-            return Ok(self.source.to_string());
+            return Ok(self.input.source.to_string());
         }
         let dir = parent.canonicalize().map_err(asset_error)?;
         if dir == self.base {
-            return Ok(self.source.to_string());
+            return Ok(self.input.source.to_string());
         }
-        let edits = assets(&self.source)?
+        let edits = assets(&self.input.source)?
             .into_iter()
             .map(|(id, a)| {
                 let r = &a.spans["path"];
@@ -295,7 +282,7 @@ impl Snapshot {
                 )
             })
             .collect();
-        let text = replace(&self.source, edits);
+        let text = replace(&self.input.source, edits);
         check_source(&text)?;
         Ok(text)
     }
@@ -370,10 +357,10 @@ impl<B: Backend> Session<B> {
             fs::create_dir(root.join(name)).map_err(asset_error)?;
         }
         let cur = &self.current.as_ref().ok_or_else(no_design)?.snapshot;
-        if !cur.radii.is_empty() {
+        if !cur.input.rules.radii.is_empty() {
             return Err(exact_dimensions_only());
         }
-        let text = package_source(&cur.source, root, &cur.pins, "", &mut files)?;
+        let text = package_source(&cur.input.source, root, &cur.pins, "", &mut files)?;
         fs::write(root.join("main.iforge"), &text).map_err(asset_error)?;
         let manifest = json!({"schema":"fanshape.bundle.v1","version":env!("CARGO_PKG_VERSION"),"entry":"main.iforge","sha256":digest(&text),"dependencies":files});
         fs::write(
@@ -382,7 +369,8 @@ impl<B: Backend> Session<B> {
         )
         .map_err(asset_error)?;
         let pins = Pins::load(&text, root, None, None, None, None)?;
-        Self::try_project(&mut self.backend, text, &pins, &cur.checks, &cur.radii)?;
+        BuildInput::new(text, &pins, cur.input.rules.clone())
+            .trial(&mut self.backend, TrialEvidence::Validation)?;
         crate::assets::publish_directory(root, path)
             .map_err(|e| asset_error(format!("publishing bundle {}: {e}", path.display())))?;
         Ok(json!({"path":path,"entry":"main.iforge","verified":true,"dependencies":files.len()}))
@@ -398,7 +386,7 @@ impl<B: Backend> Session<B> {
             (s, path.parent().unwrap().to_owned())
         } else {
             let old = &active.ok_or_else(no_design)?.snapshot;
-            (old.source.to_string(), old.base.clone())
+            (old.input.source.to_string(), old.base.clone())
         };
         let refs = assets(&source)?;
         let rows = dependency_rows(&source, &base, active)?;
@@ -421,19 +409,14 @@ impl<B: Backend> Session<B> {
             },
         )]);
         let next = update(&source, &changes)?;
-        let prior_copy = active.map(|c| c.snapshot.clone());
-        let prior = prior_copy.as_ref();
+        let prior = active.map(|c| &c.snapshot);
         let old = if let Some(old) = prior {
-            Some(
-                self.backend
-                    .request(old.request(false, true))?
-                    .trial(&old.checks, &old.radii)?,
-            )
+            Some(asset_trial(&mut self.backend, &old.input)?)
         } else {
-            self.trial(&source, &base, None, None).ok()
+            asset_candidate(&mut self.backend, &source, &base, None, None).ok()
         };
         let mut report = json!({"name":name,"locked":rows[&name],"candidate_sha256":new.digest,"candidate_bytes":new.bytes,"old_available":old.is_some(),"before":old,"proposed_updates":changes,"member_confirmation_required":a.member.is_some() && new.digest!=a.sha256});
-        match self.trial(&next, &base, prior, Some(&changes)) {
+        match asset_candidate(&mut self.backend, &next, &base, prior, Some(&changes)) {
             Ok(r) => {
                 if let Some(before) = &old {
                     let before_asset = &before["assets"][&name];
@@ -474,46 +457,34 @@ impl<B: Backend> Session<B> {
         }
         Ok(report)
     }
-    fn trial(
-        &mut self,
-        source: &str,
-        base: &Path,
-        old: Option<&Snapshot>,
-        updates: Option<&Updates>,
-    ) -> Result<Json> {
-        let pins = Pins::load(
-            source,
-            base,
-            old.and_then(|s| s.origin.as_deref()),
-            old,
-            updates,
-            None,
-        )?;
-        let checks = old.map(|s| s.checks.clone()).unwrap_or_default();
-        let radii = old.map(|s| s.radii.clone()).unwrap_or_default();
-        Self::try_project(&mut self.backend, source.to_owned(), &pins, &checks, &radii)
-    }
-    fn try_project(
-        backend: &mut B,
-        source: String,
-        pins: &Pins,
-        checks: &Arc<[Clearance]>,
-        radii: &Arc<[RadiusBinding]>,
-    ) -> Result<Json> {
-        backend
-            .request(Request::Build {
-                input: Arc::new(BuildInput {
-                    source,
-                    files: pins.files(),
-                    checks: checks.clone(),
-                    radii: radii.clone(),
-                }),
-                profile: false,
-                trial: true,
-                delta: false,
-            })?
-            .trial(checks, radii)
-    }
+}
+
+fn asset_candidate(
+    backend: &mut impl Backend,
+    source: &str,
+    base: &Path,
+    old: Option<&Snapshot>,
+    updates: Option<&Updates>,
+) -> Result<Json> {
+    let pins = Pins::load(
+        source,
+        base,
+        old.and_then(|s| s.origin.as_deref()),
+        old,
+        updates,
+        None,
+    )?;
+    let rules = old.map(|s| s.input.rules.clone()).unwrap_or_default();
+    let input = BuildInput::new(source.to_owned(), &pins, rules);
+    asset_trial(backend, &input)
+}
+
+fn asset_trial(backend: &mut impl Backend, input: &Arc<BuildInput>) -> Result<Json> {
+    let (build, details) = input.trial(backend, TrialEvidence::AssetDiff)?;
+    let details = details.ok_or_else(Response::mismatch)?;
+    Ok(
+        json!({"build":build,"interfaces":details.interfaces,"assets":build.assets,"features":details.features}),
+    )
 }
 
 fn changed_keys<'a>(a: &'a Json, b: &'a Json) -> BTreeSet<&'a String> {
@@ -537,8 +508,12 @@ fn dependency_rows(
     let mut remaining = 512u64 << 20;
     let mut pending = vec![(String::new(), source.to_owned(), base.to_owned(), 0)];
     while let Some((prefix, text, dir, depth)) = pending.pop() {
-        let design = match active.filter(|a| prefix.is_empty() && !a.snapshot.radii.is_empty()) {
-            Some(a) => a.report.checked_source(text.clone(), &a.snapshot.radii),
+        let design = match active
+            .filter(|a| prefix.is_empty() && !a.snapshot.input.rules.radii.is_empty())
+        {
+            Some(a) => a
+                .report
+                .checked_source(text.clone(), &a.snapshot.input.rules.radii),
             None => fanshape_lang::compile(text.clone()),
         }
         .ok();

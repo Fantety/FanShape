@@ -4,7 +4,8 @@ use super::*;
 /// dependencies are part of `expr`. Tag bindings are also part of the key.
 #[derive(Clone)]
 pub(crate) struct Node<S> {
-    expr: Value,
+    // Comparison only. Locations and references for inspection live on Engine.
+    key: Value,
     shape: S,
     alignment: Option<Point3>,
     before: BTreeMap<String, u32>,
@@ -71,7 +72,7 @@ impl<K: Kernel> Builder<'_, K> {
             .iter()
             .enumerate()
             .rev()
-            .find(|(_, n)| n.before == self.tags && dependencies::same(&n.expr, v))
+            .find(|(_, n)| n.before == self.tags && dependencies::same_geometry(&n.key, v))
         {
             // Charge the same logical cost so a committed model can always be
             // replayed by a fresh worker under the same budget.
@@ -103,7 +104,7 @@ impl<K: Kernel> Builder<'_, K> {
         }
         if self.cache.count <= LIMIT {
             self.cache.nodes.push(Node {
-                expr: v.clone(),
+                key: v.clone(),
                 shape: result.clone(),
                 alignment,
                 before: before.unwrap_or_default(),

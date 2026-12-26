@@ -11,6 +11,7 @@ pub(crate) mod profile;
 mod selection;
 mod shell;
 mod workplane;
+pub(crate) mod world;
 use crate::diagnostic::classified;
 use fanshape_inspect as inspect;
 use fanshape_kernel::{self as k, Boolean, Edge, GeometryKind, Kernel, Op, Point3, Segment};

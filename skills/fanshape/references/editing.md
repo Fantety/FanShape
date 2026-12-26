@@ -24,4 +24,4 @@ Read `error.code`, `reason`, `suggestion`, `line`, `feature` and `argument` when
 
 For ambiguous selections inspect `error.selection`, faces and edges before refining the selector. For a failed chamfer or fillet reduce its size or narrow its edge set. For Boolean failures check overlap and intended volume. Do not silently drop a requirement.
 
-A failed export may still leave some files written. Check `exports` and `failures` individually. Reopen the **new** saved design and retry only missing outputs. If the new source was not saved, reconstruct from the original input and exact changes, then verify again. Never use the unmodified input to replace a missing edited export.
+A failed export may still leave some files written. Check `exports` and `failures` individually. For directory errors also read `delivery_failures.cache` and `delivery_failures.bundle` (`path` and `error`); use fresh directories for retries. Reopen the **new** saved design and retry only missing outputs. If the new source was not saved, reconstruct from the original input and exact changes, then verify again. Never use the unmodified input to replace a missing edited export.

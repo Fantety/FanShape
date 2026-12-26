@@ -30,9 +30,8 @@ pub(crate) fn publish_directory(stage: &Path, destination: &Path) -> std::io::Re
     }
 }
 
-pub(super) fn definition<S: Clone>(expr: &Value, local: &Part<S>) -> Rc<Definition<S>> {
+pub(super) fn definition<S: Clone>(local: &Part<S>) -> Rc<Definition<S>> {
     Rc::new(Definition {
-        expr: expr.clone(),
         cost: 0,
         bindings: vec![],
         features: vec![],
@@ -127,7 +126,12 @@ impl<'a, K: Kernel> Loader<'a, K> {
                 }
                 self.stack.push(hash.clone());
                 let mut child = Engine::shared(k.clone());
-                child.project(source, false, self, &[], &[])?;
+                child.project(
+                    source,
+                    BuildOptions::default(),
+                    self,
+                    &session::Rules::default(),
+                )?;
                 self.stack.pop();
                 self.projects.insert(hash.clone(), Rc::new(child));
             }

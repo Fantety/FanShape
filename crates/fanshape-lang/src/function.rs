@@ -59,6 +59,20 @@ pub struct Function {
     depth: usize,
 }
 impl Function {
+    /// Reuse sampled geometry across source moves, but preserve the function
+    /// identity in fit evidence, operand order, captured values and cost.
+    pub fn same_program(&self, other: &Self) -> bool {
+        self.name == other.name
+            && self.formals == other.formals
+            && self.output == other.output
+            && self.depth == other.depth
+            && self.code.len() == other.code.len()
+            && self
+                .code
+                .iter()
+                .zip(&other.code)
+                .all(|(x, y)| x.code == y.code && x.a == y.a && x.b == y.b)
+    }
     pub fn cost(&self) -> usize {
         self.code.len() + self.formals.len()
     }

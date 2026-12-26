@@ -128,6 +128,8 @@ if(!values.baseline){
   assert.equal(assembly.patch.rows[2].rebuilt,0);
   assert.equal(repair.patch.totals.failure,1);
   assert.equal(multiline.patch.model,inline.patch.model);
+  for(const mode of ['code','file','patch']) assert.equal(multiline[mode].rows.at(-1).rebuilt,1);
+  assert.equal(multiline.patch.rows.at(-1).validation,1);
   report.growthSavings={request:1-after.actionBytes/before.actionBytes,
     combined:1-(after.actionBytes+after.resultBytes)/(before.actionBytes+before.resultBytes)};
 }

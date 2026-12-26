@@ -25,13 +25,17 @@ cargo build --locked --offline
 
 ## 分层及执行
 
-`fanshape-lang` 将声明解析成带位置的表达式，按命名引用递归求值并缓存，当前求值栈用于发现循环。[操作注册表](../crates/fanshape-lang/src/registry.rs) 每个操作声明一次参数顺序、类型、是否必填、互斥组及结果类型，求值器与 `spec` 共用。`Feature` 表示需要管道输入并产生实体；`OneOf` 表示组内恰好指定一项。`fanshape-core` 用已求值的表达式比较各个命名零件，重建变化项。每个零件最多保留前 64 个已求值几何节点，缓存键包括输入、工具依赖、参数、行号和进入节点时的标签绑定。候选缓存随成功修订一起替换。缓存命中按冷启动等价成本计费，避免 Worker 重放绕过预算。`fanshape-inspect` 负责设计校验，`fanshape-render` 负责 CPU 光栅化及 STL。
+`fanshape-lang` 将声明解析成带位置的表达式，按命名引用递归求值并缓存，当前求值栈用于发现循环。[操作注册表](../crates/fanshape-lang/src/registry.rs) 每个操作声明一次参数顺序、类型、是否必填、互斥组及结果类型，求值器与 `spec` 共用。`Feature` 表示需要管道输入并产生实体；`OneOf` 表示组内恰好指定一项。`fanshape-core` 用已求值的表达式比较各个命名零件，重建变化项。每个零件最多保留前 64 个已求值几何节点，缓存键包括输入、工具依赖、参数和进入节点时的标签绑定。[几何比较](../crates/fanshape-core/src/build/dependencies.rs)忽略调用与函数指令的行号；诊断、查询和依赖来源始终使用本次编译的表达式与引用图。候选缓存随成功修订一起替换。缓存命中按冷启动等价成本计费，避免 Worker 重放绕过预算。`fanshape-inspect` 负责设计校验，`fanshape-render` 负责 CPU 光栅化及 STL。
 
 `fanshape-kernel` 以一个 `Kernel` trait、关联句柄类型及 `Op` 枚举定义几何边界。`fanshape-occt` 相对程序位置构造绝对路径，加载 `forge_occt.dll`、`libforge_occt.so` 或 `libforge_occt.dylib`，拥有本会话的句柄，跨会话传递会失败。`native/occt-bridge` 内部持有 OCCT 对象，负责 C++ 异常转换、原生内存回收与 B-Rep 运算。`forge_v2` 传递带版本和大小的请求、统一的 `TolerancePolicy`、结果类别、状态和警告。操作编号定义在 `native/occt-bridge/include/operations.inc`，仅在末尾追加。保留 `forge_v1` 供旧调用方使用，新程序须配套新版共享库。
 
 [原生桥](../native/occt-bridge/src/bridge.cpp) 保留两个 ABI 入口，V1 在边界转换操作名，V2 直接分发编号。`operations.cpp`、`inspection.cpp`、`topology.cpp`、`overlay.cpp` 和 `sections.cpp` 分别编译。Rust 的操作枚举由同一份 `operations.inc` 生成。[适配器](../crates/fanshape-occt/src/bridge.rs) 把状态码转换为 `KernelErrorKind`，核心的 [diagnostic.rs](../crates/fanshape-core/src/diagnostic.rs) 将其映射为业务错误码，诊断文案不参与分类。
 
-[会话](../crates/fanshape-core/src/session.rs) 将构建、检查、历史和导出分开处理。`Query` 在工具入口解析，设计与外部文件共用几何查询逻辑。`Request` 与 `Response` 是进程内部协议，不是公开工具 JSON。普通构建、计时构建与带依赖的工程共用 `BuildInput`；试算返回独立的类型化构建回执。监督进程先核对响应类别、`BuildReport` 中的零件、校验、重建列表及请求携带的验收要求，再更新重放输入。会话将当前源和类型化摘要一起替换；历史和检查点保存源、基准目录和按摘要共享的临时依赖快照引用，不保存内核句柄。主进程核对字节并按修订持有快照，隔离 Worker 只接收路径；候选试构建与布局请求不更新恢复源。最后一个引用释放时清理字节。只读工具输出不用于恢复模型状态。
+[会话](../crates/fanshape-core/src/session.rs) 将构建、检查、历史和导出分开处理。[查询目录](../crates/fanshape-core/src/query/catalog.rs)统一种类、作用域和错误提示，字段约束仍由 `Query` 在入口解析。设计与外部文件共用几何查询逻辑。`Request` 与 `Response` 是进程内部协议，不是公开工具 JSON。正式构建、历史恢复、试算与 Worker 重放共用[不可变构建输入](../crates/fanshape-core/src/session/build.rs)：源文本、锁定依赖路径和内部规则。执行模式、计时及额外证据只属于本次请求。打包只做隔离冷建复验，资产差异试算才另取接口和特征。监督进程和会话用相同判据核对回执类别、零件、校验、重建列表、资产身份和请求的证据。只有成功提交才能替换重放输入，清空设计会清除它。会话将当前源和类型化摘要一起替换；历史和检查点保存源、基准目录和按摘要共享的临时依赖快照引用，不保存内核句柄。主进程核对字节并按修订持有快照，隔离 Worker 只接收路径；候选试构建与布局请求不更新恢复源。最后一个引用释放时清理字节。只读工具输出不用于恢复模型状态。
+
+[候选场景](../crates/fanshape-core/src/build/world.rs)求解装配，把原生定义和外部叶放入同一张世界坐标实体表。先在候选表上执行验收并核对所需位姿，再一次性替换引擎状态。查询、干涉和导出读取已提交的表。[变更回执](../crates/fanshape-core/src/session/delta.rs)从两份完整报告提取事实，再按 `set` 或 `patch` 投影；截断不影响内部证据。非装配 `set` 为兼容旧调用仍返回全部验证。
+
+会话发布修订后才执行[交付](../crates/fanshape-core/src/session/export.rs)。缓存、打包与各输出文件独立记录结果；交付失败不回滚设计，不重做已提交的编辑。文件与整个设计之间没有跨目标原子性保证。
 
 精确测量关闭三角网格路径。渲染网格的线性偏差设为 0.05 mm。选择器数值相等使用 10⁻⁶ 的绝对容差。回归比较基础尺寸的绝对误差 0.001 mm 和面积、体积的相对误差 10⁻⁶。
 

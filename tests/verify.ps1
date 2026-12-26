@@ -91,6 +91,17 @@ function Invoke-ForgeCheck([string[]]$Arguments) {
     if ($LASTEXITCODE -ne 0) { throw "FanShape exited $LASTEXITCODE $response" }
     $response | ConvertFrom-Json
 }
+function Test-PartialDelivery($Receipt) {
+    if ($Receipt.revision -ne 1 -or $Receipt.state_changed -ne $true -or $Receipt.error.code -ne 'E_EXPORT' -or
+        $Receipt.params.width -ne 88 -or ($Receipt.exports -join ',') -ne 'saved-delivery.iforge' -or
+        ($Receipt.failures.path -join ',') -ne 'missing-dir/out.step' -or !(Test-Path -LiteralPath 'saved-delivery.iforge')) {
+        throw 'Partial delivery lost the committed edit or a file outcome'
+    }
+    foreach ($key in 'cache','bundle') {
+        $failure = $Receipt.delivery_failures.$key
+        if ($failure.path -ne 'occupied' -or !$failure.error.reason) { throw "Missing $key delivery failure" }
+    }
+}
 $oldEnvironment = @{}
 Push-Location -LiteralPath $work
 try {
@@ -113,6 +124,7 @@ try {
     foreach ($topic in $topics) {
         $guide = & $exe spec --topic $topic
         if ($topic -eq 'parameters') { $parameterGuide = $guide -join "`n" }
+        if ($topic -eq 'export' -and ($guide -join "`n") -notmatch 'delivery_failures') { throw 'Missing CLI directory recovery guide' }
         if ($guide -match '\b(mcp|base_revision|structuredContent|tools/call)\b') { throw "Protocol instructions in CLI topic $topic" }
         if ($topic -eq 'reconstruction') { $replicaGuide = $guide -join "`n" }
         if ($topic -eq 'design') { $designGuide = $guide -join "`n" }
@@ -211,7 +223,20 @@ try {
     if ($parameterGuide -notmatch '--patch' -or $parameterGuide -notmatch '--save') { throw 'Missing CLI edit guidance' }
     Write-Host "STL verified: $verifiedMeshes/$($examples.Count); review: $($meshWarnings.Count) ($($meshWarnings -join ', '))"
     Write-Host "PASS design examples and STEP/BREP readback: $exchangeChecks/$($examples.Count*2) files"
+    $null = New-Item -ItemType Directory -Path 'occupied'
     if ($manifest.kind -eq 'skill') {
+        $manyParts = (1..34 | ForEach-Object { "part stud$_=box(1,2,3)" }) -join ';'
+        $summary = (& $exe eval incremental-base.iforge --patch $manyParts --save many-parts.iforge) -join "`n"
+        if ($LASTEXITCODE -or $summary -notmatch 'first 8' -or $summary -notmatch '--json' -or $summary -notmatch '--save' -or
+            $summary -match 'structuredContent|inspect \{\}') { throw 'Truncated patch did not provide file-based CLI guidance' }
+        $partial = & $exe eval incremental-base.iforge --set width=88 --cache occupied --bundle occupied --out missing-dir/out.step --save saved-delivery.iforge --json
+        if ($LASTEXITCODE -ne 5) { throw 'Expected partial CLI delivery to fail with exit 5' }
+        Test-PartialDelivery ($partial | ConvertFrom-Json)
+        $retry = Invoke-ForgeCheck @('eval','saved-delivery.iforge','--cache','retry-cache','--bundle','retry-bundle','--out','retry.step')
+        $reopened = Invoke-ForgeCheck @('inspect','retry.step','--against','retry-bundle/main.iforge')
+        if (!$reopened.verified -or !$retry.bundle.verified -or !$retry.cache -or $retry.params.width -ne 88 -or
+            (Get-FileHash -LiteralPath 'incremental-base.iforge').Hash -ne $inputHash) { throw 'CLI retry did not use the saved revision' }
+        Write-Host 'PASS CLI partial delivery: independent failures, saved source and retry'
         if ($functionGuide -notmatch 'surface\(wall' -or $functionGuide -notmatch 'max_sample_error') { throw 'Missing function geometry guide' }
         $spring = Invoke-ForgeCheck @('eval','function-spring.iforge','--set','pitch=7','--save','spring-edit.iforge')
         $routeQuery = '{"kind":"path","name":"route","min_radius":5}'
@@ -353,6 +378,27 @@ try {
     if ($id -ne 57) { throw 'Incomplete design examples' }
     # Exercise the published walkthrough, pinned to actual exchange bytes.
     $agentDoc = Get-Content -Raw -Encoding UTF8 -LiteralPath "$Package/docs/Agent.md"
+    $retryMessages = @(
+        $messages[0]
+        $messages[1]
+        '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"eval","arguments":{"file":"incremental-base.iforge","set":{"width":88},"cache":"occupied","bundle":"occupied","out":["missing-dir/out.step","saved-delivery.iforge"]}}}'
+        '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"export","arguments":{"paths":["retry.step"],"bundle":"retry-bundle"}}}'
+        '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"inspect","arguments":{"file":"retry.step","query":{"kind":"export","compare":{}}}}}'
+        '{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"inspect","arguments":{"topic":"export"}}}'
+    )
+    $retryReplies = @($retryMessages | & $exe mcp | ForEach-Object { $_ | ConvertFrom-Json })
+    $failure = $retryReplies[1].result
+    $retry = $retryReplies[2].result.structuredContent
+    $readback = $retryReplies[3].result.structuredContent
+    if ($LASTEXITCODE -or $retryReplies.Count -ne 5 -or !$failure.isError -or
+        $retryReplies[4].result.structuredContent.spec -notmatch 'delivery_failures' -or
+        $failure.content[0].text -notmatch 'failed cache' -or $failure.content[0].text -notmatch 'failed bundle' -or
+        $retry.revision -ne 1 -or $retry.state_changed -or $retry.error -or !$retry.bundle.verified -or
+        ($retry.exports -join ',') -ne 'retry.step' -or !$readback.verified -or $readback.revision -ne 1) {
+        throw 'MCP retry did not preserve the committed revision'
+    }
+    Test-PartialDelivery $failure.structuredContent
+    Write-Host 'PASS MCP partial delivery: independent failures and export retry without a new revision'
     # A new process gives the documented revision numbers an independent baseline.
     $editCase = [regex]::Match($agentDoc, '(?ms)^<!-- incremental-checks -->\r?\n```jsonl\r?\n(.*?)^```')
     if (!$editCase.Success) { throw 'Missing incremental MCP example' }

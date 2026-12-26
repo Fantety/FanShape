@@ -260,10 +260,10 @@ Compare: {"query":{"kind":"compare","objects":[{"id":"a","part":"body"},{"id":"b
             r#"MCP eval or export: add preview to a request with a PNG target. PNG only; part selects first. Example: {"paths":["review.png"],"preview":{"direction":[1,-2,1],"center":[0,0,0],"span":120,"ghost":["base"],"colors":{"pin":[220,80,40]},"markers":[[12,0,2]]}}."#
         }
         ("export", Cli) => {
-            r#"Use export SOURCE --out PATH or eval SOURCE --out PATH. Optional --profile --json. Inspect written STL with inspect part.stl --query '{"kind":"export"}' --json. For STEP/BREP use inspect scene.step --against scene.iforge [--part NAME] --json. Optional --sha256 pins the file. On E_EXPORT check exports and failures; retry only failed paths from the newly saved source or repeat the original inputs and overrides."#
+            r#"Use export SOURCE --out PATH or eval SOURCE --out PATH. Optional --profile --json. Inspect written STL with inspect part.stl --query '{"kind":"export"}' --json. For STEP/BREP use inspect scene.step --against scene.iforge [--part NAME] --json. Optional --sha256 pins the file. Check exports and failures for files, delivery_failures for cache and bundle directories. Retry failed targets only from the newly saved source or repeat the original inputs and overrides. Use new directories."#
         }
         ("export", Mcp) => {
-            r#"Use eval out or export paths. Optional profile=true. Check exports and failures separately. E_EXPORT can follow a commit; check revision and state_changed. Retry failed paths only with export in the same session. Regenerate stale outputs after edits or rollback.
+            r#"Use eval out or export paths. Optional profile=true. Check exports and failures for files; eval lists directory errors in delivery_failures.cache and delivery_failures.bundle. A failure can follow a commit; check revision and state_changed. Use export to retry failed files or a bundle in the same session. Cache creation requires a separate exact eval from the saved design. Use new directories. Regenerate stale outputs after edits or rollback.
 Read-only inspect {"file":"part.stl","query":{"kind":"export"}}. Pin the file with top-level sha256. Compare exact files to the active design: {"file":"scene.step","query":{"kind":"export","compare":{}}}; set compare.part for one visible object."#
         }
         _ => "",

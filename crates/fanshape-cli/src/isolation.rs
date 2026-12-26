@@ -265,14 +265,7 @@ impl Isolated {
         let replay = self
             .committed
             .as_ref()
-            .map(|input| {
-                p.exchange(Request::Build {
-                    input: input.clone(),
-                    profile: false,
-                    delta: false,
-                    trial: false,
-                })
-            })
+            .map(|input| p.exchange(Request::replay(input)))
             .transpose()?;
         self.process = Some(p);
         Ok(replay)
@@ -283,26 +276,14 @@ impl Backend for Isolated {
         if self.process.is_none() {
             self.start()?
         }
-        let next = match &r {
-            Request::Build {
-                input,
-                trial: false,
-                ..
-            } => Some(Some(input.clone())),
-            Request::Clear => Some(None),
-            _ => None,
-        };
+        let next = r.replay_after_success(&self.committed);
         let response = self
             .process
             .as_mut()
             .ok_or_else(|| fault("worker not started"))?
             .exchange(r);
         match &response {
-            Ok(_) => {
-                if let Some(next) = next {
-                    self.committed = next
-                }
-            }
+            Ok(_) => self.committed = next,
             Err(e) if e.code == "E_KERNEL" => {
                 self.process = None;
                 let _ = self.start();

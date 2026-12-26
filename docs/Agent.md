@@ -525,7 +525,8 @@ fanshape inspect pin.brep --against scene.iforge --part pin_b --json
 MCP 以 `isError` 标识工具失败。`structuredContent.error` 包含 `code`、`reason`、`suggestion` 以及可用时的 `line` 和 `feature`。`revision` 和 `state_changed` 位于 `structuredContent` 根级。`E_SELECTION` 先读 `error.selection`，按实际对象检查零件、实例、外部成员、边面或关节候选。`E_BOOLEAN_FAILED` 检查相交关系和预期体积变化。`E_FILLET_FAILED` 或 `E_CHAMFER_FAILED` 优先缩小尺寸或收紧选边。`E_KERNEL` 后先 `inspect` 确认最后有效模型。
 
 - `E_TYPE` 若有 `error.argument`，先读 `operation`、`parameter`、`expected`、`actual` 和 `example`。示例只解释参数形式，不代选方向或尺寸。遇到 `expected exactly one of`，看 `reason` 中的参数组和实传数量：缺少时补一个，冲突时仅保留符合意图的一个。其他情况核对调用范围和字段，未知主题回到 `core`。运动采样的 `E_BUDGET` 应检查步数、驱动数、总位姿和总配对检查次数，不要修改机械特征。
-- `E_EXPORT` 不表示整次调用都失败。先看 `exports` 和逐文件 `failures`。`state_changed=true` 表示新模型已提交；独立 `export` 失败时即使 `state_changed=false` 也可能已写出其他目标。修正失败原因后，在同一 MCP 会话用 `export` 只重试失败目标。CLI 需重新打开已保存的新 `.iforge`，若未保存则重用原输入及全部参数覆盖。不要用旧设计重导新修订。
+- 交付失败不一定要重做编辑。`state_changed=true` 表示新模型已提交。`exports` 列成功文件，`failures` 逐文件列错；`eval` 的缓存和打包目录失败分别见 `delivery_failures.cache`、`delivery_failures.bundle`（各含 `path` 和 `error`）。多个目标同时失败时，不要只看顶层错误码。
+- MCP 中用同一会话的 `export` 重试失败文件或打包，不增加修订。独立 `export` 先打包，打包失败则不会尝试附带的文件；逐文件失败时即使 `state_changed=false` 也可能已写出其他文件。缓存只能从正确设计另做精确 `eval`，会产生新修订。CLI 重新打开已保存的新 `.iforge`，若未保存则重用原输入及全部改动。缓存和打包均须指定不存在的新目录。
 - `stale` 仅跟踪会话内不属于当前修订的导出，回滚不会还原磁盘文件。`reset` 清除跟踪、历史、检查点及当前模型，不删除磁盘文件。
 
 ## 判断几何结果

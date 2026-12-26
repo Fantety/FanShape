@@ -30,7 +30,7 @@ impl<K: Kernel> Engine<K> {
                     .ok_or_else(|| invalid("missing path alignment"))?,
             )
         };
-        let mut call = def.expr.call()?;
+        let mut call = self.expressions.parts[definition].call()?;
         while let Some(child) = &call.input {
             let step = match call.name.as_str() {
                 "align" => aligned()?,

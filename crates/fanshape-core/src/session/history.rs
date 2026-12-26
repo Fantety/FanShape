@@ -9,6 +9,11 @@ pub(super) enum Transaction {
     Reset {},
 }
 impl<B: Backend> Session<B> {
+    pub(super) fn publish(&mut self, active: Active) {
+        self.remember();
+        self.current = Some(active);
+        self.revision += 1;
+    }
     pub(super) fn remember(&mut self) {
         if self.history.len() == 32 {
             self.history.pop_front();
@@ -56,10 +61,7 @@ impl<B: Backend> Session<B> {
         // Do not pop history or discard checkpoint/output state until replay succeeds.
         let current = match target {
             Some(snapshot) => {
-                let report = self
-                    .backend
-                    .request(snapshot.request(false, false))?
-                    .built(&snapshot.checks, &snapshot.radii, false)?;
+                let report = snapshot.input.commit(&mut self.backend, false, false)?;
                 Some(Active { snapshot, report })
             }
             None => {

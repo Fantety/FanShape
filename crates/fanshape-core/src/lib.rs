@@ -18,7 +18,7 @@ mod scene;
 pub use query::{
     Alignment, AnalysisMode, Axis, Compare, CompareObject, DependencyDirection, Drive, ExportCheck,
     ExportComparison, ExportFormat, FaceQuery, FeatureType, InterfaceQuery, Motion, PathQuery,
-    Query, Reach, Reference, RelationType, Trajectory,
+    Query, QueryScope, QuerySpec, Reach, Reference, RelationType, Trajectory,
 };
 use session::BuildReport;
 mod sketch;
@@ -32,9 +32,22 @@ use fanshape_lang::{Error, Result, Value, compile, invalid};
 use serde_json::{Value as Json, json};
 use std::{collections::BTreeMap, path::Path, rc::Rc};
 
+#[derive(Default)]
+struct BuildOptions {
+    profile: bool,
+    placements: bool,
+}
+
+/// These roots always belong to the latest accepted compilation. Do not
+/// use cached feature keys to resolve aliases, report locations or inspect paths.
+#[derive(Default)]
+struct Expressions {
+    parts: BTreeMap<String, Value>,
+    profiles: BTreeMap<String, Value>,
+}
+
 struct Definition<S> {
     bindings: Vec<fanshape_kernel::geometry::Frame>,
-    expr: Value,
     cost: usize,
     features: Vec<build::cache::Node<S>>,
     alignments: Vec<fanshape_kernel::Point3>,
@@ -59,7 +72,7 @@ pub struct Engine<K: Kernel> {
     datums: datum::Named,
     paths: BTreeMap<String, Value>,
     sources: fanshape_lang::SourceGraph,
-    sketch_sources: sketch::Committed,
+    expressions: Expressions,
     datum_warnings: Vec<Json>,
     // The sole world-space selection table for query, interference and export.
     parts: BTreeMap<String, Part<K::Shape>>,
@@ -79,7 +92,7 @@ impl<K: Kernel> Engine<K> {
             datums: BTreeMap::new(),
             paths: BTreeMap::new(),
             sources: Default::default(),
-            sketch_sources: Default::default(),
+            expressions: Default::default(),
             datum_warnings: vec![],
             parts: BTreeMap::new(),
         }
@@ -123,145 +136,56 @@ impl<K: Kernel> Engine<K> {
         let pins = session::assets::Pins::load(&source, &base, None, None, None, None)?;
         Ok(json!(self.project(
             source,
-            false,
+            BuildOptions::default(),
             &mut assets::Loader::new(&pins.files()),
-            &[],
-            &[]
+            &session::Rules::default()
         )?))
     }
     fn project(
         &mut self,
         source: String,
-        profile: bool,
+        options: BuildOptions,
         loader: &mut assets::Loader<'_, K>,
-        checks: &[acceptance::Clearance],
-        radii: &[fanshape_lang::RadiusBinding],
+        rules: &session::Rules,
     ) -> Result<BuildReport> {
+        let profile = options.profile;
         let start = Timer::start(profile);
-        let plan = acceptance::Plan::new(checks)?;
+        let plan = acceptance::Plan::new(&rules.checks)?;
+        let radii = &rules.radii;
         let staged = Candidate::build(self, loader, source, radii, &start, profile)?;
-        self.finish_project(staged, loader, &start, profile, plan, radii)
+        self.finish_project(staged, loader, &start, options, plan, radii)
     }
     fn finish_project(
         &mut self,
         staged: (fanshape_lang::Design, Candidate<K::Shape>),
         loader: &assets::Loader<'_, K>,
         start: &Timer,
-        profile: bool,
+        options: BuildOptions,
         plan: acceptance::Plan<'_>,
         radii: &[fanshape_lang::RadiusBinding],
     ) -> Result<BuildReport> {
-        let (
-            d,
-            Candidate {
-                assets,
-                asset_report,
-                mut timing,
-                frames,
-                next,
-                mut rebuilt,
-                reused,
-                sketch_solve,
-                readings,
-                ..
-            },
-        ) = staged;
-        let refs = &d.assets;
-        let mut leaves = BTreeMap::new();
-        let datums = datum::named(&frames, &d.datums, &d.graph)?;
-        let (datum_warnings, uses) = datum::audit(&d, &frames)?;
-        let solve = Timer::start(profile);
-        let assembly = assembly::Assembly::solve(&d, &frames)?;
-        if let Some(t) = &mut timing {
-            t.assembly_solve_ms = solve.ms();
-        }
+        let (d, mut staged) = staged;
+        let datums = datum::named(&staged.frames, &d.datums, &d.graph)?;
+        let (datum_warnings, uses) = datum::audit(&d, &staged.frames)?;
+        let build::world::World {
+            assembly,
+            summary,
+            leaves,
+            parts: visible,
+            placements,
+        } = build::world::World::solve(self, &d, &mut staged, options.placements)?;
+        let Candidate {
+            assets,
+            asset_report,
+            timing,
+            next,
+            mut rebuilt,
+            reused,
+            sketch_solve,
+            readings,
+            ..
+        } = staged;
         rebuilt.sort();
-        let mut visible = BTreeMap::new();
-        let summary = if let Some(scene) = &assembly {
-            let mut changed = vec![];
-            for (name, instance) in &scene.instances {
-                let unchanged = self
-                    .assembly
-                    .as_ref()
-                    .and_then(|a| a.instances.get(name))
-                    .is_some_and(|old| {
-                        old.definition == instance.definition && old.pose == instance.pose
-                    })
-                    && !reused.contains_key(&instance.definition);
-                if let Some(group) = assets
-                    .get(&instance.definition)
-                    .filter(|a| !a.leaves.contains_key(""))
-                {
-                    if visible.len() + group.leaves.len() > 256 {
-                        return Err(Error::new("E_BUDGET", "maximum 256 visible leaves"));
-                    }
-                    for (child, local) in &group.leaves {
-                        let path = format!("{name}/{child}");
-                        let mut leaf = local.clone();
-                        leaf.pose = instance.pose.compose(local.pose);
-                        let part = if unchanged {
-                            self.parts[&path].clone()
-                        } else {
-                            changed.push(path.clone());
-                            Part {
-                                solid: self.place_timed(
-                                    &leaf.local.solid,
-                                    leaf.pose,
-                                    timing.as_mut(),
-                                )?,
-                                tags: leaf.local.tags.clone(),
-                                analysis: Default::default(),
-                            }
-                        };
-                        leaves.insert(path.clone(), leaf);
-                        visible.insert(path, part);
-                    }
-                    continue;
-                }
-                let definition = &next[&instance.definition];
-                let mut leaf = assets
-                    .get(&instance.definition)
-                    .map(|a| a.leaves[""].clone())
-                    .unwrap_or_else(|| {
-                        assets::Leaf::native(&instance.definition, &definition.local)
-                    });
-                leaf.pose = instance.pose;
-                leaf.definition = instance.definition.clone();
-                leaves.insert(name.clone(), leaf);
-                let part = if unchanged {
-                    self.parts[name].clone()
-                } else {
-                    changed.push(name.clone());
-                    let local = &definition.local;
-                    let line = d.instances[name].call()?.line;
-                    let solid = self
-                        .place_timed(&local.solid, instance.pose, timing.as_mut())
-                        .map_err(|e| e.at(line, name))?;
-                    Part {
-                        solid,
-                        tags: local.tags.clone(),
-                        analysis: Default::default(),
-                    }
-                };
-                visible.insert(name.clone(), part);
-            }
-            changed.sort();
-            Some(Box::new(
-                scene.summary(d.parts.keys().cloned().collect(), changed),
-            ))
-        } else {
-            for (name, def) in &next {
-                if !refs.contains_key(name) {
-                    visible.insert(name.clone(), def.local.clone());
-                    leaves.insert(name.clone(), assets::Leaf::native(name, &def.local));
-                }
-            }
-
-            None
-        };
-        if visible.len() > 256 && !assets.is_empty() {
-            return Err(Error::new("E_BUDGET", "maximum 256 visible leaves"));
-        }
         // Only candidate world geometry participates, even when no definition
         // was rebuilt. An empty plan invokes neither closure.
         let passes = plan.evaluate(
@@ -274,13 +198,13 @@ impl<K: Kernel> Engine<K> {
             |a, b| proximity::measure(self.kernel.as_ref(), &visible[a].solid, &visible[b].solid),
         )?;
         let report = BuildReport {
-            placements: Default::default(),
+            placements,
             checks: passes,
             readings,
             assets: asset_report.clone().into(),
             profile: timing.map(|mut t| {
                 t.build_ms = start.ms();
-                if !refs.is_empty() {
+                if !d.assets.is_empty() {
                     t.assets = Some(loader.profile());
                 }
                 json!(t)
@@ -301,17 +225,16 @@ impl<K: Kernel> Engine<K> {
                 .map(|(name, p)| (name.clone(), p.solid.report().clone()))
                 .collect(),
         };
-        if (!plan.is_empty() || !radii.is_empty()) && !report.accepts(plan, radii, profile) {
+        if !report.placements_match(options.placements)
+            || ((!plan.is_empty() || !radii.is_empty())
+                && !report.accepts(plan, radii, options.profile))
+        {
             return Err(Error::new("E_KERNEL", "incomplete candidate receipt"));
         }
         // Use this compilation's identities even when definition geometry was reused.
-        let sketch_sources = if d.sketches.is_empty() {
-            Default::default()
-        } else {
-            sketch::Committed {
-                profiles: d.sketches,
-                parts: d.parts,
-            }
+        let expressions = Expressions {
+            parts: d.parts,
+            profiles: d.sketches,
         };
         let mut sources = d.graph;
         sources.edges.extend(uses);
@@ -329,7 +252,7 @@ impl<K: Kernel> Engine<K> {
             parts: visible,
             datums,
             paths: d.paths,
-            sketch_sources,
+            expressions,
             sources,
             datum_warnings,
         };

@@ -55,7 +55,10 @@ fn checked_batch_replays_one_snapshot_and_rejects_stale_edits() {
         assert_eq!(err["state_changed"], false, "{err}");
         assert!(err.get("stale").is_none());
         assert_eq!(s.history.len(), 1);
-        assert_eq!(s.current.as_ref().unwrap().snapshot.source.as_ref(), BASE);
+        assert_eq!(
+            s.current.as_ref().unwrap().snapshot.input.source.as_str(),
+            BASE
+        );
         assert_eq!(fs::read_to_string(&saved).unwrap(), BASE);
         assert!(
             (s.call("inspect", json!({}))["parts"]["plate"]["volume"]
@@ -73,13 +76,13 @@ fn checked_batch_replays_one_snapshot_and_rejects_stale_edits() {
     let stale = s.call("eval", edit.clone());
     assert_eq!(stale["error"]["code"], "E_REVISION");
     assert_eq!(stale["state_changed"], false);
-    let merged = s.current.as_ref().unwrap().snapshot.source.clone();
+    let merged = s.current.as_ref().unwrap().snapshot.input.source.clone();
     assert_eq!(
         &*merged,
         "param w=80\npart plate=box(w,50,8) | hole(d=10,tag=bore) | chamfer(top_outer,1) # 原件\npart cover=box(w,50,3) | move(0,0,20)"
     );
     assert_eq!(s.call("tx", json!({"action":"undo"}))["revision"], 3);
-    assert_eq!(&*s.current.as_ref().unwrap().snapshot.source, BASE);
+    assert_eq!(&*s.current.as_ref().unwrap().snapshot.input.source, BASE);
     assert_eq!(s.call("eval", edit)["error"]["code"], "E_REVISION");
     let ok=s.call("eval",json!({"patch":EDIT,"base_revision":3,"profile":true,"out":[saved,temp.path().join("missing/x.step")]}));
     assert_eq!(ok["error"]["code"], "E_EXPORT", "{ok}");
@@ -100,7 +103,7 @@ fn checked_batch_replays_one_snapshot_and_rejects_stale_edits() {
         s.call("tx", json!({"action":"rollback","tag":"before"}))["revision"],
         6
     );
-    assert_eq!(&*s.current.as_ref().unwrap().snapshot.source, BASE);
+    assert_eq!(&*s.current.as_ref().unwrap().snapshot.input.source, BASE);
     s.call("tx", json!({"action":"reset"}));
     assert_eq!(
         s.call("eval", json!({"patch":EDIT,"base_revision":7}))["state_changed"],
@@ -265,16 +268,16 @@ fn patch_reuse_keeps_lines_for_diagnostics_and_cold_geometry() {
         .map(|i| format!("part p{i}=box(12,10,5) # {i}\n"))
         .collect::<String>();
     let mut reference = None;
-    for (operation, expected, line) in [("hole(d=4)", 1, 20), ("hole(\n  d=4)", 20, 21)] {
+    for (operation, line) in [("hole(d=4)", 20), ("hole(\n  d=4)", 21)] {
         let mut s = session();
         s.call("eval", json!({"code":base}));
         let r = s.call(
             "eval",
             json!({"patch":format!("extend p0 | {operation}"),"base_revision":1}),
         );
-        assert_eq!(r["rebuilt"].as_array().unwrap().len(), expected, "{r}");
-        assert_eq!(r["unchanged"], 20 - expected);
-        assert_eq!(r["validation"].as_object().unwrap().len(), expected);
+        assert_eq!(r["rebuilt"], json!(["p0"]), "{r}");
+        assert_eq!(r["unchanged"], 19);
+        assert_eq!(r["validation"].as_object().unwrap().len(), 1);
         let parts = s.call("inspect", json!({}))["parts"].clone();
         assert_eq!(reference.get_or_insert_with(|| parts.clone()), &parts);
         let written = base.replacen(" # 0", &format!(" | {operation} # 0"), 1);
@@ -321,6 +324,118 @@ fn patch_incomplete_validation_never_replaces_the_snapshot() {
     );
     assert_eq!(r["error"]["code"], "E_KERNEL");
     assert_eq!(r["state_changed"], false);
-    assert_eq!(s.current.unwrap().snapshot.source.as_ref(), code);
+    assert_eq!(s.current.unwrap().snapshot.input.source.as_str(), code);
     assert_eq!(s.history.len(), 1);
+}
+
+#[test]
+fn ordinary_edits_keep_the_full_validation_contract_even_on_noop() {
+    let mut s = session();
+    let first = s.call(
+        "eval",
+        json!({"code":"param w=10; part a=box(w,4,3); part b=box(5,6,7)"}),
+    );
+    let change = s.call("eval", json!({"set":{"w":12}}));
+    assert_eq!(change["changed"]["w"], json!([10., 12.]));
+    assert_eq!(
+        change["parts"]["a"]["previous_volume"],
+        first["parts"]["a"]["volume"]
+    );
+    assert_eq!(change["parts"].as_object().unwrap().len(), 1);
+    assert_eq!(change["validation"]["b"], first["validation"]["b"]);
+    assert!(change.get("rebuilt").is_none());
+    let noop = s.call("eval", json!({"set":{"w":12}}));
+    assert_eq!(noop["revision"], 3);
+    assert_eq!(noop["parts"], json!({}));
+    assert_eq!(noop["changed"], json!({}));
+    assert_eq!(noop["validation"], change["validation"]);
+    assert_eq!(s.current.as_ref().unwrap().report.parts.len(), 2);
+}
+
+#[test]
+fn output_retry_never_reapplies_an_edit_or_changes_history() {
+    let mut s = session();
+    let temp = tempfile::tempdir().unwrap();
+    let saved = temp.path().join("edited.iforge");
+    let missing = temp.path().join("missing");
+    let failed = missing.join("part.brep");
+    s.call("eval", json!({"code":BASE}));
+    let edit = s.call(
+        "eval",
+        json!({"patch":"extend plate | hole(d=4)","base_revision":1,"out":[saved,failed],"profile":true}),
+    );
+    assert_eq!(edit["exports"], json!([saved]));
+    assert_eq!(edit["failures"][0]["path"], json!(failed));
+    assert_eq!(edit["profile"]["outputs"][1]["written"], false);
+    assert_eq!(edit["state_changed"], true);
+    assert!(edit["recovery"].is_string());
+    fs::create_dir(&missing).unwrap();
+    let retry = s.call("export", json!({"paths":[failed]}));
+    assert_eq!(retry["revision"], 2);
+    assert_eq!(retry["exports"], json!([failed]));
+    assert_eq!(s.history.len(), 2);
+    let undo = s.call("tx", json!({"action":"undo"}));
+    assert_eq!(undo["revision"], 3);
+    assert_eq!(undo["stale"], json!([saved, failed]));
+    assert_eq!(
+        s.call("inspect", json!({"query":{"kind":"source","name":"plate"}}))["source"],
+        "part plate=box(w,50,8)"
+    );
+}
+
+#[test]
+fn multiple_delivery_errors_retain_every_outcome_after_one_commit() {
+    let mut s = session();
+    let root = tempfile::tempdir().unwrap();
+    let existing = root.path();
+    let saved = existing.join("good.iforge");
+    let bad = existing.join("missing/out.step");
+    let r = s.call(
+        "eval",
+        json!({"code":BASE,"cache":existing,"bundle":existing,"out":[bad,saved]}),
+    );
+    assert_eq!(r["revision"], 1, "{r}");
+    assert_eq!(r["state_changed"], true);
+    assert_eq!(r["error"]["code"], "E_EXPORT");
+    assert_eq!(r["exports"], json!([saved]));
+    assert_eq!(r["failures"][0]["path"], json!(bad));
+    for kind in ["cache", "bundle"] {
+        let failed = &r["delivery_failures"][kind];
+        assert_eq!(failed["path"], json!(existing));
+        assert!(failed["error"]["reason"].is_string());
+    }
+    assert_eq!(fs::read_to_string(saved).unwrap(), BASE);
+    let untouched = existing.join("untouched.iforge");
+    let rejected = s.call("export", json!({"bundle":existing,"paths":[untouched]}));
+    assert_eq!(rejected["state_changed"], false);
+    assert!(!untouched.exists());
+    assert_eq!(s.history.len(), 1);
+}
+
+#[test]
+fn moved_sources_keep_current_expression_locations_and_reuse_only_semantic_prefixes() {
+    let mut s = session();
+    let base = "let arch(t)=(t,4-t*t)\npart a=extrude(profile(arch,t=(-2,2)),3)\npart b=box(20,15,5) | hole(d=4,tag=bore)";
+    let first = s.call("eval", json!({"code":base}));
+    let moved = format!("# new header\n\n{base}");
+    let same = s.call("eval", json!({"code":moved,"profile":true}));
+    assert_eq!(same["rebuilt"], json!([]), "{same}");
+    assert_eq!(first["validation"], same["validation"]);
+    assert_eq!(s.backend.expressions.parts["b"].call().unwrap().line, 5);
+    let updated = format!("# another line\n{moved} | move(1,0,0)");
+    let warm = s.call("eval", json!({"code":updated,"profile":true}));
+    assert_eq!(warm["rebuilt"], json!(["b"]), "{warm}");
+    assert_eq!(warm["reused_features"]["b"], 2);
+    let hit = &warm["profile"]["definitions"]["b"]["features"]["rows"][0];
+    assert_eq!(hit["reused"], true);
+    assert_eq!(hit["line"], 6);
+    let cold = session().call("eval", json!({"code":updated}));
+    assert_eq!(warm["parts"], cold["parts"]);
+    assert_eq!(warm["validation"], cold["validation"]);
+    let changed = updated
+        .replace("4-t*t", "5-t*t")
+        .replace("tag=bore", "tag=other");
+    let changed = s.call("eval", json!({"code":changed}));
+    assert_eq!(changed["rebuilt"], json!(["a", "b"]), "{changed}");
+    assert_eq!(changed["reused_features"]["b"], 1);
 }

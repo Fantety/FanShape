@@ -1,6 +1,9 @@
 mod isolation;
 use clap::{Parser, Subcommand};
-use fanshape_core::session::Session;
+use fanshape_core::{
+    Query, QueryScope,
+    session::{Session, text},
+};
 use fanshape_lang::{Params, cli_spec};
 use isolation::Isolated;
 use serde_json::{Value, json};
@@ -254,6 +257,11 @@ impl EvalArgs {
             request["set"] = json!(set.into_iter().collect::<Params>());
         }
         let mut result = session.call("eval", request);
+        if result.get("more").is_some() && result.get("base_revision").is_some() {
+            result["more"] = json!(
+                "inspect the newly saved .iforge with --json for all parts, or use --query for assembly or source. If not saved, repeat the patch on the original input with --save."
+            );
+        }
         if result.get("base_revision").is_some() && result["state_changed"] == true {
             result["recovery"] = json!(
                 "Retry failed outputs from the saved .iforge, or use the original input plus --patch in a fresh process. Never reapply to an edited file."
@@ -360,7 +368,11 @@ fn run(cmd: Command) -> Result<Option<(Value, bool)>, String> {
                         "--against sets export.compare; omit --member and query.compare".into(),
                     );
                 }
-                q["compare"] = if selection.is_empty(){part.map_or_else(|| json!({}), |name| json!({"part":name}))}else{json!({"selection":selection})};
+                q["compare"] = if selection.is_empty() {
+                    part.map_or_else(|| json!({}), |name| json!({"part":name}))
+                } else {
+                    json!({"selection":selection})
+                };
                 let built = session.call("eval", json!({"file":against}));
                 if built.get("error").is_some() {
                     return Ok(Some((built, json)));
@@ -370,17 +382,26 @@ fn run(cmd: Command) -> Result<Option<(Value, bool)>, String> {
                     json,
                 )));
             }
-            let selection=(!selection.is_empty()).then_some(selection);
-            if selection.is_some() && (!source.as_ref().and_then(|p|p.extension()).is_some_and(|s|s.eq_ignore_ascii_case("iforge")) || query.as_ref().is_some_and(|q| !matches!(q["kind"].as_str(),Some("scene"|"bom")))) {
+            let selection = (!selection.is_empty()).then_some(selection);
+            let scope = query
+                .as_ref()
+                .and_then(|q| q["kind"].as_str())
+                .and_then(Query::lookup)
+                .map(|spec| spec.scope);
+            let design = source
+                .as_ref()
+                .and_then(|p| p.extension())
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("iforge"));
+            if selection.is_some()
+                && (!design || (query.is_some() && scope != Some(QueryScope::Selection)))
+            {
                 return Err("--selection requires .iforge summary/scene/bom or --against".into());
             }
             let Some(source) = source else {
                 if member.is_some()
                     || sha256.is_some()
                     || part.is_some()
-                    || !query
-                        .as_ref()
-                        .is_some_and(|q| matches!(q["kind"].as_str(), Some("compare" | "reach")))
+                    || scope != Some(QueryScope::Standalone)
                 {
                     return Err("supply a source file or --query with kind=compare or reach".into());
                 }
@@ -389,19 +410,21 @@ fn run(cmd: Command) -> Result<Option<(Value, bool)>, String> {
                     json,
                 )));
             };
-            if !source
-                .extension()
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("iforge"))
-            {
-                return Ok(Some((session.call("inspect",json!({"file":source,"part":part,"member":member,"sha256":sha256,"query":query})),json)));
+            if !design {
+                let args = json!({
+                    "file":source, "part":part, "member":member,
+                    "sha256":sha256, "query":query
+                });
+                return Ok(Some((session.call("inspect", args), json)));
             }
             if member.is_some() || sha256.is_some() {
                 return Err("--member and --sha256 require external CAD input".into());
             }
-            if let Some(q)=query.as_ref().filter(|q|q["kind"]=="assets"||q["kind"]=="asset_diff") {
-                return Ok(Some((session.call("inspect",json!({"file":source,"part":part,"query":q})),json)))
+            if scope == Some(QueryScope::Project) {
+                let args = json!({"file":source,"part":part,"query":query});
+                return Ok(Some((session.call("inspect", args), json)));
             }
-            if let Some(q) = query.as_mut().filter(|q| q["kind"] == "sketch") {
+            if let Some(q) = query.as_mut().filter(|_| scope == Some(QueryScope::Sketch)) {
                 if q.get("file").is_some() || q.get("code").is_some() {
                     return Err("use the positional source file for sketch inspection".into());
                 }
@@ -419,7 +442,10 @@ fn run(cmd: Command) -> Result<Option<(Value, bool)>, String> {
                 (r, json)
             } else {
                 (
-                    session.call("inspect", json!({"part":part,"selection":selection,"query":query})),
+                    session.call(
+                        "inspect",
+                        json!({"part":part,"selection":selection,"query":query}),
+                    ),
                     json,
                 )
             }
@@ -436,7 +462,9 @@ fn run(cmd: Command) -> Result<Option<(Value, bool)>, String> {
             }
         }
         Command::Export {
-            source,selection,bundle,
+            source,
+            selection,
+            bundle,
             out,
             part,
             view,
@@ -447,7 +475,11 @@ fn run(cmd: Command) -> Result<Option<(Value, bool)>, String> {
         } => (
             session.call(
                 "eval",
-                json!({"file":source,"selection":(!selection.is_empty()).then_some(selection),"bundle":bundle,"part":part,"out":out,"profile":profile,"view":view,"preview":preview,"size":size}),
+                json!({
+                    "file":source,"selection":(!selection.is_empty()).then_some(selection),
+                    "bundle":bundle,"part":part,"out":out,"profile":profile,
+                    "view":view,"preview":preview,"size":size
+                }),
             ),
             json,
         ),
@@ -477,7 +509,11 @@ fn main() -> ExitCode {
         Ok(Some(pair)) => pair,
         Err(e) => return input_error(e),
     };
-    if result["error"]["code"] == "E_EXPORT" {
+    if result.get("delivery_failures").is_some() {
+        result["error"]["suggestion"] = json!(
+            "check delivery_failures, exports and failures; retry failed targets from the saved .iforge or original inputs and edits; use new directories for cache and bundle"
+        );
+    } else if result["error"]["code"] == "E_EXPORT" {
         result["error"]["suggestion"] = json!(
             "check exports and failures; retry failed paths only, using the saved .iforge revision or the same inputs and --set overrides in a new CLI call"
         );
@@ -487,12 +523,18 @@ fn main() -> ExitCode {
         println!("{result}")
     } else if code.is_some() {
         eprintln!("{result:#}")
-    } else if result.get("base_revision").is_some() {
-        println!("{}", fanshape_mcp::feedback("eval", &result));
-    } else if result["source"].is_string() && result["span"].is_array() {
-        println!("{}", fanshape_mcp::feedback("inspect", &result));
-    } else if let Some(text) = fanshape_mcp::measurement(&result) {
-        println!("{text}");
+    } else if result.get("base_revision").is_some()
+        || (result["source"].is_string() && result["span"].is_array())
+    {
+        let mut message = if result.get("base_revision").is_some() {
+            text::build(&result, "--json")
+        } else {
+            text::source(&result)
+        };
+        text::append_status(&mut message, &result);
+        println!("{message}");
+    } else if let Some(message) = text::measurement(&result) {
+        println!("{message}");
     } else if let Some(parts) = result["parts"].as_object() {
         println!("OK rev={} parts={}", result["revision"], parts.len());
         if let Some(a) = result.get("assembly") {
@@ -509,18 +551,10 @@ fn main() -> ExitCode {
                 p["area"].as_f64().unwrap_or_default()
             );
         }
-        let warnings = fanshape_mcp::datum_warnings(&result);
+        let mut warnings = text::datum_warnings(&result);
+        text::warnings(&mut warnings, &result);
         if !warnings.is_empty() {
             eprintln!("{}", warnings.trim_start());
-        }
-        if let Some(reports) = result["validation"].as_object() {
-            for (part, report) in reports {
-                if let Some(warnings) = report["warnings"].as_array() {
-                    for warning in warnings.iter().filter_map(Value::as_str) {
-                        eprintln!("warning [{part}] {warning}");
-                    }
-                }
-            }
         }
         if result["params"].as_object().is_some_and(|p| !p.is_empty()) {
             println!("params: {}", result["params"]);
