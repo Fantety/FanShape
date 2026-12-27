@@ -8,6 +8,17 @@ fn integer(x: f64, max: u32) -> Result<u32> {
 }
 
 pub(super) fn file(shape: Option<Shape>, data: &[f64]) -> Result<ReferenceFile<Shape>> {
+    let data = if data.len() == 7 {
+        for (name, &value) in ["parse_ms", "root_transfer_ms", "collect_ms", "definitions"]
+            .into_iter()
+            .zip(&data[3..])
+        {
+            performance::add(name, value);
+        }
+        &data[..3]
+    } else {
+        data
+    };
     let &[members, roots, transferred] = data else {
         return Err("invalid reference counts".into());
     };
@@ -21,7 +32,7 @@ pub(super) fn file(shape: Option<Shape>, data: &[f64]) -> Result<ReferenceFile<S
 
 pub(super) fn member(shape: Option<Shape>, d: &[f64]) -> Result<ReferenceMember<Shape>> {
     // TopAbs_ShapeEnum followed by 3x4 location, two flags, optional bounds,
-    // path length, one-based child indices, and optional UTF-8 label bytes.
+    // trusted transfer-local definition ID, path length, one-based child indices, and optional UTF-8 label bytes.
     let kinds = [
         "compound",
         "compsolid",
@@ -47,6 +58,11 @@ pub(super) fn member(shape: Option<Shape>, d: &[f64]) -> Result<ReferenceMember<
     } else {
         (None, &d[15..])
     };
+    if rest.len() < 2 {
+        return Err("truncated reference metadata".into());
+    }
+    let definition = integer(rest[0], u32::MAX)?;
+    let rest = &rest[1..];
     let (indices, bytes) = rest[1..]
         .split_at_checked(integer(rest[0], 32)? as usize)
         .ok_or("invalid occurrence path")?;
@@ -62,6 +78,7 @@ pub(super) fn member(shape: Option<Shape>, d: &[f64]) -> Result<ReferenceMember<
         .ok()
         .filter(|s| !s.trim().is_empty());
     Ok(ReferenceMember {
+        definition,
         shape: shape.ok_or("missing reference member")?,
         kind,
         path,
@@ -70,4 +87,28 @@ pub(super) fn member(shape: Option<Shape>, d: &[f64]) -> Result<ReferenceMember<
         bbox,
         within_budget,
     })
+}
+
+pub(super) fn tree(mut rows: &[f64]) -> Result<Vec<ProductLink>> {
+    let mut links = Vec::new();
+    while !rows.is_empty() {
+        let [id, parent, child, len, tail @ ..] = rows else {
+            return Err("incomplete product row".into());
+        };
+        let (name, rest) = tail
+            .split_at_checked(integer(*len, 512)? as usize)
+            .ok_or("invalid product name")?;
+        let bytes = name
+            .iter()
+            .map(|&x| integer(x, 255).map(|x| x as u8))
+            .collect::<Result<Vec<_>>>()?;
+        links.push(ProductLink {
+            id: integer(*id, u32::MAX)?,
+            parent: integer(*parent, u32::MAX)?,
+            child: integer(*child, u32::MAX)?,
+            name: String::from_utf8_lossy(&bytes).into_owned(),
+        });
+        rows = rest;
+    }
+    Ok(links)
 }

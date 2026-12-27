@@ -3,6 +3,8 @@ use fanshape_kernel::{Kernel, ShapeSummary, ValidationReport};
 use fanshape_lang::Result;
 use std::rc::Rc;
 
+type BoundsCache =
+    std::cell::RefCell<std::collections::HashMap<[[u64; 3]; 2], [fanshape_kernel::Point3; 2]>>;
 /// Only the commit gate can construct one. No unchecked kernel shape can be
 /// inserted into the part table, including on worker replay or undo.
 #[derive(Clone)]
@@ -10,12 +12,20 @@ pub(crate) struct ValidatedSolid<S> {
     shape: S,
     summary: ShapeSummary,
     report: Rc<ValidationReport>,
+    rotations: Rc<BoundsCache>,
 }
 impl<S> ValidatedSolid<S> {
     pub fn check<K: Kernel<Shape = S>>(k: &K, shape: S, feature_count: usize) -> Result<Self> {
-        let (summary, measurement) = k
-            .measure(&shape, true)
-            .map_err(|s| classified("E_INVALID_SOLID", s))?;
+        let measured = k.measure(&shape, true);
+        Self::checked(k, shape, feature_count, measured)
+    }
+    pub(super) fn checked<K: Kernel<Shape = S>>(
+        k: &K,
+        shape: S,
+        feature_count: usize,
+        measured: fanshape_kernel::Result<(ShapeSummary, fanshape_kernel::MeasurementReport)>,
+    ) -> Result<Self> {
+        let (summary, measurement) = measured.map_err(|s| classified("E_INVALID_SOLID", s))?;
         fanshape_inspect::validate(&summary).map_err(|s| classified("E_INVALID_SOLID", s))?;
         fanshape_inspect::check_measurement(&summary, &measurement)
             .map_err(|s| classified("E_MEASUREMENT", s))?;
@@ -31,6 +41,7 @@ impl<S> ValidatedSolid<S> {
             shape,
             summary,
             report: Rc::new(report),
+            rotations: Default::default(),
         })
     }
     /// Rigid placement preserves validity and integral measures. Only the world
@@ -46,17 +57,32 @@ impl<S> ValidatedSolid<S> {
         if pose.u() == [1., 0., 0.] && pose.v() == [0., 1., 0.] {
             summary.bbox = summary.bbox.map(|p| pose.transform(p));
         } else {
-            let bounds = k
-                .analyze(&shape, false)
-                .map_err(|e| classified("E_INVALID_SOLID", e))?;
-            summary.bbox = bounds.bbox;
-            summary.size = bounds.size;
+            use fanshape_kernel::geometry::{along, sub};
+            let key = [pose.u(), pose.v()].map(|v| v.map(f64::to_bits));
+            let mut rotations = self.rotations.borrow_mut();
+            let bounds = match rotations.entry(key) {
+                std::collections::hash_map::Entry::Occupied(e) => *e.get(),
+                std::collections::hash_map::Entry::Vacant(e) => {
+                    let _t = crate::performance::span("rotation_bounds_ms");
+                    crate::performance::add("rotation_bounds", 1.);
+                    let rotation =
+                        fanshape_kernel::geometry::Frame::new([0.; 3], pose.u(), pose.v()).unwrap();
+                    let b = k
+                        .occurrence(&self.shape, rotation)
+                        .and_then(|s| k.exact_bounds(&s))
+                        .map_err(|e| classified("E_INVALID_SOLID", e))?;
+                    *e.insert(b)
+                }
+            };
+            summary.bbox = bounds.map(|p| along(p, pose.origin(), 1.));
+            summary.size = sub(bounds[1], bounds[0]);
         }
         fanshape_inspect::validate(&summary).map_err(|e| classified("E_INVALID_SOLID", e))?;
         Ok(Self {
             shape,
             summary,
             report: self.report.clone(),
+            rotations: Default::default(),
         })
     }
     /// Re-integrating a located shape need not reproduce the low bits of its

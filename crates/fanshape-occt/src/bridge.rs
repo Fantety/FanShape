@@ -136,6 +136,10 @@ fn load_bridge(path: &Path) -> Result<Invoke> {
     }
 }
 struct Raw {
+    measured: std::cell::OnceCell<(
+        fanshape_kernel::ShapeSummary,
+        fanshape_kernel::MeasurementReport,
+    )>,
     ptr: *mut c_void,
     session: Rc<Invoke>,
     warnings: Vec<String>,
@@ -158,6 +162,18 @@ struct Location {
     located: std::cell::OnceCell<Shape>,
 }
 impl Shape {
+    pub(super) fn measurements(
+        &self,
+        k: &OcctKernel,
+    ) -> Option<
+        &std::cell::OnceCell<(
+            fanshape_kernel::ShapeSummary,
+            fanshape_kernel::MeasurementReport,
+        )>,
+    > {
+        (self.1.is_none() && Rc::ptr_eq(&k.0, &self.0.session)).then_some(&self.0.measured)
+    }
+
     // A located handle is cached only after the bridge succeeds. Each occurrence
     // has its own location identity, even at coincident poses. The base stays live.
     fn ptr(&self, k: &OcctKernel) -> Result<*mut c_void> {
@@ -181,8 +197,142 @@ impl Shape {
         Ok(location.located.get().unwrap().0.ptr)
     }
 }
+// Never transfer a DLL allocation to Rust's allocator. Large mesh responses
+// can be decoded directly from this immutable buffer, including on error paths.
+pub(super) struct ReplyData {
+    ptr: *mut f64,
+    count: usize,
+    release: Invoke,
+}
+impl ReplyData {
+    pub(super) fn as_slice(&self) -> &[f64] {
+        if self.count == 0 {
+            return &[];
+        }
+        // SAFETY: a successful reply owns a contiguous, initialized double
+        // array until DropData; the returned borrow cannot outlive this owner.
+        unsafe { std::slice::from_raw_parts(self.ptr, self.count) }
+    }
+}
+impl Drop for ReplyData {
+    fn drop(&mut self) {
+        if !self.ptr.is_null() {
+            // SAFETY: invoked exactly once through the original allocating DLL.
+            unsafe {
+                (self.release)(
+                    &mut Reply::new(),
+                    &RequestV2 {
+                        values: self.ptr,
+                        count: self.count,
+                        ..RequestV2::new(Operation::DropData)
+                    },
+                );
+            }
+        }
+    }
+}
+fn reply_data(r: &Reply, name: Operation, release: Invoke) -> Result<ReplyData> {
+    let data = ReplyData {
+        ptr: r.data,
+        count: r.count,
+        release,
+    };
+    if r.status != 0 {
+        // SAFETY: the DLL writes errors with snprintf into this fixed-size array.
+        let message = unsafe { CStr::from_ptr(r.error.as_ptr()) }.to_string_lossy();
+        let kind = match r.status {
+            2 => KernelErrorKind::Measurement,
+            3 => KernelErrorKind::Topology,
+            4 => KernelErrorKind::Boolean,
+            5 => KernelErrorKind::Feature,
+            6 => KernelErrorKind::Budget,
+            _ => KernelErrorKind::Backend,
+        };
+        return Err(KernelError::new(kind, format!("{message} ({name})")));
+    }
+    if (r.count != 0 && r.data.is_null()) || r.count > isize::MAX as usize / 8 {
+        return Err("invalid response buffer".into());
+    }
+    Ok(data)
+}
+
+// Not a general-purpose cross-thread Shape. Only the frozen native catalog is
+// borrowed, not its Rust Rc, lazy placement or measurement cells. The lifetime
+// of the original Shape bounds all scoped calls, including failure/unwinding.
+struct FrozenCatalog<'a> {
+    ptr: *mut c_void,
+    invoke: Invoke,
+    owner: std::marker::PhantomData<&'a Shape>,
+}
+// SAFETY: the catalog is constructed once, held as shared_ptr<const Catalog>,
+// and never modified after publication. The only operations exposed to workers
+// use thread-local writers or copies for meshing. No Rust Rc state is touched.
+unsafe impl Sync for FrozenCatalog<'_> {}
+impl CatalogView for FrozenCatalog<'_> {
+    fn write_binary(&self, id: u32, path: &Path) -> Result<()> {
+        let file =
+            CString::new(path.to_str().ok_or("non UTF-8 path")?).map_err(|e| e.to_string())?;
+        let value = id as f64;
+        let req = RequestV2 {
+            input: &self.ptr,
+            n: 1,
+            values: &value,
+            count: 1,
+            path: file.as_ptr(),
+            ..RequestV2::new(Operation::BinaryWrite)
+        };
+        let mut r = Reply::new();
+        // SAFETY: the file name and member number outlive the synchronous
+        // call. The native catalog is immutable and borrowed by this view.
+        unsafe { (self.invoke)(&mut r, &req) };
+        reply_data(&r, Operation::BinaryWrite, self.invoke)?;
+        if r.kind != 0 {
+            return Err("invalid binary writer response".into());
+        }
+        Ok(())
+    }
+    fn sample(&self, id: u32, s: MeshSettings) -> Result<MeshSample> {
+        let _t = performance::span("mesh_ms");
+        performance::add("mesh_passes", 1.);
+        let v = [
+            id as f64,
+            s.deflection,
+            s.boundary_angle,
+            s.interior_angle,
+            s.triangle_limit as f64,
+            f64::from(s.shading),
+        ];
+        let req = RequestV2 {
+            input: &self.ptr,
+            n: 1,
+            values: v.as_ptr(),
+            count: v.len(),
+            ..RequestV2::new(Operation::MeshLocal)
+        };
+        let mut r = Reply::new();
+        // SAFETY: the view keeps the input live. All other buffers are owned
+        // by this thread, the call is synchronous and returns data only.
+        unsafe { (self.invoke)(&mut r, &req) };
+        let data = reply_data(&r, Operation::MeshSample, self.invoke)?;
+        if r.kind != 2 || data.as_slice().iter().any(|v| !v.is_finite()) {
+            return Err("invalid mesh sample response".into());
+        }
+        super::mesh::indexed(data.as_slice(), s)
+    }
+}
 pub struct OcctKernel(Rc<Invoke>);
 impl OcctKernel {
+    pub(super) fn frozen_catalog<'a>(&self, file: &'a Shape) -> Option<Box<dyn CatalogView + 'a>> {
+        if file.1.is_some() || !Rc::ptr_eq(&self.0, &file.0.session) {
+            return None;
+        }
+        let view = FrozenCatalog {
+            ptr: file.0.ptr,
+            invoke: *self.0,
+            owner: std::marker::PhantomData,
+        };
+        Some(Box::new(view))
+    }
     pub fn new() -> Result<Self> {
         static API: OnceLock<Result<Invoke>> = OnceLock::new();
         Ok(Self(Rc::new(API.get_or_init(load).clone()?)))
@@ -208,6 +358,17 @@ impl OcctKernel {
         path: Option<&Path>,
         feature: u32,
     ) -> Result<(Option<Shape>, Vec<f64>)> {
+        let (s, data) = self.call_buffer(name, input, v, path, feature)?;
+        Ok((s, data.as_slice().to_vec()))
+    }
+    pub(super) fn call_buffer(
+        &self,
+        name: Operation,
+        input: &[&Shape],
+        v: &[f64],
+        path: Option<&Path>,
+        feature: u32,
+    ) -> Result<(Option<Shape>, ReplyData)> {
         if input.iter().any(|s| !Rc::ptr_eq(&self.0, &s.0.session)) {
             return Err("foreign session handle".into());
         }
@@ -222,9 +383,7 @@ impl OcctKernel {
         )
         .map_err(|e| e.to_string())?;
         let mut r = Reply::new();
-        let mut data = vec![];
-        // All inputs live through the synchronous call. Copy returned buffers before releasing
-        // them via their allocating DLL; shape references retain the allocator and session ID.
+        // SAFETY: all inputs live through the synchronous bridge call.
         unsafe {
             let req = RequestV2 {
                 input: shapes.as_ptr(),
@@ -236,30 +395,8 @@ impl OcctKernel {
                 ..RequestV2::new(name)
             };
             (self.0)(&mut r, &req);
-            if r.status != 0 {
-                let message = CStr::from_ptr(r.error.as_ptr()).to_string_lossy();
-                let kind = match r.status {
-                    2 => KernelErrorKind::Measurement,
-                    3 => KernelErrorKind::Topology,
-                    4 => KernelErrorKind::Boolean,
-                    5 => KernelErrorKind::Feature,
-                    6 => KernelErrorKind::Budget,
-                    _ => KernelErrorKind::Backend,
-                };
-                return Err(KernelError::new(kind, format!("{message} ({name})")));
-            }
-            if !r.data.is_null() {
-                data = std::slice::from_raw_parts(r.data, r.count).to_vec();
-                (self.0)(
-                    &mut Reply::new(),
-                    &RequestV2 {
-                        values: r.data,
-                        count: r.count,
-                        ..RequestV2::new(Operation::DropData)
-                    },
-                );
-            }
         }
+        let data = reply_data(&r, name, *self.0)?;
         let s = (!r.shape.is_null()).then(|| {
             let mut warnings: Vec<_> = input
                 .iter()
@@ -274,6 +411,7 @@ impl OcctKernel {
             warnings.dedup();
             Shape(
                 Rc::new(Raw {
+                    measured: Default::default(),
                     ptr: r.shape,
                     session: self.0.clone(),
                     warnings,
@@ -284,7 +422,7 @@ impl OcctKernel {
         if r.kind
             != (if s.is_some() {
                 1
-            } else if data.is_empty() {
+            } else if data.count == 0 {
                 0
             } else {
                 2
@@ -297,7 +435,8 @@ impl OcctKernel {
     pub(super) fn data(&self, name: Operation, input: &[&Shape], v: &[f64]) -> Result<Vec<f64>> {
         let data = self.call(name, input, v, None, 0)?.1;
         let valid = match name {
-            Operation::Summary => data.len() == 17,
+            Operation::ReferenceBounds | Operation::ExactBounds => data.len() == 6,
+            Operation::Summary => matches!(data.len(), 17 | 21),
             Operation::History => data.len().is_multiple_of(2),
             Operation::Equivalent => matches!(data.as_slice(), [0.] | [1.]),
             Operation::Thickness => !data.is_empty() && data.len().is_multiple_of(12),

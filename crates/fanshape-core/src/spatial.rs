@@ -103,6 +103,21 @@ pub(super) struct Index {
     items: Vec<Entry>,
     root: Node,
 }
+// Scene interference reports scalar facts, never witness points. A common
+// translation leaves these facts invariant. Keep both exact rotations and
+// the exact difference (high and low words); do not quantize small gaps.
+#[derive(Eq, PartialEq, Hash)]
+struct PairKey<'a> {
+    definitions: [&'a str; 2],
+    rotations: [[[u64; 3]; 3]; 2],
+    delta: [[u64; 2]; 3],
+}
+fn difference(a: f64, b: f64) -> [u64; 2] {
+    let d = a - b;
+    let v = a - d;
+    let low = (a - (d + v)) + (v - b);
+    [d.to_bits(), low.to_bits()]
+}
 impl<K: Kernel> Engine<K> {
     fn spatial_index(&self) -> &Index {
         self.spatial.get_or_init(|| {
@@ -129,9 +144,76 @@ impl<K: Kernel> Engine<K> {
         names.retain(|s| found.binary_search(&s.as_str()).is_ok());
         Ok(())
     }
+    fn pair_key(&self, a: &str, b: &str) -> Option<PairKey<'_>> {
+        let (x, y) = (self.leaves.get(a)?, self.leaves.get(b)?);
+        Some(PairKey {
+            definitions: [&x.key, &y.key],
+            rotations: [x.pose, y.pose]
+                .map(|p| [p.u(), p.v(), p.normal()].map(|axis| axis.map(f64::to_bits))),
+            delta: std::array::from_fn(|i| difference(x.pose.origin()[i], y.pose.origin()[i])),
+        })
+    }
+    fn narrow_phase(&self, candidates: &[(&str, &str)]) -> Result<Vec<Json>> {
+        let _time = crate::performance::span("interference_ms");
+        let jobs = crate::performance::jobs();
+        let k = self.kernel.as_ref();
+        let mut pairs = Vec::with_capacity(candidates.len());
+        let mut results = Vec::new();
+        let mut unique = Vec::new();
+        let mut lookup = std::collections::HashMap::new();
+        let mut order = Vec::with_capacity(candidates.len());
+        for &(a, b) in candidates {
+            let key = (jobs > 1).then(|| self.pair_key(a, b)).flatten();
+            let slot = key.map_or(unique.len(), |key| {
+                *lookup.entry(key).or_insert(unique.len())
+            });
+            if slot == unique.len() {
+                unique.push((a, b));
+            }
+            order.push(slot);
+        }
+        crate::performance::add("pair_candidates", candidates.len() as f64);
+        let mut batches = unique.chunks((jobs * 2).min(64));
+        for (&(a, b), i) in candidates.iter().zip(order) {
+            if results.len() <= i {
+                let group = batches.next().unwrap();
+                let shapes = group
+                    .iter()
+                    .map(|&(a, b)| (self.parts[a].solid.shape(), self.parts[b].solid.shape()))
+                    .collect::<Vec<_>>();
+                let rows = k.interference_many(&shapes);
+                for (j, &(a, b)) in group.iter().enumerate() {
+                    let (x, y) = (&self.parts[a].solid, &self.parts[b].solid);
+                    let facts = if let Some(&Some([d, v, e])) = rows.get(j) {
+                        proximity::Facts::classify(
+                            d,
+                            v,
+                            e,
+                            false,
+                            x.summary().volume.min(y.summary().volume),
+                        )
+                    } else {
+                        proximity::interference(k, x, y)
+                    };
+                    results.push(facts);
+                }
+            }
+            let mut facts = *results[i].as_ref().map_err(Clone::clone)?;
+            if unique[i] != (a, b) {
+                if facts.state == proximity::State::Uncertain {
+                    // Never propagate an unresolved numerical check to a new pair.
+                    facts = proximity::interference(k, &self.parts[a].solid, &self.parts[b].solid)?;
+                } else {
+                    crate::performance::add("pair_reuses", 1.);
+                }
+            }
+            pairs.push(facts.report((a, b)));
+        }
+        Ok(pairs)
+    }
     pub(super) fn intersections(&self, names: &[String]) -> Result<Json> {
         let index = self.spatial_index();
-        let mut pairs = vec![];
+        let mut candidates = vec![];
         let mut found = vec![];
         let b = ResourceBudget::current();
         for a in names {
@@ -148,15 +230,13 @@ impl<K: Kernel> Engine<K> {
                 b.check(
                     "scene",
                     "pair evidence",
-                    (pairs.len() + 1).saturating_mul(2048),
+                    (candidates.len() + 1).saturating_mul(2048),
                     b.bytes() / 4,
                 )?;
-                pairs.push(
-                    proximity::interference(self.kernel.as_ref(), solid, &self.parts[n].solid)?
-                        .report((a, n)),
-                );
+                candidates.push((a.as_str(), n));
             }
         }
+        let pairs = self.narrow_phase(&candidates)?;
         Ok(
             json!({"complete":true,"selected":names.len(),"candidate_count":pairs.len(),"pairs":pairs,"scope":"full filtered selection; omitted pairs have disjoint bounds"}),
         )

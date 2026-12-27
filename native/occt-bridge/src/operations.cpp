@@ -1,4 +1,9 @@
 #include "internal.hxx"
+#include <BRepBndLib.hxx>
+#include <Bnd_Box.hxx>
+#include <future>
+#include <atomic>
+#include <BinTools.hxx>
 #include <BRepAdaptor_Surface.hxx>
 #include <BRepAlgoAPI_Common.hxx>
 #include <BRepAlgoAPI_Cut.hxx>
@@ -37,6 +42,8 @@
 #include <STEPControl_Reader.hxx>
 #include <STEPControl_Writer.hxx>
 #include <TopoDS_Compound.hxx>
+#include <TopoDS_Iterator.hxx>
+#include <unordered_map>
 #include <tuple>
 #include <TopoDS_Solid.hxx>
 #include <TopoDS_Wire.hxx>
@@ -48,6 +55,21 @@
 #include <memory>
 #include <map>
 #include <sstream>
+// Distinct solids in a compsolid can still share a face/edge/vertex. Don't
+// run validators concurrently on such topology. Stop indexing and fall back
+// to serial validation for very large or excessively deep subgraphs.
+static bool independentTopology(const TopoDS_Shape &s, size_t owner,
+                                std::unordered_map<const TopoDS_TShape *, size_t> &seen,
+                                int depth = 0) {
+  if (depth > 32 || seen.size() >= 65536) return false;
+  const auto [it, fresh] = seen.emplace(s.TShape().get(), owner);
+  if (!fresh) return it->second == owner;
+  for (TopoDS_Iterator child(s, false, false); child.More(); child.Next()) {
+    if (!independentTopology(child.Value(), owner, seen, depth + 1)) return false;
+  }
+  return true;
+}
+
 // Only carry surviving descendants. Never persist a positional edge index.
 Shape history(BRepBuilderAPI_MakeShape &op, const Shape &src, unsigned tag,
               const Shape *tool) {
@@ -370,8 +392,156 @@ void dispatch(Reply *res, Operation op, const Shape *const *input, size_t n,
       t.SetMirror(gp_Ax2(gp::Origin(), axis(0)));
     BRepBuilderAPI_Transform tr(shape(0).body, t, true);
     result = history(tr, shape(0), 0);
+  } else if (op == Operation::mesh_local) {
+    // Only const catalog access is permitted by the scoped Rust view. The
+    // member wrapper and all OCCT meshing state are local to this worker.
+    check(n == 1 && count == 6, "expected a catalog member and mesh settings");
+    Shape local;
+    const auto metadata = referenceMember(shape(0), v(0), local, true);
+    check(metadata.at(13) == 1., Status::Budget, "member exceeds topology budget");
+    data = meshSample(local.body, Data(args.begin() + 1, args.end()), nullptr, true);
+  } else if (op == Operation::mesh_pair) {
+    // A single spline patch has no face-level parallelism. The two independent
+    // copies have separate, caller-reserved limits and no nested OCCT pool.
+    check(n == 1 && count == 10, "expected two mesh policies");
+    TopExp_Explorer faces(shape(0).body, TopAbs_FACE);
+    if (!faces.More())
+      return;
+    BRepAdaptor_Surface surface(TopoDS::Face(faces.Current()));
+    faces.Next();
+    if (faces.More() || surface.GetType() != GeomAbs_BSplineSurface ||
+        double(surface.NbUKnots()) * surface.NbVKnots() < 256.)
+      return;
+    auto pass = [&](size_t offset) {
+      Data settings(args.begin() + offset, args.begin() + offset + 5);
+      return meshSample(shape(0).body, settings, nullptr, true);
+    };
+    auto second = std::async(std::launch::async, pass, 5);
+    auto first = pass(0);
+    auto next = second.get();
+    data.reserve(1 + first.size() + next.size());
+    data.push_back(double(first.size()));
+    data.insert(data.end(), first.begin(), first.end());
+    data.insert(data.end(), next.begin(), next.end());
+  } else if (op == Operation::measure_many || op == Operation::mesh_many ||
+             op == Operation::symmetry_many || op == Operation::intersection_many ||
+             op == Operation::interference_many) {
+    // Keep Rust handles on the owning thread. Only worker-local algorithm
+    // objects operate on the independent inputs. No nested mesher pool.
+    const bool pairs = op == Operation::interference_many;
+    check(!pairs || n % 2 == 0, "expected pairs of solids");
+    const size_t items = pairs ? n / 2 : op == Operation::intersection_many ? n - 1 : n;
+    const bool indexed = op == Operation::mesh_many && count == 7 && v(6) == 2.;
+    const size_t expected = op == Operation::symmetry_many ? 1 + 12 * n :
+                            op == Operation::mesh_many ? (indexed ? 7 : 6) : 1;
+    check(n && items && n <= 256 && count == expected && v(0) >= 1 &&
+          v(0) <= 256 && v(0) == std::floor(v(0)), "invalid batch");
+    size_t jobs = std::min(items, size_t(v(0)));
+    if (op == Operation::measure_many && jobs > 1) {
+      std::unordered_map<const TopoDS_TShape *, size_t> seen;
+      for (size_t i = 0; i < items; ++i) {
+        if (!independentTopology(shape(i).body, i, seen)) {
+          jobs = 1;
+          break;
+        }
+      }
+    }
+    Data settings(args.begin() + 1, args.end() - (indexed ? 1 : 0));
+    std::atomic<size_t> remaining{0};
+    if (op == Operation::mesh_many) {
+      check(settings[3] >= 1 && settings[3] <= 4294967295. &&
+            settings[3] == std::floor(settings[3]), "invalid batch limit");
+      settings[3] = std::min(4294967295., settings[3] * double(items));
+      remaining.store(size_t(settings[3]));
+    }
+    std::vector<Data> rows(items);
+    std::atomic<size_t> cursor{0};
+    auto run = [&] {
+      for (size_t i; (i=cursor.fetch_add(1))<items;) {
+        try {
+          if (pairs) {
+            // Keep adjacent pairs isolated even when they share an operand.
+            // Identity-sensitive pairs go through the ordinary serial path.
+            const auto &left = shape(2 * i).body;
+            const auto &right = shape(2 * i + 1).body;
+            if (left.IsSame(right)) continue;
+            const auto a = BRepBuilderAPI_Copy(left, true, false).Shape();
+            const auto b = BRepBuilderAPI_Copy(right, true, false).Shape();
+            BRepExtrema_DistShapeShape distance(a, b);
+            if (!distance.IsDone()) continue;
+            const auto common = overlayQuery(Operation::overlap, a, b, {}, policy, true);
+            if (common.size() == 2)
+              rows[i] = {distance.Value(), common[0], common[1]};
+          } else if (op == Operation::symmetry_many) {
+            Data matrix(settings.begin()+12*i, settings.begin()+12*(i+1));
+            matrix.push_back(0.);
+            const auto copy=BRepBuilderAPI_Copy(shape(i).body,true,false).Shape();
+            rows[i] = equivalent(copy,matrix,policy);
+          } else if (op == Operation::intersection_many) {
+            // Reuse the ordinary operation, including topology, warning and
+            // fuzzy-value handling. The stock is private to this task.
+            Shape stock{BRepBuilderAPI_Copy(shape(0).body,true,false).Shape()};
+            Shape tool{BRepBuilderAPI_Copy(shape(i+1).body,true,false).Shape()};
+            const Shape *operands[]={&stock,&tool};
+            Reply reply{};
+            dispatch(&reply,Operation::intersect,operands,2,nullptr,0,nullptr,0,policy,true);
+            std::unique_ptr<Shape> overlap(reply.shape);
+            if (overlap) rows[i]=summary(overlap->body,false,policy,true);
+          } else if (op == Operation::measure_many) {
+            rows[i]=summary(shape(i).body,true,policy,true,tag==1);
+          } else {
+            rows[i] = meshSample(shape(i).body, settings, &remaining, indexed);
+          }
+        } catch (const Standard_Failure &) {
+          // Re-run only this item on the caller thread for the original
+          // typed diagnostic. Do not fail an unrelated earlier item.
+        } catch (const BridgeError &error) {
+          if (op==Operation::mesh_many && error.status==Status::Budget)
+            rows[i]={-1.};
+          else if (op==Operation::mesh_many && std::string(error.what())=="unmeshed face")
+            rows[i]={-2.};
+        }
+      }
+    };
+    std::vector<std::future<void>> workers;
+    for (size_t i=1;i<jobs;++i)
+      workers.push_back(std::async(std::launch::async,run));
+    run();
+    for (auto &task:workers) task.get();
+    size_t total=n;
+    for (auto &row:rows) total+=row.size();
+    data.reserve(total);
+    for (auto &row:rows) {
+      data.push_back(double(row.size()));
+      data.insert(data.end(),row.begin(),row.end());
+    }
+  } else if (op == Operation::reference_bounds) {
+    Bnd_Box box;
+    BRepBndLib::AddOptimal(shape(0).body, box, false, false);
+    check(!box.IsVoid() && !box.IsOpen(), "no finite member bounds");
+    double x,y,z,u,v,w;
+    box.Get(x,y,z,u,v,w);
+    data={x,y,z,u,v,w};
+  } else if (op == Operation::exact_bounds) {
+    data = exactBounds(shape(0).body, policy);
+  } else if (op == Operation::product_tree) {
+    check(path, "missing STEP source");
+    data = productTree(path);
+  } else if (op == Operation::binary_write) {
+    check(path && n == 1 && count <= 1, "invalid binary write");
+    Shape local;
+    if (count == 1) {
+      const auto metadata = referenceMember(shape(0), v(0), local, true);
+      check(metadata.at(13) == 1., Status::Budget, "member exceeds topology budget");
+    }
+    check(BinTools::Write(count == 1 ? local.body : shape(0).body, path),
+          "binary shape write failed");
+  } else if (op == Operation::binary_read) {
+    check(path && BinTools::Read(result.body, path) && !result.body.IsNull(), "binary shape read failed");
+  } else if (op == Operation::local_member) {
+    data = referenceMember(shape(0), v(0), result, true);
   } else if (op == Operation::summary)
-    data = summary(shape(0).body, v(0) != 0, policy, detailed);
+    data = summary(shape(0).body, v(0) != 0, policy, detailed, count==2 && v(1)==1);
   else if (op == Operation::edges)
     data = edges(shape(0), policy);
   else if (op == Operation::member) {
@@ -396,9 +566,12 @@ void dispatch(Reply *res, Operation op, const Shape *const *input, size_t n,
       data.insert(data.end(), {0., double(id)});
   } else if (op == Operation::mesh)
     data = mesh(shape(0).body, v(0));
-  else if (op == Operation::mesh_sample)
-    data = meshSample(shape(0).body, args);
-  else if (op == Operation::equivalent)
+  else if (op == Operation::mesh_sample) {
+    const bool indexed = count == 7 && v(6) == 2.;
+    if (indexed)
+      args.pop_back();
+    data = meshSample(shape(0).body, args, nullptr, indexed);
+  } else if (op == Operation::equivalent)
     data = equivalent(shape(0).body, args, policy);
   else if (op == Operation::thickness)
     data = thickness(shape(0).body, args, policy);
@@ -406,11 +579,15 @@ void dispatch(Reply *res, Operation op, const Shape *const *input, size_t n,
            op == Operation::overlap || op == Operation::verify_entry) {
     data =
         overlayQuery(op, shape(0).body, shape(1).body, args, policy, detailed);
+  } else if (op == Operation::read_node) {
+    check(path && !args.empty() && args.size()<=33,"invalid source path");
+    data = readNode(result,path,args);
   } else if (op == Operation::read_reference) {
     check(path && (v(0) == 0 || v(0) == 1), "invalid reference file");
-    data = readReference(result, path, v(0) == 1);
+    data = readReference(result, path, v(0) == 1, count==2 && v(1)==1);
   } else if (op == Operation::reference_member) {
-    data = referenceMember(shape(0), v(0), result);
+    // Keep the original response layout for one-argument ABI callers.
+    data = referenceMember(shape(0), v(0), result, false, count == 2 && v(1) == 1);
   } else if (op == Operation::path_info) {
     data = pathInfo(args, policy);
   } else if (op == Operation::distance || op == Operation::closest) {
@@ -534,7 +711,8 @@ void dispatch(Reply *res, Operation op, const Shape *const *input, size_t n,
     check(BRepTools::Read(s, path, b), "BREP read failed");
   } else
     throw std::runtime_error("unknown bridge operation");
-  if (!s.IsNull() && (op == Operation::read_step || op == Operation::read_brep)) {
+  if (!s.IsNull() && (op == Operation::read_step || op == Operation::read_brep ||
+                      op == Operation::binary_read)) {
     const auto list = indexOf(s, TopAbs_SOLID);
     auto members = std::make_shared<std::vector<TopoDS_Shape>>();
     members->reserve(list.Extent());

@@ -1,5 +1,6 @@
 //! One local duplex pipe passed as a preconnected, inherited handle. The child
 //! never receives the caller’s stdio. A bounded wait covers both writing and reading.
+use fanshape_core::performance::{self, Metrics};
 use fanshape_core::{
     Engine,
     session::{Backend, BuildInput, Request, Response},
@@ -215,6 +216,41 @@ fn memory_job() -> io::Result<OwnedHandle> {
         Ok(job)
     }
 }
+// Measure actual CPU consumed by all worker threads. Report the ratio of
+// totals, not the sum of per-request utilizations, on multi-request commands.
+#[cfg(windows)]
+fn cpu_ms() -> Option<f64> {
+    use windows_sys::Win32::{
+        Foundation::FILETIME,
+        System::Threading::{GetCurrentProcess, GetProcessTimes},
+    };
+    let [mut start, mut end, mut kernel, mut user] = [FILETIME::default(); 4];
+    // SAFETY: current-process pseudo-handle, and four disjoint output slots.
+    let ok = unsafe {
+        GetProcessTimes(
+            GetCurrentProcess(),
+            &mut start,
+            &mut end,
+            &mut kernel,
+            &mut user,
+        )
+    };
+    let ticks = |t: FILETIME| (u64::from(t.dwHighDateTime) << 32) | u64::from(t.dwLowDateTime);
+    (ok != 0).then(|| (ticks(kernel) + ticks(user)) as f64 / 10000.)
+}
+#[cfg(unix)]
+fn cpu_ms() -> Option<f64> {
+    let mut usage = std::mem::MaybeUninit::<libc::rusage>::uninit();
+    // SAFETY: only access the struct when getrusage succeeded.
+    let usage = unsafe {
+        if libc::getrusage(libc::RUSAGE_SELF, usage.as_mut_ptr()) != 0 {
+            return None;
+        }
+        usage.assume_init()
+    };
+    let ms = |t: libc::timeval| t.tv_sec as f64 * 1000. + t.tv_usec as f64 / 1000.;
+    Some(ms(usage.ru_utime) + ms(usage.ru_stime))
+}
 #[cfg(windows)]
 fn peak_rss() -> Option<u64> {
     use windows_sys::Win32::System::{
@@ -244,6 +280,7 @@ fn peak_rss() -> Option<u64> {
     })
 }
 pub fn worker() -> io::Result<()> {
+    let startup = performance::span("worker_init_ms");
     #[cfg(unix)]
     let mut pipe = File::from(io::stdin().as_fd().try_clone_to_owned()?);
     #[cfg(windows)]
@@ -253,7 +290,10 @@ pub fn worker() -> io::Result<()> {
         .as_ref()
         .map_err(fault)
         .and_then(|_| OcctKernel::new().map(Engine::new).map_err(fault));
+    drop(startup);
     while let Ok(req) = read::<Request>(&mut pipe) {
+        let timer = performance::span("worker_ms");
+        let cpu = performance::enabled().then(cpu_ms).flatten();
         let mut result = match &mut engine {
             Ok(e) => e.request(req),
             Err(e) => Err(e.clone()),
@@ -263,21 +303,37 @@ pub fn worker() -> io::Result<()> {
         {
             p["worker_build_peak_rss_bytes"] = serde_json::json!(peak_rss());
         }
-        send(&mut pipe, &result)?;
+        drop(timer);
+        if let Some(start) = cpu
+            && let Some(end) = cpu_ms()
+        {
+            performance::add("worker_cpu_ms", (end - start).max(0.));
+        }
+        let peak = performance::enabled().then(peak_rss).flatten();
+        send(&mut pipe, &(result, performance::take(), peak))?;
     }
     Ok(())
 }
+type Reply = (Result<Response>, Metrics, Option<u64>);
 struct Process {
     child: Child,
     tx: mpsc::Sender<Request>,
-    rx: mpsc::Receiver<io::Result<Result<Response>>>,
+    rx: mpsc::Receiver<io::Result<Reply>>,
 }
 impl Process {
     fn spawn(program: &Path) -> io::Result<Self> {
+        let _spawn = performance::span("spawn_ms");
         let (mut server, client) = channel()?;
         let mut command = Command::new(program);
         #[cfg(windows)]
         command.creation_flags(0x08000000);
+        command.arg("--jobs").arg(performance::jobs().to_string());
+        if performance::enabled() {
+            command.arg("--worker-profile");
+        }
+        if let Some(dir) = performance::cache() {
+            command.arg("--cad-cache").arg(dir);
+        }
         let child = command
             .arg("__worker")
             .env(
@@ -303,8 +359,10 @@ impl Process {
             budget.scoped(|| {
                 for req in requests {
                     let r = send(&mut server, &req)
-                        .and_then(|_| read::<Result<Response>>(&mut server))
-                        .map(|reply| reply.and_then(|r| req.check_response(r)));
+                        .and_then(|_| read::<Reply>(&mut server))
+                        .map(|(reply, metrics, peak)| {
+                            (reply.and_then(|r| req.check_response(r)), metrics, peak)
+                        });
                     if responses.send(r).is_err() {
                         break;
                     }
@@ -314,11 +372,27 @@ impl Process {
         Ok(Self { child, tx, rx })
     }
     fn exchange(&mut self, r: Request, timeout: Duration) -> Result<Response> {
+        let now = std::time::Instant::now();
         self.tx.send(r).map_err(fault)?;
-        self.rx
+        let (reply, metrics, peak) = self
+            .rx
             .recv_timeout(timeout)
             .map_err(|e| fault(format!("worker timeout or disconnected: {e}")))?
-            .map_err(fault)?
+            .map_err(fault)?;
+        performance::add(
+            "ipc_and_wait_ms",
+            (now.elapsed().as_secs_f64() * 1000.
+                - metrics.get("worker_ms").copied().unwrap_or_default()
+                - metrics.get("worker_init_ms").copied().unwrap_or_default())
+            .max(0.),
+        );
+        for (key, value) in metrics {
+            performance::add(&key, value);
+        }
+        if let Some(bytes) = peak {
+            performance::peak("worker_peak_rss_bytes", bytes as f64);
+        }
+        reply
     }
 }
 impl Drop for Process {

@@ -335,6 +335,13 @@ pub struct StyledShape<'a, S> {
 }
 /// A world-space orthogonal transformation, including reflections. Rows of [R | t].
 pub type Isometry = [[f64; 4]; 3];
+#[derive(Serialize, Deserialize, Clone)]
+pub struct ProductLink {
+    pub id: u32,
+    pub parent: u32,
+    pub child: u32,
+    pub name: String,
+}
 /// A read-only catalog of occurrences, not an aggregate validated solid.
 pub struct ReferenceFile<S> {
     pub catalog: S,
@@ -344,6 +351,9 @@ pub struct ReferenceFile<S> {
 }
 #[derive(Serialize)]
 pub struct ReferenceMember<S> {
+    /// First matching (topology, orientation) in this transfer, never a global ID.
+    #[serde(skip)]
+    pub definition: u32,
     #[serde(skip)]
     pub shape: S,
     pub kind: &'static str,
@@ -376,6 +386,12 @@ pub struct ProbeFailure {
 }
 pub type ProbeResult = std::result::Result<WallSample, ProbeFailure>;
 
+/// Only read-only, definition-local operations may borrow a frozen catalog.
+pub trait CatalogView: Sync {
+    fn sample(&self, id: u32, settings: MeshSettings) -> Result<MeshSample>;
+    fn write_binary(&self, id: u32, path: &Path) -> Result<()>;
+}
+
 /// Opaque shapes are immutable and owned by a single session. Angles in degrees.
 pub trait Kernel {
     type Shape: Clone;
@@ -393,8 +409,84 @@ pub trait Kernel {
             0,
         )
     }
+    fn reference_bounds(&self, s: &Self::Shape) -> Result<[Point3; 2]> {
+        self.exact_bounds(s)
+    }
+    fn exact_bounds(&self, s: &Self::Shape) -> Result<[Point3; 2]> {
+        Ok(self.analyze(s, false)?.bbox)
+    }
+    fn product_tree(&self, _path: &Path) -> Result<Vec<ProductLink>> {
+        Err("STEP product tree unavailable".into())
+    }
+    fn write_binary(&self, _s: &Self::Shape, _path: &Path) -> Result<()> {
+        Err("binary storage unavailable".into())
+    }
+    /// Read-only view of a live reference catalog. No session handles escape;
+    /// each call triangulates its own copy of one local definition.
+    fn catalog_view<'a>(
+        &self,
+        _file: &'a ReferenceFile<Self::Shape>,
+    ) -> Option<Box<dyn CatalogView + 'a>> {
+        None
+    }
+    /// Optional constructor for workers that read only independent immutable
+    /// binary shapes. No session handle or shape may cross a thread boundary.
+    fn mesh_worker(&self) -> Option<fn() -> Result<Self>>
+    where
+        Self: Sized,
+    {
+        None
+    }
+    fn read_binary(&self, _path: &Path) -> Result<Self::Shape> {
+        Err("binary storage unavailable".into())
+    }
+    fn local_member(
+        &self,
+        file: &ReferenceFile<Self::Shape>,
+        index: u32,
+    ) -> Result<ReferenceMember<Self::Shape>> {
+        self.reference_member(file, index)
+    }
     fn analyze(&self, s: &Self::Shape, deep: bool) -> Result<ShapeSummary>;
     fn measure(&self, s: &Self::Shape, deep: bool) -> Result<(ShapeSummary, MeasurementReport)>;
+    /// Independent definitions only; failures are returned in submission order.
+    fn intersection_measures(
+        &self,
+        _stock: &Self::Shape,
+        _tools: &[Self::Shape],
+    ) -> Option<Vec<(ShapeSummary, MeasurementReport)>> {
+        None
+    }
+    fn symmetry_checks(&self, s: &Self::Shape, transforms: &[Isometry]) -> Vec<Result<bool>> {
+        transforms
+            .iter()
+            .map(|&t| self.equivalent(s, t, &[], &[]))
+            .collect()
+    }
+    fn measure_many(
+        &self,
+        items: &[&Self::Shape],
+    ) -> Vec<Result<(ShapeSummary, MeasurementReport)>> {
+        items.iter().map(|s| self.measure(s, true)).collect()
+    }
+    /// `triangle_limit` is one reservation per item. A parallel kernel can
+    /// pool those reservations across skewed definitions, never exceeding
+    /// the batch total. The caller rechecks each result in declaration order.
+    fn mesh_many(&self, items: &[&Self::Shape], settings: MeshSettings) -> Vec<Result<MeshSample>> {
+        items
+            .iter()
+            .map(|s| self.mesh_sample(s, settings))
+            .collect()
+    }
+    /// Optional two-candidate pipeline for a single costly surface. The caller
+    /// retains the usual retry policy and may discard the second candidate.
+    fn mesh_pair(
+        &self,
+        _shape: &Self::Shape,
+        _settings: [MeshSettings; 2],
+    ) -> Option<[MeshSample; 2]> {
+        None
+    }
     fn warnings(&self, _s: &Self::Shape) -> Vec<String> {
         Vec::new()
     }
@@ -420,6 +512,12 @@ pub trait Kernel {
     fn nesting(&self, contours: &[&Self::Shape]) -> Result<Vec<Nesting>>;
     fn edges(&self, s: &Self::Shape) -> Result<Vec<Edge>>;
     /// Common solid volume and its integration error in mm³, zero for contact.
+    /// Optional simultaneous narrow phase for BVH candidates with overlapping
+    /// bounds. Missing rows must be retried through distance/overlap in order.
+    /// Each row contains distance, common volume, and volume integration error.
+    fn interference_many(&self, _pairs: &[(&Self::Shape, &Self::Shape)]) -> Vec<Option<[f64; 3]>> {
+        Vec::new()
+    }
     fn overlap(&self, a: &Self::Shape, b: &Self::Shape) -> Result<(f64, f64)>;
     fn distance(&self, a: &Self::Shape, b: &Self::Shape) -> Result<f64>;
     fn closest(&self, a: &Self::Shape, b: &Self::Shape) -> Result<Closest>;
@@ -472,6 +570,9 @@ pub trait Kernel {
         Err("hierarchical STEP export is unavailable on this backend".into())
     }
     fn read(&self, path: &Path, format: Format) -> Result<Self::Shape>;
+    fn read_node(&self, _path: &Path, _ids: &[u32]) -> Result<ReferenceFile<Self::Shape>> {
+        Err("source node transfer unavailable".into())
+    }
     fn read_reference(&self, path: &Path, format: Format) -> Result<ReferenceFile<Self::Shape>>;
     fn reference_member(
         &self,
@@ -479,3 +580,5 @@ pub trait Kernel {
         index: u32,
     ) -> Result<ReferenceMember<Self::Shape>>;
 }
+
+pub mod performance;

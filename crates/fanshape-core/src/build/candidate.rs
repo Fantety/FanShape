@@ -22,6 +22,67 @@ pub(crate) struct Candidate<S> {
     links: Links<S>,
     schedule: Schedule,
 }
+// A draft is deliberately not a Definition. No dependency can observe it
+// until its own full validation and the checks of all preceding drafts pass.
+struct Draft<'a, S> {
+    name: &'a String,
+    call: &'a fanshape_lang::Call,
+    shape: S,
+    count: usize,
+    fits: Vec<fanshape_kernel::FitReport>,
+    lighten: Vec<fanshape_kernel::LightenReport>,
+    bindings: Vec<fanshape_kernel::geometry::Frame>,
+    sketches: sketch::Entries,
+    cost: usize,
+    features: Vec<build::cache::Node<S>>,
+    alignments: Vec<fanshape_kernel::Point3>,
+    tags: BTreeMap<String, u32>,
+    profile: Option<profile::Definition>,
+}
+fn validate<K: Kernel>(
+    k: &K,
+    queue: &mut Vec<Draft<'_, K::Shape>>,
+    timing: &mut Option<profile::Build>,
+    links: &mut Links<K::Shape>,
+    next: &mut BTreeMap<String, Rc<Definition<K::Shape>>>,
+) -> Result<()> {
+    if queue.is_empty() {
+        return Ok(());
+    }
+    let started = Timer::start(timing.is_some());
+    let shapes = queue.iter().map(|d| &d.shape).collect::<Vec<_>>();
+    let results = k.measure_many(&shapes);
+    if results.len() != queue.len() {
+        return Err(Error::new("E_KERNEL", "invalid measurement batch"));
+    }
+    let share = started.ms() / queue.len() as f64;
+    for (d, measured) in queue.drain(..).zip(results) {
+        let solid = ValidatedSolid::checked(k, d.shape, d.count, measured)
+            .map_err(|e| e.at(d.call.line, d.name))?
+            .with_features(d.fits, d.lighten);
+        if let (Some(t), Some(mut row)) = (timing.as_mut(), d.profile) {
+            row.validation_ms = share;
+            row.elapsed_ms += share;
+            row.feature_count = d.count;
+            t.record(d.name, row);
+        }
+        let def = Rc::new(Definition {
+            bindings: d.bindings,
+            sketches: d.sketches,
+            cost: d.cost,
+            features: d.features,
+            alignments: d.alignments,
+            local: Rc::new(Part {
+                solid,
+                tags: Rc::new(d.tags),
+                analysis: Default::default(),
+            }),
+        });
+        links.insert(std::ptr::from_ref(d.call), def.clone());
+        next.insert(d.name.clone(), def);
+    }
+    Ok(())
+}
 impl<S: Clone> Candidate<S> {
     pub(super) fn new(profile: bool) -> Self {
         Self {
@@ -124,137 +185,180 @@ impl<S: Clone> Candidate<S> {
             .parts
             .iter()
             .filter(|(name, _)| !next.contains_key(*name) && !assets.contains_key(*name));
-        for step in schedule.extend(pending, extra)? {
-            let name = match step {
-                Step::Part(name) => name,
-                Step::Datum(call) => {
-                    bindings.prepare(engine.kernel.as_ref(), frames, call, Some(links), assets)?;
+        let mut queue = Vec::new();
+        let jobs = crate::performance::jobs();
+        let batch = if jobs == 1 { 1 } else { (jobs * 8).min(128) };
+        let mut reserved = 0;
+        let steps = schedule.extend(pending, extra)?;
+        let build_result = (|| -> Result<()> {
+            for step in steps {
+                // A resolved call/list or a datum can refer to any earlier root.
+                // Flush at such barriers. Scalar-only roots cannot share topology.
+                let independent = match &step {
+                    Step::Part(name)
+                        if !d.assets.contains_key(*name)
+                            && !engine.definitions.contains_key(*name) =>
+                    {
+                        let call = d.parts[*name].call()?;
+                        call.input.is_none()
+                            && call
+                                .args
+                                .values()
+                                .all(|x| !matches!(x, Value::Call(_) | Value::List(_)))
+                    }
+                    _ => false,
+                };
+                if !independent || queue.len() >= batch {
+                    validate(engine.kernel.as_ref(), &mut queue, timing, links, next)?;
+                    reserved = 0;
+                }
+                let name = match step {
+                    Step::Part(name) => name,
+                    Step::Datum(call) => {
+                        bindings.prepare(
+                            engine.kernel.as_ref(),
+                            frames,
+                            call,
+                            Some(links),
+                            assets,
+                        )?;
+                        continue;
+                    }
+                };
+                let began = Timer::start(profile);
+                let expr = &d.parts[name];
+                let key = std::ptr::from_ref(expr.call()?);
+                if let Some(reference) = d.assets.get(name) {
+                    let previous = engine.assets.get(name).filter(|r| r.id == reference.key());
+                    let data = if let Some(old) = previous {
+                        old.clone()
+                    } else {
+                        loader
+                            .resolve(engine.kernel.clone(), reference)
+                            .map_err(|e| e.at(reference.line, name))?
+                    };
+                    let mut evidence = data.report.clone();
+                    evidence["reference"] = json!(reference);
+                    evidence["reused"] = json!(previous.is_some());
+                    asset_report.insert(name.clone(), evidence);
+                    if previous.is_none() {
+                        rebuilt.push(name.clone());
+                        reused.insert(name.clone(), 0);
+                    }
+                    if let Some(leaf) = data.leaves.get("") {
+                        let def = assets::definition(&leaf.local);
+                        links.insert(key, def.clone());
+                        next.insert(name.clone(), def);
+                    }
+                    assets.insert(name.clone(), data);
                     continue;
                 }
-            };
-            let began = Timer::start(profile);
-            let expr = &d.parts[name];
-            let key = std::ptr::from_ref(expr.call()?);
-            if let Some(reference) = d.assets.get(name) {
-                let previous = engine.assets.get(name).filter(|r| r.id == reference.key());
-                let data = if let Some(old) = previous {
-                    old.clone()
-                } else {
-                    loader
-                        .resolve(engine.kernel.clone(), reference)
-                        .map_err(|e| e.at(reference.line, name))?
-                };
-                let mut evidence = data.report.clone();
-                evidence["reference"] = json!(reference);
-                evidence["reused"] = json!(previous.is_some());
-                asset_report.insert(name.clone(), evidence);
-                if previous.is_none() {
-                    rebuilt.push(name.clone());
-                    reused.insert(name.clone(), 0);
-                }
-                if let Some(leaf) = data.leaves.get("") {
-                    let def = assets::definition(&leaf.local);
-                    links.insert(key, def.clone());
-                    next.insert(name.clone(), def);
-                }
-                assets.insert(name.clone(), data);
-                continue;
-            }
-            let binding_key = bindings.key(expr, frames)?;
-            let previous = engine
-                .definitions
-                .get(name)
-                .filter(|p| p.bindings == binding_key);
-            let mut row = timing.as_ref().map(|t| {
-                let mut row = profile::Definition {
-                    reason: match (engine.definitions.contains_key(name), previous.is_some()) {
-                        (false, _) => "new_definition",
-                        (true, false) => "bindings_changed",
-                        (true, true) => "expression_changed",
-                    },
-                    ..Default::default()
-                };
-                row.features.limit = t.remaining;
-                row
-            });
-            let part = if let Some(p) = previous.filter(|_| {
-                engine
-                    .expressions
-                    .parts
+                let binding_key = bindings.key(expr, frames)?;
+                let previous = engine
+                    .definitions
                     .get(name)
-                    .is_some_and(|old| build::dependencies::same_geometry(old, expr))
-            }) {
-                if let Some(r) = &mut row {
-                    r.reason = "unchanged";
-                    r.reused_features = p.local.solid.report().feature_count;
-                }
-                p.clone()
-            } else {
-                let mut sketches = sketch::Cache::from_previous(previous.map(|d| &d.sketches));
-                sketches.solve_ms = profile.then(std::cell::Cell::default);
-                let mut b = build::Builder {
-                    frames,
-                    sketches: &sketches,
-                    projection_depth: 0,
-                    links: Some(links),
-                    kernel: engine.kernel.as_ref(),
-                    tags: BTreeMap::new(),
-                    cache: build::cache::FeatureCache::new(
-                        previous.map_or(&[], |p| p.features.as_slice()),
-                    ),
-                    budget: std::cell::Cell::new(32768),
-                };
-                b.cache.profile = row.as_mut().map(|r| &mut r.features);
-                let geometry = Timer::start(profile);
-                let shape = b.solid(expr).map_err(|mut e| {
-                    if let Some(line) = d.source.lines().nth(e.line.saturating_sub(1)) {
-                        e.feature = line.trim().chars().take(180).collect();
+                    .filter(|p| p.bindings == binding_key);
+                let mut row = timing.as_ref().map(|t| {
+                    let mut row = profile::Definition {
+                        reason: match (engine.definitions.contains_key(name), previous.is_some()) {
+                            (false, _) => "new_definition",
+                            (true, false) => "bindings_changed",
+                            (true, true) => "expression_changed",
+                        },
+                        ..Default::default()
+                    };
+                    row.features.limit = t.remaining - reserved;
+                    row
+                });
+                let part = if let Some(p) = previous.filter(|_| {
+                    engine
+                        .expressions
+                        .parts
+                        .get(name)
+                        .is_some_and(|old| build::dependencies::same_geometry(old, expr))
+                }) {
+                    if let Some(r) = &mut row {
+                        r.reason = "unchanged";
+                        r.reused_features = p.local.solid.report().feature_count;
                     }
-                    e
-                })?;
-                let geometry_ms = geometry.ms();
-                let validate = Timer::start(profile);
-                let line = expr.call()?.line;
-                let solid = ValidatedSolid::check(engine.kernel.as_ref(), shape, b.cache.count)
-                    .map_err(|e| e.at(line, name))?
-                    .with_features(b.cache.fits.into_inner(), b.cache.lighten);
-                let validation_ms = validate.ms();
-                let hits = b.cache.reused;
-                rebuilt.push(name.clone());
-                reused.insert(name.clone(), hits);
-                let cost = 32768 - b.budget.get();
-                let (features, tags, alignments) = (b.cache.nodes, b.tags, b.cache.alignments);
-                if let Some(r) = &mut row {
-                    r.validation_ms = validation_ms;
-                    r.sketch_solve_ms = sketches.solve_ms.as_ref().map_or(0., std::cell::Cell::get);
-                    r.geometry_ms = (geometry_ms - r.sketch_solve_ms).max(0.);
-                    r.reused_features = hits;
+                    p.clone()
+                } else {
+                    let mut sketches = sketch::Cache::from_previous(previous.map(|d| &d.sketches));
+                    sketches.solve_ms = profile.then(std::cell::Cell::default);
+                    let mut b = build::Builder {
+                        frames,
+                        sketches: &sketches,
+                        projection_depth: 0,
+                        links: Some(links),
+                        kernel: engine.kernel.as_ref(),
+                        tags: BTreeMap::new(),
+                        cache: build::cache::FeatureCache::new(
+                            previous.map_or(&[], |p| p.features.as_slice()),
+                        ),
+                        budget: std::cell::Cell::new(32768),
+                    };
+                    b.cache.profile = row.as_mut().map(|r| &mut r.features);
+                    let geometry = Timer::start(profile);
+                    let shape = b.solid(expr).map_err(|mut e| {
+                        if let Some(line) = d.source.lines().nth(e.line.saturating_sub(1)) {
+                            e.feature = line.trim().chars().take(180).collect();
+                        }
+                        e
+                    })?;
+                    let geometry_ms = geometry.ms();
+                    let count = b.cache.count;
+                    let fits = b.cache.fits.into_inner();
+                    let lighten = b.cache.lighten;
+                    let hits = b.cache.reused;
+                    rebuilt.push(name.clone());
+                    reused.insert(name.clone(), hits);
+                    let cost = 32768 - b.budget.get();
+                    let (features, tags, alignments) = (b.cache.nodes, b.tags, b.cache.alignments);
+                    if let Some(r) = &mut row {
+                        r.elapsed_ms = began.ms();
+                        reserved += r.features.len();
+                        r.sketch_solve_ms =
+                            sketches.solve_ms.as_ref().map_or(0., std::cell::Cell::get);
+                        r.geometry_ms = (geometry_ms - r.sketch_solve_ms).max(0.);
+                        r.reused_features = hits;
+                    }
+                    let (sketches, stats) = sketches.finish();
+                    if stats.solved_components + stats.reused_components > 0 {
+                        sketch_solve.insert(name.clone(), stats);
+                    }
+                    queue.push(Draft {
+                        name,
+                        call: expr.call()?,
+                        shape,
+                        count,
+                        fits,
+                        lighten,
+                        bindings: binding_key,
+                        sketches,
+                        cost,
+                        features,
+                        alignments,
+                        tags,
+                        profile: row,
+                    });
+                    if !independent || batch == 1 {
+                        validate(engine.kernel.as_ref(), &mut queue, timing, links, next)?;
+                        reserved = 0;
+                    }
+                    continue;
+                };
+                if let (Some(t), Some(mut row)) = (timing.as_mut(), row) {
+                    row.elapsed_ms = began.ms();
+                    row.feature_count = part.local.solid.report().feature_count;
+                    t.record(name, row);
                 }
-                let (sketches, stats) = sketches.finish();
-                if stats.solved_components + stats.reused_components > 0 {
-                    sketch_solve.insert(name.clone(), stats);
-                }
-                Rc::new(Definition {
-                    bindings: binding_key,
-                    sketches,
-                    cost,
-                    features,
-                    alignments,
-                    local: Rc::new(Part {
-                        solid,
-                        tags: Rc::new(tags),
-                        analysis: Default::default(),
-                    }),
-                })
-            };
-            if let (Some(t), Some(mut row)) = (timing.as_mut(), row) {
-                row.elapsed_ms = began.ms();
-                row.feature_count = part.local.solid.report().feature_count;
-                t.record(name, row);
+                links.insert(key, part.clone());
+                next.insert(name.clone(), part);
             }
-            links.insert(key, part.clone());
-            next.insert(name.clone(), part);
-        }
-        Ok(())
+            Ok(())
+        })();
+        // A later build error must never mask an earlier validation error.
+        validate(engine.kernel.as_ref(), &mut queue, timing, links, next)?;
+        build_result
     }
 }

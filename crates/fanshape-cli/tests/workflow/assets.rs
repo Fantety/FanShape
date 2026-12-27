@@ -597,6 +597,30 @@ fn two_levels_of_rotated_projects_preserve_leaf_pose_in_step_and_motion() {
         json!({"file":"nested.step","query":{"kind":"export","compare":{}}}),
     );
     assert_eq!(r["verified"], true, "{r}");
+    let tree = ok(
+        &mut m,
+        "inspect",
+        json!({"file":"nested.step","query":{"kind":"tree"}}),
+    );
+    let leaf = tree["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .max_by_key(|row| row["path"].as_array().unwrap().len())
+        .unwrap();
+    assert!(leaf["path"].as_array().unwrap().len() >= 3, "{tree}");
+    let node = ok(
+        &mut m,
+        "inspect",
+        json!({"file":"nested.step","query":{"kind":"node","path":leaf["path"],"reference":{"member":1}}}),
+    );
+    let world = &node["members"][0]["summary"]["centroid"];
+    for axis in 0..3 {
+        assert!(
+            (number(&world[axis]) - number(&c[axis])).abs() < 1e-6,
+            "{node}"
+        );
+    }
     let q = json!({"kind":"motion","steps":2,"duration":1,"drives":[{"joint":"slide","coordinate":"travel","from":0,"to":5}],"pairs":[["bed","module/module/pad"]]});
     let r = ok(&mut m, "inspect", json!({"query":q}));
     assert!(

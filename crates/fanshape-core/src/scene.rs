@@ -1,19 +1,88 @@
 //! Read-only, revision-scoped spatial evidence. Never infer functional intent
 //! from a normal direction or use a trimmed surface centroid as an axis point.
-use crate::{AnalysisMode, Engine, InterfaceQuery, Kernel, Query, diagnostic::query_error};
+use crate::{AnalysisMode, Engine, InterfaceQuery, Kernel, Query};
 use fanshape_kernel::{Face, SurfaceKind, TopologyFace, geometry::Frame};
 use fanshape_lang::Result;
 use serde_json::{Value as Json, json};
 use std::collections::BTreeMap;
 
-fn matches<'a>(selector: &Json, faces: &'a [Face]) -> Result<Vec<&'a Face>> {
+// Sort the narrowest scalar candidates first, but always run the same exact
+// filters and keep source face order for evidence and ambiguity diagnostics.
+struct AnchorIndex<'a> {
+    faces: &'a [Face],
+    cylinders: Vec<usize>,
+    planes: Vec<usize>,
+    axis: usize,
+    plane_guard: f64,
+}
+impl<'a> AnchorIndex<'a> {
+    fn new(faces: &'a [Face]) -> Self {
+        let mut planes = Vec::new();
+        let mut cylinders = Vec::new();
+        let mut lo = [1f64; 3];
+        let mut hi = [-1f64; 3];
+        let mut excess = 0f64;
+        for (i, f) in faces.iter().enumerate() {
+            match f.kind {
+                SurfaceKind::Plane => {
+                    planes.push(i);
+                    for j in 0..3 {
+                        lo[j] = lo[j].min(f.axis[j]);
+                        hi[j] = hi[j].max(f.axis[j]);
+                    }
+                    excess = excess.max(fanshape_kernel::geometry::dot(f.axis, f.axis) - 1.);
+                }
+                SurfaceKind::Cylinder => cylinders.push(i),
+                _ => (),
+            }
+        }
+        let axis = (0..3)
+            .max_by(|&i, &j| (hi[i] - lo[i]).total_cmp(&(hi[j] - lo[j])))
+            .unwrap();
+        planes.sort_unstable_by(|&a, &b| faces[a].axis[axis].total_cmp(&faces[b].axis[axis]));
+        cylinders.sort_unstable_by(|&a, &b| faces[a].radius.total_cmp(&faces[b].radius));
+        let plane_guard =
+            (excess + fanshape_kernel::TOL.direction.powi(2) + 64. * f64::EPSILON).sqrt();
+        Self {
+            faces,
+            cylinders,
+            planes,
+            axis,
+            plane_guard,
+        }
+    }
+    fn candidates(&self, f: &Face) -> Vec<&'a Face> {
+        let (indices, value, margin) = if f.kind == SurfaceKind::Plane {
+            let normal = fanshape_kernel::geometry::unit(f.axis).unwrap_or(f.axis);
+            (&self.planes, normal[self.axis], self.plane_guard)
+        } else {
+            (
+                &self.cylinders,
+                f.radius,
+                2. * fanshape_kernel::TOL.position(f.radius),
+            )
+        };
+        let coordinate = |&i: &usize| {
+            if f.kind == SurfaceKind::Plane {
+                self.faces[i].axis[self.axis]
+            } else {
+                self.faces[i].radius
+            }
+        };
+        let start = indices.partition_point(|i| coordinate(i) < value - margin);
+        let end = indices.partition_point(|i| coordinate(i) <= value + margin);
+        let mut subset = indices[start..end].to_vec();
+        subset.sort_unstable();
+        subset.into_iter().map(|i| &self.faces[i]).collect()
+    }
+}
+fn matches<'a>(selector: &Json, faces: &[&'a Face]) -> Result<Vec<&'a Face>> {
     let Query::Faces(query) = Query::parse(selector.clone())? else {
         unreachable!("scene only generates face selectors")
     };
-    query.matching(faces, "scene/semantic_anchors")
+    query.match_iter(faces.iter().copied(), "scene/semantic_anchors")
 }
-
-fn candidate(face: &TopologyFace, faces: &[Face], compact: bool) -> Result<Option<Json>> {
+fn candidate(face: &TopologyFace, index: &AnchorIndex<'_>, compact: bool) -> Result<Option<Json>> {
     let f = &face.face;
     let (kind, selector, limitation) = match f.kind {
         SurfaceKind::Plane => (
@@ -28,7 +97,7 @@ fn candidate(face: &TopologyFace, faces: &[Face], compact: bool) -> Result<Optio
         ),
         _ => return Ok(None),
     };
-    let matched = matches(&selector, faces)?;
+    let matched = matches(&selector, &index.candidates(f))?;
     let origin = if f.kind == SurfaceKind::Plane {
         Some(f.centroid)
     } else {
@@ -48,7 +117,7 @@ fn candidate(face: &TopologyFace, faces: &[Face], compact: bool) -> Result<Optio
             refined[key] = value;
         }
         // Always check the complete definition, never just this page or filter.
-        let refined_matches = matches(&refined, faces)?;
+        let refined_matches = matches(&refined, &matched)?;
         discriminates = refined_matches.len() == 1 && refined_matches[0].id == f.id;
     }
     let mut out = json!({
@@ -137,10 +206,7 @@ impl<K: Kernel> Engine<K> {
         let child = request.child.clone();
         let filter = request.filter()?;
         let part = self.definition_part(&definition, child.as_deref())?;
-        let topology = self
-            .kernel
-            .topology(part.solid.shape())
-            .map_err(query_error)?;
+        let topology = part.analysis.topology(self.kernel.as_ref(), &part.solid)?;
         let faces: Vec<_> = topology.faces.iter().map(|f| f.face.clone()).collect();
         let selected: std::collections::BTreeSet<_> = filter
             .matching(&faces, "interfaces")?
@@ -154,8 +220,9 @@ impl<K: Kernel> Engine<K> {
             .iter()
             .filter(|f| selected.contains(&f.face.id));
         let mut entries = vec![];
+        let index = AnchorIndex::new(&faces);
         for face in candidates.skip(offset).take(limit) {
-            let Some(mut entry) = candidate(face, &faces, compact)? else {
+            let Some(mut entry) = candidate(face, &index, compact)? else {
                 continue;
             };
             entry["space"] = json!("part");
@@ -257,6 +324,7 @@ impl<K: Kernel> Engine<K> {
                 })
                 .collect::<Vec<_>>();
             let mut semantic_anchors = vec![];
+            let index = AnchorIndex::new(&faces);
             for (f, face) in topology.faces.iter().zip(&faces) {
                 // The selector only uses the face, its axis point and the full list
                 // of face summaries. Do not clone boundary edge lists per copy.
@@ -267,7 +335,7 @@ impl<K: Kernel> Engine<K> {
                     axial_range: f.axial_range,
                     loops: vec![],
                 };
-                if let Some(anchor) = candidate(&world, &faces, false)? {
+                if let Some(anchor) = candidate(&world, &index, false)? {
                     semantic_anchors.push(anchor);
                 }
             }
@@ -357,7 +425,9 @@ mod tests {
         };
         let faces = [face, other];
         for compact in [false, true] {
-            let anchor = candidate(&patch, &faces, compact).unwrap().unwrap();
+            let anchor = candidate(&patch, &AnchorIndex::new(&faces), compact)
+                .unwrap()
+                .unwrap();
             assert_eq!(anchor["resolution"]["status"], "ambiguous");
             assert_eq!(anchor["resolution"]["count"], 2);
             assert!(anchor.get("refined_selector").is_none());

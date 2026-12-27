@@ -9,6 +9,7 @@
 #include <TopoDS_Face.hxx>
 #include <TopoDS_Compound.hxx>
 #include <functional>
+#include <atomic>
 #include <algorithm>
 #include <cmath>
 #include <gp_Pln.hxx>
@@ -29,12 +30,16 @@ struct Shape {
   std::shared_ptr<const std::vector<TopoDS_Shape>> strictMembers;
 };
 using Data = std::vector<double>;
-Data meshSample(const TopoDS_Shape &, const Data &);
+Data meshSample(const TopoDS_Shape &, const Data &, std::atomic<size_t> *remaining = nullptr,
+                bool indexed = false);
 TopoDS_Edge splineEdge(const Data &, size_t &, const gp_Pnt &, const Policy &);
 TopoDS_Face splineProfile(const Data &, const Policy &);
 TopoDS_Shape functionSurface(const Data &, const Policy &);
-Data readReference(Shape &, const char *, bool);
-Data referenceMember(const Shape &, double, Shape &);
+Data exactBounds(const TopoDS_Shape &, const Policy &);
+Data productTree(const char *);
+Data readNode(Shape &, const char *, const Data &);
+Data readReference(Shape &, const char *, bool, bool profile);
+Data referenceMember(const Shape &, double, Shape &, bool local = false, bool definition = true);
 
 // The numeric values are part of forge_v2. Diagnostics never control dispatch.
 enum class Status : unsigned {
@@ -111,7 +116,7 @@ TopoDS_Shape loftRegions(const std::vector<TopoDS_Face> &, bool ruled,
                          double loops, const Policy &);
 void requireBoolean(const BRepAlgoAPI_Algo &, Shape *result = nullptr);
 void validateTopology(const TopoDS_Shape &, int unique);
-Data summary(const TopoDS_Shape &, bool deep, const Policy &, bool detailed);
+Data summary(const TopoDS_Shape &, bool deep, const Policy &, bool detailed, bool profile=false);
 Data edges(const Shape &, const Policy &);
 Data faceInfo(const TopoDS_Shape &, const Policy &);
 Data equivalent(const TopoDS_Shape &, const Data &, const Policy &);

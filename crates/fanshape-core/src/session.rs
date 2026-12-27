@@ -117,6 +117,11 @@ impl<B: Backend> Session<B> {
                 "use code/file, numeric set or patch with base_revision; see topic=parameters",
             )
             .and_then(|a| self.eval(a)),
+            "preview" => parse(
+                arguments,
+                "use STEP/STP/BREP file and PNG out; see topic=views",
+            )
+            .and_then(|args| self.preview_cad(args)),
             "inspect" => {
                 let hint = crate::Query::hint(arguments["query"]["kind"].as_str());
                 parse(arguments, hint).and_then(|a| self.inspect(a))
@@ -157,5 +162,73 @@ impl<B: Backend> Session<B> {
         let err = Error::new("E_REVISION", format!("expected revision {base}, active revision {}", self.revision))
             .with_suggestion("inspect the active design (query kind=source for a declaration) before editing or exporting; do not blindly retry");
         Some(json!({"error":err,"base_revision":base}))
+    }
+}
+
+#[derive(serde::Serialize, Deserialize, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct CadPreview {
+    #[serde(default)]
+    pub(crate) redraw: bool,
+    #[serde(default)]
+    pub(crate) quick: bool,
+    #[serde(default)]
+    pub(crate) node: Vec<u32>,
+    pub(crate) file: PathBuf,
+    pub(crate) out: PathBuf,
+    pub(crate) sha256: Option<String>,
+    #[serde(default)]
+    no_overwrite: bool,
+    #[serde(default)]
+    pub(crate) selection: Vec<String>,
+    pub(crate) preview: Option<Box<crate::Preview>>,
+    pub(crate) size: usize,
+    pub(crate) view: String,
+}
+impl<B: Backend> Session<B> {
+    fn preview_cad(&mut self, mut args: CadPreview) -> Result<Json> {
+        if ext(&args.out) != "png" || !matches!(ext(&args.file).as_str(), "step" | "stp" | "brep") {
+            return Err(invalid(
+                "preview requires STEP/STP/BREP input and PNG output",
+            ));
+        }
+        export::validate_targets(&[args.file.clone(), args.out.clone()], None, None)?;
+        if args
+            .file
+            .canonicalize()
+            .ok()
+            .is_some_and(|src| args.out.canonicalize().ok().as_ref() == Some(&src))
+        {
+            return Err(invalid("preview output aliases the CAD input"));
+        }
+        let options = export::Options::new(
+            None,
+            Some(args.view.clone()),
+            args.preview.take(),
+            Some(args.size),
+            std::slice::from_ref(&args.out),
+            false,
+            args.no_overwrite,
+        )?;
+        args.preview = options.preview;
+        let out = args.out.clone();
+        let no_overwrite = args.no_overwrite;
+        let failed = |e: std::io::Error| Error::new("E_EXPORT", e.to_string());
+        let tmp = tempfile::Builder::new()
+            .suffix(".png")
+            .tempfile_in(out.parent().unwrap_or(Path::new(".")))
+            .map_err(failed)?
+            .into_temp_path();
+        args.out = tmp.to_owned();
+        let mut report = self
+            .backend
+            .request(Request::Preview(Box::new(args)))?
+            .report()?;
+        if report["verified"] != false || report["meshed"].as_u64().is_none_or(|n| n == 0) {
+            return Err(Response::mismatch());
+        }
+        publish_file(tmp, &out, no_overwrite).map_err(failed)?;
+        report["out"] = json!(out);
+        Ok(report)
     }
 }

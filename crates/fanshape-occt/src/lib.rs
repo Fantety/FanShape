@@ -229,28 +229,240 @@ impl Kernel for OcctKernel {
             .0
             .ok_or_else(|| format!("{name} returned no shape").into())
     }
+    fn reference_bounds(&self, s: &Shape) -> Result<[Point3; 2]> {
+        let d = self.data(Operation::ReferenceBounds, &[s], &[])?;
+        Ok([point(&d), point(&d[3..])])
+    }
+    fn exact_bounds(&self, s: &Shape) -> Result<[Point3; 2]> {
+        let d = self.data(Operation::ExactBounds, &[s], &[])?;
+        if d.len() != 6 || d.iter().any(|v| !v.is_finite()) {
+            return Err("invalid bounds".into());
+        }
+        Ok([point(&d), point(&d[3..])])
+    }
+    fn product_tree(&self, path: &Path) -> Result<Vec<ProductLink>> {
+        let (_, data) = self.call(Operation::ProductTree, &[], &[], Some(path), 0)?;
+        reference::tree(&data)
+    }
+    fn write_binary(&self, s: &Shape, path: &Path) -> Result<()> {
+        self.call(Operation::BinaryWrite, &[s], &[], Some(path), 0)
+            .map(drop)
+    }
+    fn catalog_view<'a>(
+        &self,
+        file: &'a ReferenceFile<Shape>,
+    ) -> Option<Box<dyn CatalogView + 'a>> {
+        self.frozen_catalog(&file.catalog)
+    }
+    fn mesh_worker(&self) -> Option<fn() -> Result<Self>> {
+        Some(Self::new)
+    }
+    fn read_binary(&self, path: &Path) -> Result<Shape> {
+        self.call(Operation::BinaryRead, &[], &[], Some(path), 0)?
+            .0
+            .ok_or_else(|| "empty binary shape".into())
+    }
+    fn local_member(
+        &self,
+        file: &ReferenceFile<Shape>,
+        index: u32,
+    ) -> Result<ReferenceMember<Shape>> {
+        let (shape, data) = self.call(
+            Operation::LocalMember,
+            &[&file.catalog],
+            &[index.into()],
+            None,
+            0,
+        )?;
+        reference::member(shape, &data)
+    }
     fn analyze(&self, s: &Shape, deep: bool) -> Result<ShapeSummary> {
         self.measure(s, deep).map(|r| r.0)
     }
     fn measure(&self, s: &Shape, deep: bool) -> Result<(ShapeSummary, MeasurementReport)> {
-        let d = self.data(Operation::Summary, &[s], &[deep as u8 as f64])?;
-        Ok((
-            ShapeSummary {
-                solids: d[0] as _,
-                volume: d[1],
-                area: d[2],
-                bbox: [point(&d[3..]), point(&d[6..])],
-                size: std::array::from_fn(|i| d[i + 6] - d[i + 3]),
-                centroid: point(&d[9..]),
-                faces: d[12] as _,
-                edges: d[13] as _,
+        if !deep && let Some(hit) = s.measurements(self).and_then(|c| c.get()) {
+            performance::add("measurement_reuses", 1.);
+            return Ok(hit.clone());
+        }
+
+        performance::add(if deep { "deep_checks" } else { "measurements" }, 1.);
+        let _timer = performance::span(if deep {
+            "deep_check_ms"
+        } else {
+            "measurement_ms"
+        });
+        let d = self.data(
+            Operation::Summary,
+            &[s],
+            &[deep as u8 as f64, f64::from(performance::enabled())],
+        )?;
+        let result = unpack_summary(&d)?;
+        if let Some(cell) = s.measurements(self) {
+            let _ = cell.set(result.clone());
+        }
+        Ok(result)
+    }
+    fn intersection_measures(
+        &self,
+        stock: &Shape,
+        tools: &[Shape],
+    ) -> Option<Vec<(ShapeSummary, MeasurementReport)>> {
+        if performance::jobs() == 1 || tools.len() < 2 {
+            return None;
+        }
+        let _timer = performance::span("pattern_overlap_ms");
+        performance::add("pattern_overlaps", tools.len() as f64);
+        let inputs = std::iter::once(stock).chain(tools).collect::<Vec<_>>();
+        let (_, data) = self
+            .call(
+                Operation::IntersectionMany,
+                &inputs,
+                &[performance::jobs() as f64],
+                None,
+                0,
+            )
+            .ok()?;
+        if data.len() != 18 * tools.len() || data.iter().any(|v| !v.is_finite()) {
+            return None;
+        }
+        data.as_chunks::<18>()
+            .0
+            .iter()
+            .map(|row| {
+                if row[0] == 17. {
+                    unpack_summary(&row[1..]).ok()
+                } else {
+                    None
+                }
+            })
+            .collect()
+    }
+    fn symmetry_checks(&self, s: &Shape, transforms: &[Isometry]) -> Vec<Result<bool>> {
+        let _timer = performance::span("symmetry_ms");
+        performance::add("symmetry_checks", transforms.len() as f64);
+        let serial = || {
+            transforms
+                .iter()
+                .map(|&t| self.equivalent(s, t, &[], &[]))
+                .collect()
+        };
+        if performance::jobs() == 1 || transforms.len() < 2 {
+            return serial();
+        }
+        let args = std::iter::once(performance::jobs() as f64)
+            .chain(transforms.iter().flatten().flatten().copied())
+            .collect::<Vec<_>>();
+        let Ok((_, data)) = self.call(
+            Operation::SymmetryMany,
+            &vec![s; transforms.len()],
+            &args,
+            None,
+            0,
+        ) else {
+            return serial();
+        };
+        if data.len() != transforms.len() * 2
+            || !data
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .all(|r| matches!(r, [1., 0.] | [1., 1.]))
+        {
+            return serial();
+        }
+        data.as_chunks::<2>()
+            .0
+            .iter()
+            .map(|r| Ok(r[1] == 1.))
+            .collect()
+    }
+    fn measure_many(&self, items: &[&Shape]) -> Vec<Result<(ShapeSummary, MeasurementReport)>> {
+        if items.len() < 2 || performance::jobs() == 1 {
+            return items.iter().map(|s| self.measure(s, true)).collect();
+        }
+        let _t = performance::span("deep_check_ms");
+        performance::add("deep_checks", items.len() as f64);
+        let args = [performance::jobs() as f64];
+        self.batch(Operation::MeasureMany, items, &args, unpack_summary, |s| {
+            self.measure(s, true)
+        })
+    }
+    fn mesh_pair(&self, shape: &Shape, settings: [MeshSettings; 2]) -> Option<[MeshSample; 2]> {
+        if performance::jobs() < 2 {
+            return None;
+        }
+        let args = settings.map(|s| {
+            [
+                s.deflection,
+                s.boundary_angle,
+                s.interior_angle,
+                s.triangle_limit as f64,
+                f64::from(s.shading),
+            ]
+        });
+        let _t = performance::span("mesh_ms");
+        let (None, data) = self
+            .call_buffer(Operation::MeshPair, &[shape], args.as_flattened(), None, 0)
+            .ok()?
+        else {
+            return None;
+        };
+        let (&count, rest) = data.as_slice().split_first()?;
+        let (a, b) = rest.split_at_checked(count as usize)?;
+        if count != a.len() as f64 || rest.iter().any(|x| !x.is_finite()) {
+            return None;
+        }
+        performance::add("mesh_pipelines", 1.);
+        performance::add("mesh_passes", 2.);
+        Some([
+            mesh::indexed(a, settings[0]).ok()?,
+            mesh::indexed(b, settings[1]).ok()?,
+        ])
+    }
+    fn mesh_many(&self, items: &[&Shape], settings: MeshSettings) -> Vec<Result<MeshSample>> {
+        if items.len() < 2 || performance::jobs() == 1 {
+            return items
+                .iter()
+                .map(|s| self.mesh_sample(s, settings))
+                .collect();
+        }
+        let _t = performance::span("mesh_ms");
+        performance::add("mesh_passes", items.len() as f64);
+        let args = [
+            performance::jobs() as f64,
+            settings.deflection,
+            settings.boundary_angle,
+            settings.interior_angle,
+            settings.triangle_limit as f64,
+            f64::from(settings.shading),
+            2., // face-local indexed protocol
+        ];
+        self.batch(
+            Operation::MeshMany,
+            items,
+            &args,
+            |d| {
+                if d == [-2.] {
+                    Err("unmeshed face (mesh_sample)".into())
+                } else if d == [-1.] {
+                    Err(KernelError::new(
+                        KernelErrorKind::Budget,
+                        "mesh batch reservation exceeded",
+                    ))
+                } else {
+                    mesh::indexed(
+                        d,
+                        MeshSettings {
+                            triangle_limit: settings
+                                .triangle_limit
+                                .saturating_mul(items.len() as u32),
+                            ..settings
+                        },
+                    )
+                }
             },
-            MeasurementReport {
-                volume_error: d[14],
-                area_error: d[15],
-                refinement_order: d[16] as u32,
-            },
-        ))
+            |s| self.mesh_sample(s, settings),
+        )
     }
     fn warnings(&self, s: &Shape) -> Vec<String> {
         s.warnings()
@@ -464,6 +676,34 @@ impl Kernel for OcctKernel {
         }
         Ok(edges)
     }
+    fn interference_many(&self, pairs: &[(&Shape, &Shape)]) -> Vec<Option<[f64; 3]>> {
+        if pairs.len() < 2 || performance::jobs() == 1 {
+            return Vec::new();
+        }
+        let input = pairs.iter().flat_map(|&(a, b)| [a, b]).collect::<Vec<_>>();
+        let Ok((None, data)) = self.call(
+            Operation::InterferenceMany,
+            &input,
+            &[performance::jobs() as f64],
+            None,
+            0,
+        ) else {
+            return Vec::new();
+        };
+        if data.len() != 4 * pairs.len() {
+            return Vec::new();
+        }
+        data.as_chunks::<4>()
+            .0
+            .iter()
+            .map(|&[len, d, v, err]| {
+                (len == 3.
+                    && [d, v, err].iter().all(|x| x.is_finite() && *x >= 0.)
+                    && err <= TOL.volume + TOL.relative * v)
+                    .then_some([d, v, err])
+            })
+            .collect()
+    }
     fn overlap(&self, a: &Shape, b: &Shape) -> Result<(f64, f64)> {
         let d = self.data(Operation::Overlap, &[a, b], &[])?;
         if d[0] < 0. || d[1] < 0. || d[1] > TOL.volume + TOL.relative * d[0] {
@@ -549,12 +789,17 @@ impl Kernel for OcctKernel {
             frames,
         })
     }
+    fn read_node(&self, path: &Path, ids: &[u32]) -> Result<ReferenceFile<Shape>> {
+        let args = ids.iter().map(|i| f64::from(*i)).collect::<Vec<_>>();
+        let (catalog, data) = self.call(Operation::ReadNode, &[], &args, Some(path), 0)?;
+        reference::file(catalog, &data)
+    }
     fn read_reference(&self, path: &Path, format: Format) -> Result<ReferenceFile<Shape>> {
         let step = matches!(format, Format::Step);
         let (catalog, data) = self.call(
             Operation::ReadReference,
             &[],
-            &[f64::from(step)],
+            &[f64::from(step), f64::from(performance::enabled())],
             Some(path),
             0,
         )?;
@@ -568,7 +813,7 @@ impl Kernel for OcctKernel {
         let (shape, data) = self.call(
             Operation::ReferenceMember,
             &[&file.catalog],
-            &[index.into()],
+            &[index.into(), 1.],
             None,
             0,
         )?;
@@ -612,9 +857,16 @@ impl Kernel for OcctKernel {
             settings.interior_angle,
             settings.triangle_limit as f64,
             f64::from(settings.shading),
+            performance::jobs() as f64,
+            2., // face-local indexed protocol
         ];
-        let data = self.data(Operation::MeshSample, &[s], &args)?;
-        mesh::decode(&data, settings)
+        let _t = performance::span("mesh_ms");
+        performance::add("mesh_passes", 1.);
+        let (shape, data) = self.call_buffer(Operation::MeshSample, &[s], &args, None, 0)?;
+        if shape.is_some() || data.as_slice().iter().any(|x| !x.is_finite()) {
+            return Err("invalid mesh sample response".into());
+        }
+        mesh::indexed(data.as_slice(), settings)
     }
     fn write(&self, s: &Shape, path: &Path, format: Format) -> Result<()> {
         self.call(
@@ -684,4 +936,83 @@ impl Kernel for OcctKernel {
 }
 fn point(d: &[f64]) -> Point3 {
     [d[0], d[1], d[2]]
+}
+
+fn unpack_summary(d: &[f64]) -> Result<(ShapeSummary, MeasurementReport)> {
+    if d.len() == 21 {
+        for (name, &value) in [
+            "topology_validation_ms",
+            "self_intersection_ms",
+            "bounds_ms",
+            "integration_ms",
+        ]
+        .into_iter()
+        .zip(&d[17..])
+        {
+            performance::add(name, value);
+        }
+    } else if d.len() != 17 {
+        return Err("invalid summary row".into());
+    }
+    Ok((
+        ShapeSummary {
+            solids: d[0] as _,
+            volume: d[1],
+            area: d[2],
+            bbox: [point(&d[3..]), point(&d[6..])],
+            size: std::array::from_fn(|i| d[i + 6] - d[i + 3]),
+            centroid: point(&d[9..]),
+            faces: d[12] as _,
+            edges: d[13] as _,
+        },
+        MeasurementReport {
+            volume_error: d[14],
+            area_error: d[15],
+            refinement_order: d[16] as u32,
+        },
+    ))
+}
+
+impl OcctKernel {
+    fn batch<T>(
+        &self,
+        op: Operation,
+        items: &[&Shape],
+        args: &[f64],
+        decode: impl Fn(&[f64]) -> Result<T>,
+        fallback: impl Fn(&Shape) -> Result<T>,
+    ) -> Vec<Result<T>> {
+        let Ok((None, data)) =
+            self.call_buffer(op, items, args, None, u32::from(performance::enabled()))
+        else {
+            return items.iter().map(|s| fallback(s)).collect();
+        };
+        let mut rest = data.as_slice();
+        let mut rows = Vec::with_capacity(items.len());
+        for shape in items {
+            let Some((&len, tail)) = rest.split_first() else {
+                break;
+            };
+            let Some((row, next)) = tail.split_at_checked(len as usize) else {
+                break;
+            };
+            if len != row.len() as f64 || row.iter().any(|x| !x.is_finite()) {
+                break;
+            }
+            rows.push(if row.is_empty() {
+                fallback(shape)
+            } else {
+                decode(row)
+            });
+            rest = next;
+        }
+        if rows.len() == items.len() && rest.is_empty() {
+            rows
+        } else {
+            items
+                .iter()
+                .map(|_| Err("invalid batch response".into()))
+                .collect()
+        }
+    }
 }

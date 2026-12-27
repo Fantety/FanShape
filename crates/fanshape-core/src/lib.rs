@@ -460,7 +460,9 @@ impl<K: Kernel> Engine<K> {
             Query::Assets { .. } | Query::AssetDiff { .. } => {
                 Err(invalid("use session for file comparisons"))
             }
-            Query::Reference(_) => Err(invalid("reference requires an external file")),
+            Query::Reference(_) | Query::Tree {} | Query::Node { .. } | Query::Batch { .. } => {
+                Err(invalid("reference/tree/batch requires an external file"))
+            }
             Query::Export(_) => Err(invalid("export checks require an external file")),
             Query::Trial { .. } => Err(invalid("trial requires a session with a committed design")),
             Query::Acceptance { checks } => {
@@ -777,3 +779,5 @@ impl<K: Kernel> Engine<K> {
         Ok(None)
     }
 }
+
+pub use fanshape_kernel::performance;

@@ -6,6 +6,22 @@
 
 For mixed topology use `{"kind":"reference","offset":0,"limit":8}`. Choose a verified occurrence by `query.member` (the `member` field **inside** this object), not `--member`. Use its `forge_script` for persistent reuse. Inspect definition-space interfaces before placement. Compare `assets` and `asset_diff` before explicitly approving any change of pinned file, member or digest. Layout previews are not exact validation.
 
+## Large CAD workflow
+
+Use a private writable project directory, outside the Skill and outputs. The optional `--cad-cache` stores derived CAD data, including geometry, not just filenames. Reuse it for this project's inspect, preview and pinned external assets in eval/export. Do not exchange caches with untrusted parties, include them in deliverables, or confuse them with `--cache` for layout. Deleting this directory when not in use only loses acceleration. File bytes are rehashed on each request. For native projects, PNG and FScene reuse meshes keyed by the validated local B-Rep, not the part name or placement. Rebuilding the design and its pinned dependencies is still required. Pin `--sha256` from the first response to reject an intervening edit.
+
+```sh
+fanshape eval --code 'part pin=cyl(3,12)' --out sample.step --no-overwrite --json
+fanshape inspect sample.step --query '{"kind":"tree"}' --cad-cache cad-cache --profile --json
+fanshape preview sample.step --cad-cache cad-cache --view iso --out sample.png --no-overwrite --profile --json
+fanshape inspect sample.step --cad-cache cad-cache --query '{"kind":"batch","queries":[{"kind":"tree"},{"kind":"reference","member":1,"detail":{"kind":"features"}},{"kind":"reference","member":1,"detail":{"kind":"faces"}}]}' --json
+```
+
+- `tree` reads STEP product names and source paths only. For a chosen `nodes[].path`, pass the actual numbers to `{"kind":"node","path":[12,54],"reference":{"member":1,"verify":true}}` or `preview --node 12/54`. A node may contain many bodies; its unchecked default page and its local numbers do not identify global members. Never guess correspondence. Use full `reference` for persistent selectors. `batch` accepts up to 64 tree, node and reference queries; repeated queries on a path share one catalog. Omit the node’s `reference` object for an unchecked page, or set `verify` explicitly inside it. Check each result and each member's status separately.
+- For STEP/STP/BREP use `--selection member_1` (repeatable), or `--preview '{"isolate":["member_1"],"markers":[[0,0,0]]}'`. The view options are the same as for design PNGs. `total` counts transferred members; `selected` is after selection/visibility. Check `complete`, `meshed`, `unverified`, `failures` (member/path/reason), and `quality` including `met_target` and `warnings`. A partial preview may exit successfully. Even a complete PNG is **not** validation; never use it to accept a part, a clearance or an export.
+- The default target is 0.05 mm. Only for an explicitly requested rough look, `fanshape preview sample.step --quick --out rough.png --cad-cache cad-cache --json` uses a separate single-pass 0.5 mm display cache. Remove `--quick` for a fine render. Neither mode certifies the input.
+- `--jobs 1` gives a serial comparison. The default is bounded by logical CPUs and the memory budget. `--profile --json` records wall time, actual computations, cache hits, and worker peak RSS where available. A raster hit reuses an identical camera, not a fresh redraw. Add `--redraw` to preview to bypass only the PNG cache; `mesh_restore_ms` is elapsed time, while `cache_read_ms` adds up work across threads. `worker_average_cores` is summed worker CPU time divided by worker elapsed time, not the requested thread count. See `fanshape spec --topic reference`.
+
 ## Check written files
 
 Use fresh output paths in existing directories. `export SOURCE --out part.step --out part.brep --no-overwrite --json` rebuilds from the saved file. Use `--no-overwrite` on `eval` too: it protects each `--out` and `--save` independently; otherwise files may be replaced. Use distinct paths outside cache and bundle directories. Check `exports` and `failures` before retrying only failed targets from the newly saved source. `--part` or repeated `--selection` filters geometry, never the editable source. Match the same selection on readback. Use `export SOURCE --bundle NEW_DIR --json` for locked dependencies and reopen `NEW_DIR/main.iforge` after moving the directory.

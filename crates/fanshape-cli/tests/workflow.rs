@@ -18,6 +18,8 @@ fn cli_command() -> Command {
 }
 #[path = "workflow/assets.rs"]
 mod assets;
+#[path = "workflow/cad_pipeline.rs"]
+mod cad_pipeline;
 #[path = "workflow/export.rs"]
 mod export;
 #[path = "workflow/patch.rs"]
@@ -120,7 +122,9 @@ fn discover_cli_guides_before_loading_a_design() {
         String::from_utf8(out.stdout).unwrap().replace("\r\n", "\n")
     };
     let help = cli(&["--help"]);
-    for command in ["doctor", "spec", "eval", "inspect", "lint", "export"] {
+    for command in [
+        "doctor", "spec", "eval", "inspect", "lint", "export", "preview",
+    ] {
         let detail = cli(&[command, "--help"]);
         let summary = detail.lines().next().unwrap();
         assert!(!summary.is_empty() && help.contains(summary), "{detail}");
@@ -374,7 +378,7 @@ fn advertised_queries_work_and_report_their_scope() {
         .join("\n");
     let src = include_str!("../../../examples/indexing-lever.iforge");
     let build = m.call("eval", json!({"code":src}));
-    assert_eq!(build["valid"], true);
+    assert_eq!(build["valid"], true, "{build}");
     for args in [
         json!({"part":"stop","query":{"kind":"faces"}}),
         json!({"part":"stop","query":{"kind":"edges"}}),

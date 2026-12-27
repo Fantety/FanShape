@@ -83,6 +83,9 @@ catalog! {
     Acceptance => "acceptance", Design, ACCEPTANCE;
     Trial => "trial", Design, TRIAL;
     Lighten => "lighten", Design, GENERAL;
+    Tree => "tree", External, REFERENCE;
+    Node => "node", External, REFERENCE;
+    Batch => "batch", External, REFERENCE;
 }
 
 impl Query {

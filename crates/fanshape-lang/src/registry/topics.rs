@@ -132,7 +132,9 @@ For a single sweep (optional move/rotate/align) use part or instance, world coor
     Topic {
         name: "reference",
         summary: "Page external CAD occurrences and compare aligned parts, instances or digest-pinned STEP/BREP members read-only.",
-        details: r#"File and occurrence storage use resource budgets, hierarchy depth 32, 50000 topology visits/member. Only transferred geometry: check asset.roots/transferred. path=child indices, name optional, location=accumulated 3x4 matrix. Bounds already in file space. Offset starts at 0; limit defaults to 8, max 16 (64 with verify=false). Follow next_offset with the returned asset.sha256.
+        details: r#"Large STEP: inspect with {kind:tree} first (source product links only, no geometry). Use {kind:node,path:[root_label,usage_label,...],reference?:{member?,verify?,detail?}} or preview --node ROOT/USAGE/... for targeted transfer. Omitting the reference object requests an unchecked node page; set verify explicitly inside reference. Their member numbers are local; only full reference results give asset() selectors. Do not infer occurrence numbers from source paths.
+Use {kind:batch,queries:[{kind:tree},{kind:reference,...},...]} for 1..64 tree, node and reference queries in one snapshot. Results and errors stay in request order. Optional --cad-cache DIR is a private writable project cache for tree, reference, preview, pinned CAD assets and definition-local display meshes in eval/export. Distinct from layout --cache; never substitute display for delivery checks. --profile --json includes phases; --jobs 1 is serial.
+File and occurrence storage use resource budgets, hierarchy depth 32, 50000 topology visits/member. Only transferred geometry: check asset.roots/transferred. path=child indices, name optional, location=accumulated 3x4 matrix. Bounds already in file space. Offset starts at 0; limit defaults to 8, max 16 (64 with verify=false). Follow next_offset with the returned asset.sha256.
 Use query.member instead of pagination; 1-based occurrence IDs. Optional detail: one shape query from topic=inspection. Check members[].status: verified (default deep check), unchecked, reference_only (e.g. shell), unavailable (see error). No aggregate certification.
 2..16 unique IDs, up to 4 files/256 MiB total. Use active part or solved instance, or file + SHA-256 + reference member (revalidated). Optional to and from frames: origin in mm, optional perpendicular u,v triples. Apply to * inverse(from) to existing world/file coordinates, identity defaults. No scale, reflection or auto-flip.
 Omit pairs for all; max 64. Check state, distance, closest (one witness pair, not penetration depth), common_volume, volume_error and meets_clearance. Penetration fails, contact meets zero only. Null = unresolved (uncertain, failed or within length_tolerance of a positive threshold). keepout_bbox is the bounding box expanded by clearance, not proof. Fixed poses only. No imports, commits or export changes."#,
@@ -155,7 +157,8 @@ Omit pairs for all; max 64. Check state, distance, closest (one witness pair, no
     Topic {
         name: "views",
         summary: "PNG camera, isolation, cutaways, markers and fixed-scale comparisons; .fscene handoff.",
-        details: r#"Orthographic direction points TOWARD the viewer. Optional up, not parallel; omit named view. For comparable keyframes use the same center (world mm), span (full image width in mm), direction and size. Otherwise fits each image. Use actual parameter edits for solved poses; offsets are visual translations only.
+        details: r#"preview FILE.step --cad-cache DIR --out preview.png --view iso --size 1024 --profile --json draws STEP/STP/BREP without a design. Use --selection member_N (repeatable) or --preview controls. Default 0.05 mm; optional --quick uses a separate, single-pass 0.5 mm display cache only. --redraw bypasses the final image cache while reusing geometry and meshes. Check complete, failures, meshed, unverified and quality.met_target; verified is always false. No valid drawable object is an error. See topic=reference for source nodes.
+Orthographic direction points TOWARD the viewer. Optional up, not parallel; omit named view. For comparable keyframes use the same center (world mm), span (full image width in mm), direction and size. Otherwise fits each image. Use actual parameter edits for solved poses; offsets are visual translations only.
 Use hide OR isolate with arrays of visible names. ghost blends only the nearest ghost surface. colors maps names to RGB bytes; offsets maps names to xyz mm. clip:{"normal":[0,1,0],"offset":0} keeps dot(unit(normal),p)<=offset, no caps. markers: up to 64 world points overlaid even if occluded. Use section, distance or interference for actual evidence.
 .fscene is a derived JSON scene: world-space triangles, RGB, object-to-world frames and declared relationships. Optional normals[i][j] is the world-space unit normal at triangles[i][j]; preserve distinct normals across creases. Use flat facets if absent. Do NOT reapply transforms. Not editable or validated B-Rep. See topic=export for file checks."#,
     },
@@ -204,7 +207,8 @@ inspect clearance-route.iforge --part track --query '{"kind":"path","min_radius"
 Use --query '{"kind":"path","name":"route"}' for the centerline alone."#
         }
         "reference" => {
-            r#"inspect a.step --query '{"kind":"reference","offset":0,"limit":8,"verify":false}' --json
+            r#"inspect a.step --query '{"kind":"tree"}' --cad-cache cad-cache --profile --json
+inspect a.step --query '{"kind":"reference","offset":0,"limit":8,"verify":false}' --json
 inspect a.step --sha256 '<digest>' --query '{"kind":"reference","member":1,"detail":{"kind":"faces"}}' --json
 Use --sha256 to pin each page. Set member in the query instead of --member.
 inspect design.iforge --query '{"kind":"compare","objects":[{"id":"a","part":"body"},{"id":"b","file":"a.step","sha256":"<digest>","member":1,"to":{"origin":[0,0,10]}}],"pairs":[["a","b"]],"clearance":0.5}' --json (omit design.iforge for files only)."#

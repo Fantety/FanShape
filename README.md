@@ -53,6 +53,8 @@ Read `features[0].pitch` along the pattern’s `u` and `v` directions, not neces
 
 ## Skill guides
 
+**Large assemblies:** browse STEP product links with `inspect --query '{"kind":"tree"}'`, then use `preview` to render CAD directly. Reuse geometry and meshes with an explicit `--cad-cache` directory. Check missing members and mesh error separately from engineering validation. See the [CAD workflow](skills/fanshape/references/core/delivery.md).
+
 **Local parts libraries:** ask the agent to register a CAD folder or JSONL/CSV index once. New projects and chats using the same user profile can [find and verify components](skills/fanshape/references/core/parts.md) without copying the library or remembering its path.
 
 The [Skill](skills/fanshape/SKILL.md) loads guides by task. For a repository installation, copy the entire `skills/fanshape/` directory after the [four-platform CI sync](docs/Build.md#仓库-skill-同步), or [build from source](docs/Build.md#构建). Keep the matching `bin/<platform>/` runtime and executable permissions intact.

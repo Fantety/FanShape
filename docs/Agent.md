@@ -247,6 +247,23 @@ fanshape eval moved.iforge --asset-updates '{"pin":{"path":"new/rev2.step","sha2
 
 **轻量重开。** 正式 `eval` 指定 `cache` 为新目录，一次精确预处理保存版本化索引、各定义叶的独立 BREP、包围盒、接口、特征及两档网格。再用同一源码、缓存和 `--mode layout` 求布局，可调整只影响位姿的参数，按需加载 PNG 所选叶的预览网格。`profile.source_bytes_hashed` 是校验读取量，`cad_transfers=0` 表示不执行原始 CAD 转换。文件缺失可离线查看，见 `unavailable_sources`；摘要冲突、定义变化、索引或所需网格损坏时重新精确构建新缓存。结果永远 `verified=false`，不提交，不替换既有正式修订。后续 `inspect/export` 仍针对旧正式修订；要投影、测距、干涉或交换导出，必须去掉 `mode=layout`，用同一参数重新精确构建并通过验证。缓存和近似包络都不是设计源。
 
+## 大型装配浏览与预览
+
+首次查看 STEP/STP 只读产品目录，不要先导入整个装配。下例可用仓库样例在空目录下生成输入（从仓库根目录执行）。`--cad-cache` 指向项目专用、可信、可写的目录；不传则不跨进程保存模型数据。它不是 `eval --cache` 创建的只读布局快照，也不允许脱离源文件使用。
+
+```powershell
+fanshape export examples/plate.iforge --out sample.step --no-overwrite --json
+fanshape inspect sample.step --query '{"kind":"tree"}' --cad-cache cad-cache --profile --json
+fanshape preview sample.step --cad-cache cad-cache --view iso --size 1024 --out iso.png --no-overwrite --profile --json
+fanshape inspect sample.step --cad-cache cad-cache --query '{"kind":"batch","queries":[{"kind":"tree"},{"kind":"reference","member":1,"detail":{"kind":"features"}}]}' --profile --json
+fanshape preview sample.step --selection member_1 --cad-cache cad-cache --view front --out front.png --redraw --profile --json
+```
+
+- `tree` 的 `nodes[].path` 由根产品和逐层使用关系的 STEP 源标签组成，不是转换后的子项序号。把返回的整条路径传给 `{"kind":"node","path":[…],"reference":{"member":1,"verify":true}}`，或用 `/` 拼接为 `preview --node`。可按需转换；映射不可靠时尝试从全量转换绑定结果恢复。节点 `member` 只在该节点内有效，不能直接写成全局外部引用。后续调用传 `--sha256` 锁定文件摘要。
+- `batch` 支持同一文件的 1–64 个 `tree`、`node` 和 `reference` 请求。按输入顺序逐项检查 `results` 的 `error` 与成员 `status`；同一路径共享目录及已验证对象。`reference` 的首次未缓存访问需要转换完整文件，即使只取一件。BREP 可用 `reference` 和 `preview`，没有 STEP 源产品树。
+- `preview` 使用 `member_N` 名称，可重复 `--selection`，或经 `--preview` 传入相机、显隐、剖切、颜色、辅助显示和标记。`total` 是当前目录总数，`selected` 是筛选后的数量，`meshed` 是可绘制实例数。逐项查看 `failures`；没有可绘制对象时报错。即使 `complete=true` 也必须单独核对 `quality.met_target`，而且预览始终 `verified=false`，不能代替精确几何、干涉或交付检查。
+- 默认沿用 0.05 mm 目标和最多三轮加密。仅在用户明确需要粗览时使用 `--quick` 的单轮 0.5 mm 独立缓存。`--redraw` 跳过最终图片的读写，不跳过网格复用。`inspect/eval/export` 可复用兼容的精确几何或显示块，但工程计算仍执行验证；交付回读重新读取实际交付物。校验和用于发现损坏，不防恶意篡改。缓存包含模型数据，不要提交或随 Skill 发布。
+
 ## 外部 CAD 只读检查
 
 ```powershell
@@ -580,7 +597,9 @@ fanshape inspect changed.brep --against changed.iforge --query '{"kind":"export"
 
 ## 性能统计与增量复用
 
-仅排查耗时或做配对基准时启用：`fanshape eval examples/projected-cover.iforge --profile --json`、`fanshape export examples/plate.iforge --out plate.stl --profile --json`。计时只随本次调用返回，独立调用不共享热缓存。
+仅排查耗时或做配对基准时启用：`fanshape eval examples/projected-cover.iforge --profile --json`、`fanshape export examples/plate.iforge --out plate.stl --profile --json`。`inspect`、`preview` 也支持 `--profile --json`。计时只随本次调用返回。独立调用不共享进程内状态，只有显式指定同一 `--cad-cache` 才能复用项目块。用 `--jobs 1` 进行串行对照；默认按 CPU 和内存预算限制并发，`profile.jobs` 是上限，不是平均利用率。
+
+- `profile.wall_ms` 是 CLI 计时，`phases` 分列启动、文件快照、转换、验证、网格、渲染等已执行的阶段，以及命中和执行次数。`worker_peak_rss_bytes` 是工作进程峰值常驻内存；`worker_average_cores` 由工作进程 CPU 时间与耗时之比得到。多线程累计值及包含关系不能与总耗时相加。并行定义的验证耗时按批次均摊，不能当作各定义独立实测。见[基准方法](../benchmarks/README.md#全链路性能与质量矩阵)。
 
 - `profile.build_ms` 为工作进程内本次构建耗时，不含启动、通信和导出。`compile_ms`、`geometry_ms`、`sketch_solve_ms`、`assembly_solve_ms`、`placement_ms`、`validation_ms` 分列编译、几何、草图求解、装配求解、放置和最终深检；几何不重复计草图求解，但含特征内部检查。总耗时另含依赖处理等开销。
 - `profile.definitions` 按定义而非实例报告 `elapsed_ms` 和 `reason`：新增 `new_definition`、基准绑定变化 `bindings_changed`、求值后表达式变化 `expression_changed`、整件复用 `unchanged`。比较重建定义的 `reused_features/feature_count`，整件复用和仅位姿改变不计入重建复用率。

@@ -11,6 +11,7 @@ pub fn cross([x, y, z]: Vector3, [a, b, c]: Vector3) -> Vector3 {
 pub fn sub(a: Point3, b: Point3) -> Vector3 {
     std::array::from_fn(|i| a[i] - b[i])
 }
+#[inline]
 pub fn along(p: Point3, v: Vector3, t: f64) -> Point3 {
     std::array::from_fn(|i| p[i] + v[i] * t)
 }
@@ -91,9 +92,11 @@ impl Frame {
     pub fn normal(self) -> Vector3 {
         self.normal
     }
+    #[inline]
     pub fn direction(self, [x, y, z]: Vector3) -> Vector3 {
         std::array::from_fn(|i| x * self.u[i] + y * self.v[i] + z * self.normal[i])
     }
+    #[inline]
     pub fn transform(self, p: Point3) -> Point3 {
         along(self.origin, self.direction(p), 1.)
     }

@@ -223,6 +223,7 @@ pub enum Request {
         source: String,
         name: String,
     },
+    Preview(Box<super::CadPreview>),
     External {
         path: PathBuf,
         sha256: Option<String>,
@@ -279,6 +280,7 @@ impl Request {
                 Self::Prepare { .. }
                 | Self::Probe
                 | Self::Inspect { .. }
+                | Self::Preview(_)
                 | Self::External { .. }
                 | Self::Sketch { .. },
                 Response::Report(data),
@@ -310,6 +312,9 @@ impl<K: Kernel> Backend for Engine<K> {
                 files,
             } => crate::sketch::inspect(self.kernel.clone(), &source, &name, &files)
                 .map(Response::Report),
+            Request::Preview(args) => {
+                crate::external::preview(self.kernel.as_ref(), *args).map(Response::Report)
+            }
             Request::External {
                 path,
                 sha256,

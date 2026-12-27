@@ -1,11 +1,34 @@
 use super::*;
 pub(super) fn separated<T>(tools: &[T], bounds: impl Fn(&T) -> &[Point3; 2]) -> bool {
-    tools.iter().enumerate().all(|(i, tool)| {
-        let a = bounds(tool);
-        tools[..i].iter().all(|other| {
-            let b = bounds(other);
-            (0..3).any(|j| a[1][j] + k::TOL.length < b[0][j] || b[1][j] + k::TOL.length < a[0][j])
+    let mut boxes = tools.iter().map(bounds).collect::<Vec<_>>();
+    if boxes.len() < 2 {
+        return true;
+    }
+    // Sweep the widest center extent. Only disjoint projections can be
+    // discarded; every remaining pair still uses the original tolerance.
+    let axis = (0..3)
+        .max_by(|&a, &b| {
+            let span = |j: usize| {
+                let (lo, hi) = boxes
+                    .iter()
+                    .map(|p| p[0][j] + p[1][j])
+                    .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| {
+                        (lo.min(v), hi.max(v))
+                    });
+                hi - lo
+            };
+            span(a).total_cmp(&span(b))
         })
+        .unwrap();
+    boxes.sort_unstable_by(|a, b| a[0][axis].total_cmp(&b[0][axis]));
+    boxes.iter().enumerate().all(|(i, a)| {
+        boxes[i + 1..]
+            .iter()
+            .take_while(|b| b[0][axis] <= a[1][axis] + k::TOL.length)
+            .all(|b| {
+                (0..3)
+                    .any(|j| a[1][j] + k::TOL.length < b[0][j] || b[1][j] + k::TOL.length < a[0][j])
+            })
     })
 }
 impl<K: Kernel> Builder<'_, K> {
@@ -107,22 +130,58 @@ impl<K: Kernel> Builder<'_, K> {
         // semantics. Check each overlap against the uncut stock, then check
         // conservation and the absence of residual solids for the whole batch.
         let mut placed = Vec::with_capacity(total);
-        for d in offsets {
+        for &d in &offsets {
             for t in &tools.0 {
                 placed.push(self.translate(t, d)?);
             }
         }
         if b == Boolean::Cut && total > 1 {
-            let candidates = placed
-                .iter()
-                .map(|t| self.info(t))
-                .collect::<Result<Vec<_>>>()?;
+            let candidates = if let [tool] = tools.0.as_slice() {
+                // The same solid is translated, never rotated, scaled, or cut.
+                // Use the checked local integral and translate its *exact* box.
+                // This is only the separation test: each actual tool/stock
+                // intersection, conservation and residual check still follows.
+                let (local, report) = self.measured(tool)?;
+                let mut candidates = Vec::with_capacity(total);
+                for (i, d) in offsets.into_iter().enumerate() {
+                    if i > 0 {
+                        self.charge_measurement(&local)?;
+                    }
+                    let mut info = local.clone();
+                    info.bbox = info.bbox.map(|p| k::geometry::along(p, d, 1.));
+                    info.centroid = k::geometry::along(info.centroid, d, 1.);
+                    inspect::check_measurement(&info, &report)
+                        .map_err(|e| classified("E_MEASUREMENT", e))?;
+                    candidates.push(info);
+                }
+                candidates
+            } else {
+                placed
+                    .iter()
+                    .map(|t| self.info(t))
+                    .collect::<Result<Vec<_>>>()?
+            };
             if separated(&candidates, |s| &s.bbox) {
                 for chunk in placed.chunks(32) {
                     let mut expected = 0.;
-                    for tool in chunk {
-                        let overlap = self.op(Op::Boolean(Boolean::Intersect), &[&s, tool], 0)?;
-                        let amount = self.info(&overlap).map_err(|e| {
+                    let batch = self
+                        .kernel
+                        .intersection_measures(&s, chunk)
+                        .filter(|v| v.len() == chunk.len());
+                    for (i, tool) in chunk.iter().enumerate() {
+                        let amount = if let Some(entries) = &batch {
+                            self.charge(3)?;
+                            let (a, m) = &entries[i];
+                            self.charge_measurement(a)?;
+                            inspect::check_measurement(a, m)
+                                .map(|_| a.clone())
+                                .map_err(|e| classified("E_MEASUREMENT", e))
+                        } else {
+                            let overlap =
+                                self.op(Op::Boolean(Boolean::Intersect), &[&s, tool], 0)?;
+                            self.info(&overlap)
+                        }
+                        .map_err(|e| {
                             Error::new(
                                 "E_BOOLEAN_FAILED",
                                 format!("pattern tool overlap: {}", e.reason),

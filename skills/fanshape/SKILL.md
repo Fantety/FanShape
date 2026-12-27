@@ -55,6 +55,7 @@ fanshape inspect drilled.step --against drilled.iforge --json
 
 - Change independent numbers with `--set`; add declarations or append features with `--patch`. For replacements edit a copy of the full source. See [edits and error recovery](references/core/editing.md).
 - Read exit status and full-precision JSON. Check `valid` and `validation`. Recheck interfaces, poses and named `acceptance` requirements after edits. On readback `checks.summary_match` does not prove shape or intent. For critical deliveries request `material` and/or `interfaces`; require `verified` and `checks.evidence_match`.
+- Large STEP? Start with `inspect FILE.step --query '{"kind":"tree"}' --cad-cache DIR --json`. Use `preview FILE.step --out view.png --cad-cache DIR --json` for unverified display, never validation. Check omissions and mesh quality. See [large CAD workflow](references/core/delivery.md#large-cad-workflow).
 - Report assumptions, measured results, warnings and unverified requirements separately. Deliver only requested files. See [inspection and delivery](references/core/delivery.md) for external CAD, mesh checks, bundles and optional batch scripts.
 
 ## Look up only what you need

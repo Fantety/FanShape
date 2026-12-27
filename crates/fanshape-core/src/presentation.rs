@@ -40,6 +40,13 @@ struct Plane {
     offset: f64,
 }
 impl Preview {
+    pub(crate) fn custom_camera(&self) -> bool {
+        self.direction.is_some()
+    }
+    pub(crate) fn exploded(&self) -> bool {
+        self.explode.is_some()
+    }
+
     fn camera(&self) -> Result<Option<(P, P)>> {
         let Some(dir) = self.direction else {
             if self.up.is_some() {
@@ -218,7 +225,34 @@ impl Preview {
                 .map(|p| preview.ghost.iter().any(|n| crate::assets::matches(p.0, n)))
                 .collect(),
         };
-        fanshape_render::png_display(path, &layers, view, size, &display).map_err(error)
+        let budget = fanshape_lang::ResourceBudget::current();
+        let side = if view == "quad" && !self.custom_camera() {
+            size.div_ceil(2)
+        } else {
+            size
+        };
+        let planes = if display.ghost.contains(&true) { 2 } else { 1 };
+        budget.check(
+            "preview",
+            "sample buffers",
+            side * side * 4 * (20 * planes + 2),
+            budget.bytes() / 2,
+        )?;
+        budget.check(
+            "preview",
+            "occurrence index",
+            layers.len().saturating_mul(1088),
+            budget.bytes() / 8,
+        )?;
+        fanshape_render::png_display_bounded(
+            path,
+            &layers,
+            view,
+            size,
+            &display,
+            budget.bytes() / 8,
+        )
+        .map_err(error)
     }
 }
 impl<K: Kernel> Engine<K> {

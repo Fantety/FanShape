@@ -97,6 +97,11 @@ while ($frontier.Count) {
 if (!$seen['assets/examples/lighten-plate.iforge'] -or !$guide.Contains('lighten')) {
     throw 'Missing plate lightening workflow'
 }
+$delivery = Get-Content -LiteralPath "$root/references/core/delivery.md" -Raw -Encoding UTF8
+foreach ($token in '"kind":"tree"','"kind":"node"','"kind":"batch"','fanshape preview','--cad-cache','--jobs 1','--quick','--redraw','unverified','met_target') {
+    if (!$delivery.Contains($token)) { throw "Missing CAD preview workflow: $token" }
+}
+if (!$guide.Contains('--cad-cache')) { throw 'Missing large CAD entry point' }
 $catalog = 'references/domains/index.md'
 foreach ($entry in $catalog,'references/engineering/index.md') {
     if ($entry -cnotin $outgoing['SKILL.md']) { throw "Missing skill entry point: $entry" }

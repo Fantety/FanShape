@@ -164,6 +164,21 @@ try {
     # Replay the parts exercise in separate processes, never using the developer profile.
     $null = New-Item -ItemType Directory -Path 'demo-library','fresh-project'
     $null = Invoke-ForgeCheck @('eval','--code','part pin=cyl(3,12)','--out','demo-library/pin.step','--no-overwrite')
+    $treeQuery = '{"kind":"tree"}'
+    $batchQuery = '{"kind":"batch","queries":[{"kind":"reference","member":1,"detail":{"kind":"features"}},{"kind":"reference","member":1,"detail":{"kind":"faces"}}]}'
+    if ($windows -and ($PSVersionTable.PSVersion -lt [version]'7.3' -or $PSNativeCommandArgumentPassing -eq 'Legacy')) {
+        $treeQuery=$treeQuery.Replace('"','\"'); $batchQuery=$batchQuery.Replace('"','\"')
+    }
+    $tree=Invoke-ForgeCheck @('inspect','demo-library/pin.step','--query',$treeQuery,'--cad-cache','cad-cache','--profile')
+    $rough=Invoke-ForgeCheck @('preview','demo-library/pin.step','--view','iso','--quick','--out','pin-quick.png','--cad-cache','cad-cache','--profile','--jobs','1')
+    $display=Invoke-ForgeCheck @('preview','demo-library/pin.step','--view','iso','--out','pin-display.png','--cad-cache','cad-cache','--profile','--jobs','1')
+    $batch=Invoke-ForgeCheck @('inspect','demo-library/pin.step','--query',$batchQuery,'--cad-cache','cad-cache','--profile')
+    if ($rough.quality.target_mm -ne 0.5 -or $rough.verified -or $display.quality.target_mm -ne 0.05 -or !$display.profile.phases.mesh_passes -or
+        !$tree.total -or $tree.geometry_loaded -or !$display.complete -or $display.verified -or $display.unverified -ne 1 -or
+        $display.profile.jobs -ne 1 -or !$display.quality.triangles -or !(Test-Path -LiteralPath 'pin-display.png') -or
+        $batch.results.Count -ne 2 -or $batch.results[1].members[0].status -ne 'verified' -or $batch.profile.phases.deep_checks -ne 1) {
+        throw 'Large CAD tree, preview or exact batch regression'
+    }
     $added = Invoke-ForgeCheck @('library','add','demo-library','--id','demo')
     Push-Location -LiteralPath 'fresh-project'
     try {

@@ -1,7 +1,7 @@
 //! Independent delivery checks. Only the immutable snapshot reaches a reader.
 mod evidence;
 mod stl;
-use super::{Member, Snapshot, asset_error, eligible, pinned_copy};
+use super::{Member, Snapshot, asset_error, pinned_copy};
 use crate::{Engine, ExportCheck, ExportFormat, ValidatedSolid};
 use fanshape_kernel::{Format, Kernel, ShapeSummary, geometry::sub};
 use fanshape_lang::{Result, invalid};
@@ -212,31 +212,22 @@ fn exact<K: Kernel>(
     let mut readback = Vec::new();
     let mut failures = Vec::new();
     let mut budget_only = true;
-    for member in 1..=catalog.members {
-        let checked = k
-            .reference_member(&catalog, member)
-            .map_err(asset_error)
-            .and_then(|item| {
-                eligible(&item)?;
-                ValidatedSolid::check(k, item.shape, 0)
+    super::catalog::verify_delivery(k, &catalog, |member, checked| match checked {
+        Ok(s) => {
+            members.push(Member {
+                member,
+                summary: s.summary().clone(),
+                validation: s.report().clone(),
             });
-        match checked {
-            Ok(s) => {
-                members.push(Member {
-                    member,
-                    summary: s.summary().clone(),
-                    validation: s.report().clone(),
-                });
-                if enhanced {
-                    readback.push(s);
-                }
-            }
-            Err(e) => {
-                budget_only &= e.code == "E_BUDGET";
-                failures.push(json!({"member":member,"error":e}));
+            if enhanced {
+                readback.push(s);
             }
         }
-    }
+        Err(e) => {
+            budget_only &= e.code == "E_BUDGET";
+            failures.push(json!({"member":member,"error":e}));
+        }
+    })?;
     report["members"] = json!(members);
     if !failures.is_empty() {
         if budget_only {

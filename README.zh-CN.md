@@ -53,6 +53,8 @@ v0.4.0 的 CLI 会检查 GitHub 正式版并提醒 Agent，不会自动安装。
 
 ## Skill 指南
 
+**大型装配**：用 `inspect --query '{"kind":"tree"}'` 浏览 STEP 结构，用 `preview` 直接出图。显式指定 `--cad-cache` 可复用几何和网格。请核对缺件、网格误差并另做工程验证。见[大型装配浏览与预览](docs/Agent.md#大型装配浏览与预览)。
+
 **本地零件库**：告诉 Agent“为 FanShape 添加 `D:/CAD/Parts` 零件库”。在同一用户配置下，新项目和新对话可直接检索，无需重复提供路径。支持普通目录和 JSONL/CSV，注册不复制模型。见[检索、验证与打包](docs/Agent.md#本地零件库)。
 
 [Skill](skills/fanshape/SKILL.md) 按任务查阅资料。安装仓库版时，可在 [CI 同步四平台程序](docs/Build.md#仓库-skill-同步)后复制整个 `skills/fanshape/`，保留 `bin/<平台>/` 运行库和可执行权限，或[从源码构建完整 Skill](docs/Build.md#构建)。

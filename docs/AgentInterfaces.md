@@ -23,6 +23,7 @@ CLI 发现更新时通过 JSON 的 `update_available` 或文本模式的 stderr 
 | 复用候选 | `parts show` 核对产品与变体，`parts prepare` 验证明确选择；项目只引用显式文件和摘要 |
 | 建模、改参、增量编辑 | CLI `eval`、`--set` 或 `--patch`，用 `--save` 另存 |
 | 参考图还原 | `references/core/reconstruction.md`、本地 PNG、另存改参副本复测 |
+| 大型 CAD 浏览 | `inspect STEP --query` 使用 `tree/node/reference/batch`；`preview STEP/STP/BREP --out` 可用 `--cad-cache`，仅显示，不验收。见[工作流](Agent.md#大型装配浏览与预览) |
 | 局部检查 | 读项目文件、`inspect SOURCE --query`、`lint` |
 | 批量验收 | `inspect SOURCE --query` 传 `kind=acceptance`，对保存的候选逐一复查 |
 | 参数试算 | `inspect SOURCE --query` 传 `kind=trial`；选定后从原文件 `--set` 另存 |

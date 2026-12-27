@@ -28,6 +28,14 @@ struct Cli {
     /// Skip the cached GitHub release check (also FANSHAPE_NO_UPDATE_CHECK=1).
     #[arg(long, global = true)]
     no_update_check: bool,
+    /// Bound CPU parallelism (1 = serial; default limited by available CPUs and memory).
+    #[arg(long,global=true,value_parser=clap::value_parser!(u16).range(1..=256))]
+    jobs: Option<u16>,
+    /// Explicit writable CAD project cache. Separate from read-only layout mode.
+    #[arg(long, global = true)]
+    cad_cache: Option<PathBuf>,
+    #[arg(long, global = true, hide = true)]
+    worker_profile: bool,
     #[command(subcommand)]
     command: Command,
 }
@@ -68,6 +76,40 @@ enum Command {
     },
     /// Build and validate a complete design; optionally change parameters and save outputs.
     Eval(Box<EvalArgs>),
+    /// Draw STEP/STP/BREP directly. Display only: never an engineering validation.
+    Preview {
+        source: PathBuf,
+        /// STEP source path from tree, e.g. 25/47/43195. Members become node-local.
+        #[arg(long, value_delimiter = '/')]
+        node: Vec<u32>,
+        /// Destination PNG. Published atomically after rendering succeeds.
+        #[arg(long)]
+        out: PathBuf,
+        #[arg(long)]
+        no_overwrite: bool,
+        #[arg(long)]
+        sha256: Option<String>,
+        /// Reuse geometry and meshes, but bypass final PNG cache reads and writes.
+        #[arg(long)]
+        redraw: bool,
+        /// Explicit single-pass 0.5 mm display, never used for fine output or validation.
+        #[arg(long)]
+        quick: bool,
+        /// Repeat member_N to render only selected occurrences.
+        #[arg(long)]
+        selection: Vec<String>,
+        #[arg(long, default_value = "quad")]
+        view: String,
+        #[arg(long, default_value_t = 1024)]
+        size: usize,
+        /// JSON camera, visibility, colors, clipping, ghost, offsets and markers.
+        #[arg(long,value_parser=parse_preview)]
+        preview: Option<Value>,
+        #[arg(long, requires = "json")]
+        profile: bool,
+        #[arg(long)]
+        json: bool,
+    },
     /// Measure a design, inspect external CAD or verify a written STL/STEP/BREP.
     Inspect {
         /// .iforge, .step/.stp/.brep or binary .stl (kind=export). Omit only for file-to-file compare or reach.
@@ -90,6 +132,9 @@ enum Command {
         /// JSON object, e.g. '{"kind":"structure"}'. See spec --topic inspection for kinds.
         #[arg(long)]
         query: Option<String>,
+        /// Include phase timings, execution counts, memory and cache activity.
+        #[arg(long)]
+        profile: bool,
         /// Print full-precision JSON including measurements and query evidence.
         #[arg(long)]
         json: bool,
@@ -396,6 +441,16 @@ fn run(cmd: Command) -> Result<Option<(Value, bool)>, String> {
             return Ok(None);
         }
         Command::Eval(args) => args.run(&mut session)?,
+        Command::Preview {
+            source, node, out, no_overwrite, sha256, redraw, quick,
+            selection, view, size, preview, profile: _, json,
+        } => (
+            session.call("preview", json!({
+                "file":source, "node":node, "out":out, "no_overwrite":no_overwrite,
+                "sha256":sha256, "redraw":redraw, "quick":quick, "selection":selection,
+                "view":view, "size":size, "preview":preview
+            })), json
+        ),
         Command::Inspect {
             source,
             against,
@@ -404,6 +459,7 @@ fn run(cmd: Command) -> Result<Option<(Value, bool)>, String> {
             sha256,
             part,
             query,
+            profile: _,
             json,
         } => {
             let mut query = query
@@ -573,13 +629,17 @@ fn policy(path: Option<&std::path::Path>) -> Result<fanshape_lang::ResourceBudge
     Ok(b)
 }
 fn main() -> ExitCode {
+    let start = std::time::Instant::now();
     let wants_json = std::env::args_os().any(|s| s == "--json");
+    let wants_profile = std::env::args_os().any(|a| a == "--profile");
     let input_error = |reason: String| {
         if wants_json {
-            println!(
-                "{}",
-                json!({"error":fanshape_lang::invalid(reason),"revision":0,"state_changed":false})
-            );
+            let mut error =
+                json!({"error":fanshape_lang::invalid(reason),"revision":0,"state_changed":false});
+            if wants_profile {
+                error["profile"] = json!({"wall_ms":start.elapsed().as_secs_f64()*1000.,"phases":performance::take()});
+            }
+            println!("{error}");
         } else {
             eprintln!("{reason}");
         }
@@ -594,6 +654,30 @@ fn main() -> ExitCode {
         Ok(b) => b,
         Err(e) => return input_error(e),
     };
+    use fanshape_core::performance;
+    let profile = cli.worker_profile || wants_profile;
+    let cpus = std::thread::available_parallelism().map_or(1, usize::from);
+    let jobs = usize::from(cli.jobs.unwrap_or(16))
+        .min(cpus)
+        .min((budget.memory_mb / 128).max(1));
+    // Absolute, verbatim paths on Windows: a digest + a camera key can
+    // otherwise cross MAX_PATH inside the temporary-file rename operation.
+    let cache = match cli
+        .cad_cache
+        .map(|path| {
+            std::fs::create_dir_all(&path)?;
+            std::fs::canonicalize(path)
+        })
+        .transpose()
+    {
+        Ok(cache) => cache,
+        Err(e) => return input_error(format!("--cad-cache: {e}")),
+    };
+    performance::configure(performance::Options {
+        cache,
+        jobs,
+        profile,
+    });
     let check = if cli.no_update_check || matches!(cli.command, Command::Worker) {
         None
     } else {
@@ -622,6 +706,17 @@ fn main() -> ExitCode {
         result["error"]["suggestion"] = json!(
             "check exports and failures; retry failed paths only, using the saved .iforge revision or the same inputs and --set overrides in a new CLI call"
         );
+    }
+    if profile && result.is_object() {
+        result["profile"]["wall_ms"] = json!(start.elapsed().as_secs_f64() * 1000.);
+        result["profile"]["jobs"] = json!(jobs);
+        let mut phases = performance::take();
+        if let (Some(cpu), Some(elapsed)) = (phases.get("worker_cpu_ms"), phases.get("worker_ms"))
+            && *elapsed > 0.
+        {
+            phases.insert("worker_average_cores".into(), cpu / elapsed);
+        }
+        result["profile"]["phases"] = json!(phases);
     }
     if result["profile"].is_object() {
         result["profile"]["budget"] = json!(budget);

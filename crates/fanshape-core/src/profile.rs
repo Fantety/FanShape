@@ -69,6 +69,9 @@ pub(crate) struct Features {
     pub limit: usize,
 }
 impl Features {
+    pub(crate) fn len(&self) -> usize {
+        self.rows.len()
+    }
     pub fn record(
         &mut self,
         call: &fanshape_lang::Call,

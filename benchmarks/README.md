@@ -15,6 +15,26 @@
 - 文件交付另跑一次[万件网格](../examples/large-assembly.iforge)，检查区域和全局干涉候选、BOM、布局、局部网格复用、STEP/BREP 独立摘要匹配和末页、STL 连通分量、PNG、FScene、OBJ 和外部整组导入。另检查超过百万面的垫圈 STL 和超过 32 MiB 的 16000 件 FScene 转 OBJ，建议预留至少 1 GiB 临时磁盘空间。STL 预期为多分量告警，不能把它当作单个水密实体的通过证据。
 - [Windows x64 七次实测](assembly-windows-x64.json)记录本次默认预算的参考数据，已去除本机输出路径。测量期间工作区还有回归测试运行，耗时只作量级参考，不是跨机器性能门槛。规模样本不是件数上限。
 
+## 全链路性能与质量矩阵
+
+用 Release 版运行 [benchmark-pipeline.ps1](../scripts/benchmark-pipeline.ps1)。不传 `-Model` 不会读取外部模型。以下示例中的路径用自己的输入替换；`-Member` 是已确认可深检的 **reference 位置编号**，不是 `tree` 的产品标签或严格读回编号。
+
+```powershell
+cargo build --locked --release --offline
+./scripts/benchmark-pipeline.ps1 -Samples 7 -Jobs 1,0 -Cases native
+./scripts/benchmark-pipeline.ps1 -Samples 7 -Jobs 1,0 -Cases tree,cold,redraw,hot `
+  -Model 'D:\cad\assembly.step' -Member 11
+./scripts/benchmark-pipeline.ps1 -Samples 7 -Jobs 1,0 -Cases readback `
+  -ReadbackDirectory 'target/bench/assembly-<id>'
+```
+
+- `-Jobs 1,0` 分别测试单线程与自动并发。脚本中的 `0` 表示省略 CLI 的 `--jobs`；实际并发上限以每次回执为准。单独传 `-Jobs 0` 可只跑自动组。计时期间避免同时编译或跑其他负载。`native` 含旋转阵列、重复件、密集遮挡的不同定义、批量切除、曲面与结构分析。`readback` 需要 `all.step` 和 `all.brep`，使用独立交付检查，不以设计缓存替代。
+- 每个样本启动新进程，保留 OS 文件缓存。`tree` 单独测空目录与已建结构索引；`cold` 每轮使用全新的项目缓存，计入转换、缓存发布、网格、渲染和写图。外部模型的精确几何和网格只在本地保存；注意磁盘空间：约 124 MiB 的实测输入每轮约 1.5 GB，两个模式各七轮约需 21 GB，实际随几何复杂度变化。
+- 对已知“可以网格化但深检失败”的真实件，另传 `-Cases isolation -Model <路径> -Member <合格编号> -DisplayOnlyMember <不合格编号> -WarmCache <目录>`。该组在同一批查询中要求合格件保持 `verified`、不合格件得到 `E_INVALID_SOLID`，再强制重绘这两个实例，要求均可显示且没有工程通过标记。不要猜测编号，不要用 `tree` 标签替代。
+- `redraw` 预热后使用 `--redraw` 强制重画，分别测试四视图和选件，不允许命中最终 PNG。`hot` 的两项绘图必须命中最终图片，**不能视为切换视角耗时**；另测精确成员特征查询。可以用 `-WarmCache DIR` 指向已有可信缓存。各组预热不计样本。
+- `target/bench/pipeline-*/` 下逐次追加 `.jsonl`，每个场景完成后汇总 `report.json`。正式比较至少 7 次，报告中位数和最近秩 P95（7 次时为最大值）。`wall_ms` 是端到端耗时；`build_ms` 是构建阶段；`peak_bytes` 为工作进程峰值常驻内存；`cache_bytes` 是该场景最后使用的单个目录体积。`phases` 包括执行次数及缓存命中数等，未执行的阶段可能无字段。`mesh_task_ms` 累加各线程时间，`mesh_queue_ms` 和 `mesh_pipeline_ms` 是实际耗时，不要把包含关系或并行阶段相加。
+- 脚本比较不同轮次和并发模式的 PNG 字节摘要、网格质量及失败成员。`-ReferencePngDirectory DIR` 可额外对比目录中已有的同场景 `<case>.png`。预览默认精细目标 0.05 mm，不启用 `--quick`。`complete` 只表示当前选择与源根的覆盖，`quality.met_target` 是采样误差达标情况，`verified` 是工程验证状态，三者不能互相替代。预览允许报告缺件，不能据此签收工程交付。不要将私有输入、缓存、生成的图片或原始报告提交到 Git。
+
 ## 文件工作流与计时
 
 - 每次调用都启动新的 CLI，保留操作系统文件缓存。成功建模后用 `--save` 交替保存两个源文件，检查和改参读取上一次成功保存的源。失败不切换文件。`cliNewProcess` 单独计时，不保存源。

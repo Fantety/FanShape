@@ -46,6 +46,7 @@ pub(crate) fn identity() -> Frame {
 #[derive(Clone)]
 pub(super) struct Leaf<S> {
     pub local: Rc<Part<S>>,
+    pub display: Option<external::DisplayBlocks>,
     pub pose: Frame,
     pub definition: String,
     pub key: String,
@@ -55,6 +56,7 @@ impl<S: Clone> Leaf<S> {
     pub fn native(name: &str, part: &Rc<Part<S>>) -> Self {
         Self {
             local: part.clone(),
+            display: None,
             pose: identity(),
             definition: name.into(),
             key: format!("local:{name}"),
@@ -145,6 +147,7 @@ impl<'a, K: Kernel> Loader<'a, K> {
                     String::new(),
                     Leaf {
                         local: part.local.clone(),
+                        display: None,
                         pose: identity(),
                         definition: name.clone(),
                         key: id.clone(),
@@ -218,6 +221,7 @@ impl<'a, K: Kernel> Loader<'a, K> {
             report["transferred"] = json!(cat.file.transferred);
             report["aggregate_verified"] = json!(a.assembly);
             let range = a.member.map_or(1..=cat.file.members, |i| i..=i);
+            let mut definitions = BTreeMap::new();
             for i in range {
                 let timer = Timer::start(true);
                 let fresh = !cat.is_verified(i);
@@ -243,15 +247,38 @@ impl<'a, K: Kernel> Loader<'a, K> {
                     report["occurrence"] = json!(meta);
                     report["summary"] = json!(solid.summary());
                 }
-                let leaf = Leaf {
-                    local: Rc::new(Part {
+                let (solid, pose, id) = if a.assembly
+                    && let Some(local) = cat.local_verified(meta.definition)
+                {
+                    (
+                        local.clone(),
+                        cat.entry(k.as_ref(), i)?.pose()?,
+                        meta.definition,
+                    )
+                } else {
+                    (solid, identity(), i)
+                };
+                let local = definitions.entry(id).or_insert_with(|| {
+                    Rc::new(Part {
                         solid,
                         tags: Default::default(),
                         analysis: Default::default(),
-                    }),
-                    pose: identity(),
+                    })
+                });
+                let leaf = Leaf {
+                    local: local.clone(),
+                    display: if a.assembly {
+                        external::DisplayBlocks::new(hash, a.format(), id)
+                    } else if meta.definition != 0
+                        && meta.location == [[1., 0., 0., 0.], [0., 1., 0., 0.], [0., 0., 1., 0.]]
+                    {
+                        external::DisplayBlocks::new(hash, a.format(), meta.definition)
+                    } else {
+                        None
+                    },
+                    pose,
                     definition: format!("member_{i}"),
-                    key: format!("{}:{hash}:{i}", a.format()),
+                    key: format!("{}:{hash}:{}:{id}", a.format(), a.assembly),
                     source: json!({"kind":"cad","sha256":hash,"format":a.format(),"member":i,"path":meta.path,"name":meta.name}),
                 };
                 leaves.insert(path, leaf);

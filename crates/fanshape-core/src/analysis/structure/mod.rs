@@ -167,6 +167,7 @@ impl Graph {
         solid: &ValidatedSolid<K::Shape>,
         g: &Topology,
         f: &FeatureFacts,
+        scope: Option<Kind>,
     ) -> Result<Self> {
         let mut graph = Self {
             bbox: solid.summary().bbox,
@@ -189,9 +190,14 @@ impl Graph {
             }
         }
         let axes = cylinders::axes::analyze(&mut graph, g, f)?;
-        holes::analyze(&mut graph, g, f, &axes)?;
-        repeats::analyze(&mut graph, g, f, k, solid.shape())?;
-        symmetry::solid_seeds(&mut graph, g, solid.summary(), &axes)?;
+        if scope != Some(Kind::Coaxial) {
+            holes::analyze(&mut graph, g, f, &axes)?;
+        }
+        if !matches!(scope, Some(Kind::HoleSystem | Kind::Coaxial)) {
+            let _timer = crate::performance::span("repetition_analysis_ms");
+            repeats::analyze(&mut graph, g, f, k, solid.shape())?;
+            symmetry::solid_seeds(&mut graph, g, solid.summary(), &axes)?;
+        }
         graph
             .checks
             .resize_with(graph.transforms.len(), OnceCell::new);
@@ -221,28 +227,38 @@ impl Graph {
         });
         // Targeted queries should not have to repeat the first 32 checks or
         // stay unchecked forever when their transform falls outside that set.
-        self.transforms
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| id.is_none() || Some(*i) == selected)
+        let targets = (0..self.transforms.len())
+            .filter(|i| id.is_none() || Some(*i) == selected)
             .take(32)
-            .map(|(i, &t)| {
-                let check = self.checks[i].get_or_init(|| match k.equivalent(s, t, &[], &[]) {
-                    Ok(true) => Check {
-                        status: "verified",
-                        reason: None,
-                    },
-                    Ok(false) => Check {
-                        status: "rejected",
-                        reason: Some("residual material in directed differences".into()),
-                    },
-                    Err(e) => Check {
-                        status: "uncertain",
-                        reason: Some(e.to_string()),
-                    },
-                });
-                (i, check)
-            })
+            .collect::<Vec<_>>();
+        let missing = targets
+            .iter()
+            .copied()
+            .filter(|&i| self.checks[i].get().is_none())
+            .collect::<Vec<_>>();
+        let transforms = missing
+            .iter()
+            .map(|&i| self.transforms[i])
+            .collect::<Vec<_>>();
+        for (i, result) in missing.into_iter().zip(k.symmetry_checks(s, &transforms)) {
+            self.checks[i].get_or_init(|| match result {
+                Ok(true) => Check {
+                    status: "verified",
+                    reason: None,
+                },
+                Ok(false) => Check {
+                    status: "rejected",
+                    reason: Some("residual material in directed differences".into()),
+                },
+                Err(e) => Check {
+                    status: "uncertain",
+                    reason: Some(e.to_string()),
+                },
+            });
+        }
+        targets
+            .into_iter()
+            .map(|i| (i, self.checks[i].get().unwrap()))
             .collect()
     }
 }
@@ -295,12 +311,21 @@ pub(super) fn query<K: Kernel>(
     let graph = if only_wall {
         &empty
     } else {
-        if cache.structure.get().is_none() {
-            let _ = cache
-                .structure
-                .set(Graph::build(k, solid, g, cache.features.get().unwrap())?);
+        let slot = match filter {
+            Some(Kind::Coaxial) => &cache.axes,
+            Some(Kind::HoleSystem) => &cache.holes,
+            _ => &cache.structure,
+        };
+        if slot.get().is_none() {
+            let _ = slot.set(Graph::build(
+                k,
+                solid,
+                g,
+                cache.features.get().unwrap(),
+                filter,
+            )?);
         }
-        cache.structure.get().unwrap()
+        slot.get().unwrap()
     };
     let checks = graph.checks(
         k,

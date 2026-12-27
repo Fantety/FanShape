@@ -19,6 +19,8 @@ pub(crate) struct Cache {
     graph: OnceCell<Topology>,
     features: OnceCell<FeatureFacts>,
     structure: OnceCell<structure::Graph>,
+    axes: OnceCell<structure::Graph>,
+    holes: OnceCell<structure::Graph>,
     samples: OnceCell<structure::Samples>,
 }
 impl Cache {
@@ -28,6 +30,8 @@ impl Cache {
         solid: &ValidatedSolid<K::Shape>,
     ) -> Result<&Topology> {
         if self.graph.get().is_none() {
+            let _timer = crate::performance::span("topology_ms");
+            crate::performance::add("topology_queries", 1.);
             let graph = k.topology(solid.shape()).map_err(query_error)?;
             let _ = self.graph.set(graph);
         }
@@ -52,6 +56,8 @@ impl Cache {
             && !structure::wall_only(&q)
             && self.features.get().is_none()
         {
+            let _timer = crate::performance::span("recognition_ms");
+            crate::performance::add("recognitions", 1.);
             let _ = self.features.set(recognize(graph)?);
         }
         let mut report = match q {

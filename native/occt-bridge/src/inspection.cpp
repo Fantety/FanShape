@@ -1,3 +1,4 @@
+#include <chrono>
 #include "internal.hxx"
 #include <BOPAlgo_ArgumentAnalyzer.hxx>
 #include <BRepAdaptor_Curve.hxx>
@@ -106,14 +107,30 @@ void validateTopology(const TopoDS_Shape &s, int unique) {
     check(uses[i] == 2 || BRep_Tool::Degenerated(TopoDS::Edge(edges(i))),
           Status::Topology, "non-manifold edge");
 }
+Data exactBounds(const TopoDS_Shape &s, const Policy &policy) {
+  double x, y, z, u, v, w;
+  bounds(s, policy).Get(x, y, z, u, v, w);
+  return {x,y,z,u,v,w};
+}
 Data summary(const TopoDS_Shape &s, bool deep, const Policy &policy,
-             bool detailed) {
+             bool detailed, bool profile) {
+  using Clock=std::chrono::steady_clock;
+  auto start=profile ? Clock::now() : Clock::time_point{};
+  Data phases;
+  auto mark=[&]{
+    if (profile) {
+      auto now=Clock::now();
+      phases.push_back(std::chrono::duration<double,std::milli>(now-start).count());
+      start=now;
+    }
+  };
   auto solids = indexOf(s, TopAbs_SOLID);
   check(solids.Extent() > 0, Status::Topology, "no solid");
   validateTopology(s, solids.Extent());
   for (TopExp_Explorer it(s, TopAbs_SHELL); it.More(); it.Next())
     check(BRep_Tool::IsClosed(it.Current()), Status::Topology, "open shell");
   check(BRepCheck_Analyzer(s).IsValid(), "B-Rep validation failed");
+  mark();
   if (deep) {
     BOPAlgo_ArgumentAnalyzer analyzer;
     analyzer.SetShape1(s);
@@ -122,8 +139,10 @@ Data summary(const TopoDS_Shape &s, bool deep, const Policy &policy,
     check(!analyzer.HasFaulty() && !analyzer.HasErrors(), Status::Topology,
           "deep check failed: self-intersection or faulty shape");
   }
+  mark();
   double x, y, z, u, w, h;
   bounds(s, policy).Get(x, y, z, u, w, h);
+  mark();
   double boxVolume = (u - x) * (w - y) * (h - z);
   gp_Pnt ref((x + u) * 0.5, (y + w) * 0.5, (z + h) * 0.5);
   GProp_GProps v, a;
@@ -181,6 +200,8 @@ Data summary(const TopoDS_Shape &s, bool deep, const Policy &policy,
               double(indexOf(s, TopAbs_EDGE).Extent())};
   if (detailed)
     result.insert(result.end(), {ev, ea, double(order)});
+  mark();
+  result.insert(result.end(),phases.begin(),phases.end());
   return result;
 }
 Data edges(const Shape &shape, const Policy &policy) {
@@ -188,6 +209,13 @@ Data edges(const Shape &shape, const Policy &policy) {
   auto &s = shape.body;
   auto list = indexOf(s, TopAbs_EDGE);
   auto faces = indexOf(s, TopAbs_FACE);
+  std::vector<unsigned> edgeTags(list.Extent() + 1, 0);
+  for (const auto &entry : shape.tags) {
+    const int i = list.FindIndex(entry.first);
+    if (i) edgeTags[i] = entry.second;
+  }
+  std::vector<std::set<int>> rims(faces.Extent() + 1);
+  std::vector<bool> indexed(faces.Extent() + 1);
   std::vector<std::vector<int>> adjacent(list.Extent() + 1);
   for (int j = 1; j <= faces.Extent(); ++j) {
     auto perimeter = indexOf(faces(j), TopAbs_EDGE);
@@ -218,10 +246,7 @@ Data edges(const Shape &shape, const Policy &policy) {
     int rim = 0, adj = 0;
     gp_Vec normal;
     bool seam = false;
-    unsigned tag = 0;
-    for (auto &entry : shape.tags)
-      if (entry.first.IsSame(e))
-        tag = entry.second;
+    const unsigned tag = edgeTags[i];
     for (int j : adjacent[i]) {
       auto f = TopoDS::Face(faces(j));
       if (BRep_Tool::IsClosed(e, f))
@@ -242,7 +267,13 @@ Data edges(const Shape &shape, const Policy &policy) {
             1. - 0.5 * policy.direction * policy.direction)
           adj |= 4 << k;
       if (std::abs(dir.Z()) > 1. - 0.5 * policy.direction * policy.direction) {
-        bool outer = indexOf(BRepTools::OuterWire(f), TopAbs_EDGE).Contains(e);
+        if (!indexed[j]) {
+          const auto wire = indexOf(BRepTools::OuterWire(f), TopAbs_EDGE);
+          for (int k = 1; k <= wire.Extent(); ++k)
+            rims[j].insert(list.FindIndex(wire(k)));
+          indexed[j] = true;
+        }
+        const bool outer = rims[j].count(i) != 0;
         double z = surf.Plane().Location().Z();
         if (std::abs(z - box.CornerMax().Z()) < policy.length)
           rim = outer ? 1 : 2;

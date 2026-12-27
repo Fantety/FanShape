@@ -287,6 +287,15 @@ pub enum Query {
         #[serde(default)]
         hierarchical: bool,
     },
+    Tree {},
+    Node {
+        path: Vec<u32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        reference: Option<Reference>,
+    },
+    Batch {
+        queries: Vec<Json>,
+    },
     Reference(Reference),
     Compare(Compare),
     Reach(Reach),
@@ -745,6 +754,13 @@ impl FaceQuery {
         .matching(faces, path)
     }
     pub(crate) fn matching<'a>(self, faces: &'a [Face], path: &str) -> Result<Vec<&'a Face>> {
+        self.match_iter(faces.iter(), path)
+    }
+    pub(crate) fn match_iter<'a>(
+        self,
+        faces: impl Iterator<Item = &'a Face>,
+        path: &str,
+    ) -> Result<Vec<&'a Face>> {
         if self.axis.is_some() && self.normal.is_some() {
             return Err(invalid("use axis or normal"));
         }
@@ -755,7 +771,6 @@ impl FaceQuery {
         let axis = self.axis.map(Direction::unit).transpose()?;
         let near = |v: f64, target: f64| (v - target).abs() <= TOL.position(target);
         let matches: Vec<_> = faces
-            .iter()
             .filter(|f| {
                 self.surface.is_none_or(|kind| kind == f.kind)
                     && self
@@ -835,6 +850,9 @@ mod tests {
             json!({"kind":"definition","name":"stock","detail":{"kind":"edges"}}),
             json!({"kind":"bom"}),
             json!({"kind":"source","name":"plate","offset":123}),
+            json!({"kind":"node","path":[12,54]}),
+            json!({"kind":"tree"}),
+            json!({"kind":"batch","queries":[{"kind":"reference","member":1}]}),
             json!({"kind":"reference","member":1,"detail":{"kind":"faces"}}),
             json!({"kind":"compare","objects":[{"id":"a","part":"body","to":{"origin":[1,2,3]}}]}),
             json!({"kind":"reach","objects":[],"moving":["body"],"trajectory":{"type":"poses","poses":[{"origin":[0,0,0]}]}}),
