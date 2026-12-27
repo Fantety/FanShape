@@ -1,5 +1,6 @@
 mod isolation;
 mod obj;
+mod parts;
 use clap::{Parser, Subcommand};
 use fanshape_core::{
     Query, QueryScope,
@@ -28,6 +29,20 @@ struct Cli {
 }
 #[derive(Subcommand, Debug)]
 enum Command {
+    /// Register and manage optional local parts libraries across projects.
+    Library {
+        #[command(subcommand)]
+        action: parts::Library,
+        #[arg(long, global = true)]
+        json: bool,
+    },
+    /// Find existing components and prepare digest-pinned CAD references.
+    Parts {
+        #[command(subcommand)]
+        action: parts::Parts,
+        #[arg(long, global = true)]
+        json: bool,
+    },
     /// Stream a world-space .fscene into a new OBJ/MTL directory (no geometry rebuild).
     Obj {
         scene: PathBuf,
@@ -324,6 +339,8 @@ fn parse_set(s: &str) -> Result<(String, f64), String> {
 fn run(cmd: Command) -> Result<Option<(Value, bool)>, String> {
     let mut session = Session::new(Isolated::default());
     let (r, machine) = match cmd {
+        Command::Library { action, json } => (action.run().map_err(|e|e.to_string())?, json),
+        Command::Parts { action, json } => (action.run(&mut session).map_err(|e|e.to_string())?, json),
         Command::Worker => {
             // Keep the bounded parser depth independent of the platform main stack.
             let budget = fanshape_lang::ResourceBudget::current();
@@ -356,6 +373,7 @@ fn run(cmd: Command) -> Result<Option<(Value, bool)>, String> {
                         name => name,
                     };
                     probe["platform"] = json!(format!("{}-{arch}", std::env::consts::OS));
+                    probe["parts"] = parts::summary();
                     probe["isolated"] = json!(true);
                     probe["budget"] = json!(fanshape_lang::ResourceBudget::current());
                     probe
@@ -613,7 +631,10 @@ fn main() -> ExitCode {
         println!("{message}");
     } else if let Some(message) = text::measurement(&result) {
         println!("{message}");
-    } else if let Some(parts) = result["parts"].as_object() {
+    } else if let Some(parts) = result["parts"]
+        .as_object()
+        .filter(|_| result.get("kernel").is_none())
+    {
         println!("OK rev={} parts={}", result["revision"], parts.len());
         if let Some(a) = result.get("assembly") {
             println!(

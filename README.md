@@ -51,6 +51,8 @@ Read `features[0].pitch` along the pattern’s `u` and `v` directions, not neces
 
 ## Skill guides
 
+**Local parts libraries (source build):** ask the agent to register a CAD folder or JSONL/CSV index once. New projects and chats using the same user profile can [find and verify components](skills/fanshape/references/core/parts.md) without copying the library or remembering its path.
+
 The [Skill](skills/fanshape/SKILL.md) loads guides by task. For features not yet in v0.3.1, copy the entire `skills/fanshape/` directory after the [four-platform CI sync](docs/Build.md#仓库-skill-同步), or [build from source](docs/Build.md#构建). Keep the matching `bin/<platform>/` runtime and executable permissions intact.
 
 | Guide | What to do |

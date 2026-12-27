@@ -31,7 +31,7 @@ if ($Bundled) {
     }
 }
 foreach ($file in 'SKILL.md','agents/openai.yaml','references/core/editing.md','references/core/modeling.md','references/core/delivery.md',
-    'references/core/reconstruction.md','references/core/visual-review.md','references/core/quality.md',
+    'references/core/reconstruction.md','references/core/visual-review.md','references/core/quality.md','references/core/parts.md',
     'references/engineering/index.md','references/engineering/manufacturing/index.md','references/domains/index.md',
     'references/domains/frc-robotics/index.md','references/domains/enclosures/index.md',
     'assets/studies/port-fit.iforge','assets/studies/roller-gap.iforge',
@@ -43,6 +43,12 @@ $guide = Get-Content -LiteralPath "$root/SKILL.md" -Raw -Encoding UTF8
 if ($guide -cnotmatch '\A---\r?\nname: fanshape\r?\ndescription: [^\r\n]{1,1024}\r?\n---\r?\n' -or
     $guide -notmatch '--patch' -or $guide -notmatch '--against' -or $guide -notmatch 'FANSHAPE_CLI') { throw 'Invalid FanShape skill entry' }
 $ui = Get-Content -LiteralPath "$root/agents/openai.yaml" -Raw -Encoding UTF8
+$parts = Get-Content -LiteralPath "$root/references/core/parts.md" -Raw -Encoding UTF8
+foreach ($cmd in 'library add','library list','parts search','parts prepare','library remove') {
+    if (!$parts.Contains($cmd) -or ($cmd -notin 'parts prepare','library remove' -and !$guide.Contains($cmd))) {
+        throw "Missing local library workflow: $cmd"
+    }
+}
 if ($ui -cnotmatch '(?m)^  default_prompt: "[^"\r\n]*\$fanshape\b' -or $ui -match '(?m)^dependencies:') { throw 'Unexpected skill UI or dependencies' }
 $links = 0
 $outgoing = @{}

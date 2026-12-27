@@ -14,6 +14,12 @@ const TOPICS: &[Topic] = &[
             ? optional or alternative; | pipes a solid into a feature. For typed argument errors see error.argument (operation, parameter, expected, actual, example). Run doctor --json for the worker budget (default memory_mb=16384, timeout_ms=1800000); --budget FILE overrides those fields in the environment. For E_BUDGET check error.usage when present.",
     },
     Topic {
+        name: "parts",
+        summary: "Discover registered local CAD libraries and prepare existing parts for assembly.",
+        details: r#"Search before modeling purchased components: fanshape parts search "motor" --json (all enabled libraries). For exact identifiers use --vendor and --pn. Check sources, status, shared_path and multiple_models. Inspect metadata and package variants with parts show ID --json. Use parts prepare ID [--variant RELPATH] --json for STEP/STP/BREP. If selection_required, choose --member N or --assembly and pass --sha256 from asset.sha256. Only a top-level forge_script declares the confirmed selection; verify fit separately (topic=assets).
+With explicit user permission: library add PATH --json registers a directory or a UTF-8 JSONL/CSV index across projects. Verify with library list --json and a fresh search. See library --help for check, refresh, relocate, disable, enable, priority and remove. No network, model copies or implicit build dependencies. FANSHAPE_HOME overrides the user config directory."#,
+    },
+    Topic {
         name: "assets",
         summary: "Persistent digest-pinned CAD and project references, assemblies, BOM and portable bundles.",
         details: "",

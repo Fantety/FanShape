@@ -8,6 +8,7 @@ license.workspace=true
 fanshape-occt.workspace=true
 fanshape-core.workspace=true
 fanshape-lang.workspace=true
+fanshape-parts.workspace=true
 serde.workspace=true
 serde_json.workspace=true
 tempfile = "3"

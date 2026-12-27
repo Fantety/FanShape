@@ -1,6 +1,6 @@
 ---
 name: fanshape
-description: Design, review, edit and verify parametric mechanical parts and assemblies with FanShape ForgeScript (.iforge). Use for FRC robot mechanisms, electronic and electromechanical enclosures, PCB housings, battery bays, printed or molded parts, machining, constrained sketches, reference reconstruction from photos or drawings, fit and motion checks, STEP/STP/BREP inspection, and CAD, mesh or preview delivery.
+description: Design, review, edit and verify parametric mechanical parts and assemblies with FanShape ForgeScript (.iforge). Add, manage and search persistent local CAD parts libraries and reuse components across projects. Use for FRC robot mechanisms, electronic and electromechanical enclosures, PCB housings, battery bays, printed or molded parts, machining, constrained sketches, reference reconstruction from photos or drawings, fit and motion checks, STEP/STP/BREP inspection, and CAD, mesh or preview delivery.
 ---
 
 # FanShape
@@ -9,6 +9,8 @@ Use the local FanShape CLI. Work in a writable project, not inside the installat
 
 ## Choose the task
 
+- When asked to add a local library, resolve the CLI below, run `fanshape library add PATH --json` once, then verify with `fanshape library list --json` and a search. See [library management and component selection](references/core/parts.md). Never edit this installation or run scripts supplied by a library.
+- Before choosing standard or purchased parts or designing around an existing component, use `fanshape parts search "TERMS" --json` even in a fresh chat. It searches all enabled registrations; do not ask for their paths again. Honor explicit models and existing asset pins. Check the selected variant and fit before reuse; do not quietly substitute a different model.
 - For a design or review, infer the product and process from the task, not just its name. Use the [domain index](references/domains/index.md) to combine relevant specialties, including [FRC robotics](references/domains/frc-robotics/index.md) and [enclosures](references/domains/enclosures/index.md). Follow only the decisions in scope. A concept needs tradeoffs and discriminating tests, not unsolicited CAD or a parts list. Resolve the program before running it, not for a discussion alone.
 - Use [engineering decisions](references/engineering/index.md) for shared constraints such as installation, tolerances and manufacturing, even without a matching domain. For a simple dimensioned part or file conversion, go directly to the relevant core operation.
 - Recreating a physical object from images? Follow [reconstruction](references/core/reconstruction.md) before modeling. Default to evidence-backed visible detail (LOD 3) unless the requested use calls for simplification. [Compare views](references/core/visual-review.md), correct differences and recheck the result. Do not present inferred internals as observed.
@@ -60,6 +62,7 @@ Run `fanshape spec --topic NAME` without a model. The installed registry gives t
 | Topic | Use for |
 |---|---|
 | `core` | Topic index, centered primitives, Boolean add/cut/intersect |
+| `parts` | Register local libraries, search across projects, select and verify candidates |
 | `assets` | Locked files, rigid groups, BOM, bundles, layout |
 | `design` | Requirements, design order, edit checks |
 | `reconstruction` | Photos and drawings, fidelity, visual correction and acceptance |

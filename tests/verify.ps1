@@ -113,6 +113,8 @@ try {
         $oldEnvironment[$key] = [Environment]::GetEnvironmentVariable($key)
         [Environment]::SetEnvironmentVariable($key, $null)
     }
+    $oldEnvironment['FANSHAPE_HOME'] = $env:FANSHAPE_HOME
+    $env:FANSHAPE_HOME = Join-Path $work 'demo-profile'
     $env:PATH = if ($windows) { "$env:SystemRoot\System32;$env:SystemRoot" } else { '/usr/bin:/bin' }
     $version = & $exe --version
     if ($LASTEXITCODE -or $version -ne "fanshape $($manifest.version)") { throw "Unexpected CLI version: $version" }
@@ -140,6 +142,27 @@ try {
         $replicaGuide -notmatch '--preview' -or $replicaGuide -notmatch '--save trial.iforge') { throw 'Missing reconstruction guide' }
     $probe = Invoke-ForgeCheck @('doctor')
     if ($probe.platform -cne $manifest.platform -or !$probe.ok -or !$probe.isolated -or $probe.roundtrip.Count -ne 2) { throw 'Missing STEP/BREP readback' }
+    # Replay the parts exercise in separate processes, never using the developer profile.
+    $null = New-Item -ItemType Directory -Path 'demo-library','fresh-project'
+    $null = Invoke-ForgeCheck @('eval','--code','part pin=cyl(3,12)','--out','demo-library/pin.step','--no-overwrite')
+    $added = Invoke-ForgeCheck @('library','add','demo-library','--id','demo')
+    Push-Location -LiteralPath 'fresh-project'
+    try {
+        $list = Invoke-ForgeCheck @('library','list')
+        $found = Invoke-ForgeCheck @('parts','search','pin')
+        if ($probe.parts.registered -ne 0 -or !$added.changed -or $list.libraries.Count -ne 1 -or
+            $found.total -ne 1 -or $found.results[0].library -ne 'demo') { throw 'Library not discovered in a fresh project' }
+        $prepared = Invoke-ForgeCheck @('parts','prepare',$found.results[0].id)
+        if (!$prepared.forge_script -or $prepared.members[0].status -ne 'verified') { throw 'No verified pin' }
+        [IO.File]::WriteAllText((Join-Path $PWD 'demo.iforge'), ($prepared.forge_script + "`ninstance installed = place(component_1)"))
+        $portable = Invoke-ForgeCheck @('export','demo.iforge','--bundle','portable')
+        $null = Invoke-ForgeCheck @('library','remove','demo')
+        if (!(Test-Path -LiteralPath '../demo-library/pin.step')) { throw 'Removing library deleted the source' }
+        Rename-Item -LiteralPath '../demo-library' -NewName 'moved-demo-library'
+        $detached = Invoke-ForgeCheck @('eval','portable/main.iforge')
+        if (!$portable.bundle.verified -or !$detached.valid -or $detached.parts.installed.size[2] -ne 12) { throw 'Library bundle requires source' }
+    } finally { Pop-Location }
+    Write-Host 'PASS local library discovery, exact selection and detached project'
     $examples = @(Get-ChildItem -LiteralPath "$Package/$examplePath" -File -Filter '*.iforge')
     if ($examples.Count -ne @($manifest.files.path -like "$examplePath/*.iforge").Count) { throw 'Unexpected example set' }
     $exchangeChecks = 0

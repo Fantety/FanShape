@@ -16,6 +16,7 @@ serde = { version = "1", features = ["derive", "rc"] }
 serde_json = {version="1", features=["float_roundtrip"]}
 fanshape-kernel = {path="crates/fanshape-kernel"}
 fanshape-occt = {path="crates/fanshape-occt"}
+fanshape-parts = {path="crates/fanshape-parts"}
 
 [profile.release]
 strip = true

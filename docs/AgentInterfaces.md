@@ -17,6 +17,8 @@ Skill 是唯一的 Agent 接入方式。本地 CLI 提供建模、检查和导�
 | 任务 | Skill：本地文件工作流 |
 |---|---|
 | 发现能力 | `SKILL.md`、包内参考、`spec --topic` |
+| 添加与发现本地零件库 | 用户授权后 `library add`，独立进程 `library list`；选型前 `parts search` 联查启用的库 |
+| 复用候选 | `parts show` 核对产品与变体，`parts prepare` 验证明确选择；项目只引用显式文件和摘要 |
 | 建模、改参、增量编辑 | CLI `eval`、`--set` 或 `--patch`，用 `--save` 另存 |
 | 参考图还原 | `references/core/reconstruction.md`、本地 PNG、另存改参副本复测 |
 | 局部检查 | 读项目文件、`inspect SOURCE --query`、`lint` |
@@ -26,6 +28,8 @@ Skill 是唯一的 Agent 接入方式。本地 CLI 提供建模、检查和导�
 | 交付 | `--no-overwrite` 逐文件保护、`inspect --against` 独立回读摘要，`--query` 可选材料差与接口 |
 
 新增能力要说明如何发现、执行、验证和恢复。用 `--json` 读取未舍入的数值、警告和错误；保留原文件，另存新版本。交付部分失败时，逐项检查文件是否存在，从成功保存的源重试缺失的输出。
+
+`library` 的用户级注册表是显式配置，不是后台进程或会话记忆。它只服务于发现和选型；`eval`、`inspect` 和 `export` 不应根据库内容重新选型。支持同一配置目录下多个会话和项目，禁止随包携带用户库、路径及缓存。见[本地零件库](Agent.md#本地零件库)。
 
 ## 分发与验收
 
