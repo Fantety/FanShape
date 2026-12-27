@@ -1,6 +1,5 @@
 use super::*;
 use crate::{Query, QueryScope};
-use fanshape_lang::spec;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -10,7 +9,6 @@ pub(super) struct Inspect {
     file: Option<PathBuf>,
     sha256: Option<String>,
     member: Option<u32>,
-    topic: Option<String>,
     #[serde(default, deserialize_with = "parse_query")]
     query: Option<Query>,
     #[serde(default)]
@@ -32,7 +30,6 @@ impl<B: Backend> Session<B> {
             file,
             sha256,
             member,
-            topic,
             query,
             lint,
         } = args;
@@ -40,7 +37,6 @@ impl<B: Backend> Session<B> {
         if let Some(names) = &selection
             && (part.is_some()
                 || file.is_some()
-                || topic.is_some()
                 || names.is_empty()
                 || names.len() > 256
                 || !matches!(scope, None | Some(QueryScope::Selection)))
@@ -51,7 +47,7 @@ impl<B: Backend> Session<B> {
         }
         let selection = selection.unwrap_or_default();
         if scope == Some(QueryScope::Project) {
-            if part.is_some() || lint || topic.is_some() || member.is_some() || sha256.is_some() {
+            if part.is_some() || lint || member.is_some() || sha256.is_some() {
                 return Err(invalid("asset query takes only a project file"));
             }
             let (src, diff) = match query.unwrap() {
@@ -83,7 +79,6 @@ impl<B: Backend> Session<B> {
         }
         if let Some(path) = file {
             if part.is_some()
-                || topic.is_some()
                 || lint
                 || !matches!(scope, None | Some(QueryScope::Shape | QueryScope::External))
             {
@@ -121,18 +116,6 @@ impl<B: Backend> Session<B> {
         }
         if sha256.is_some() || member.is_some() {
             return Err(invalid("member and sha256 require an external file"));
-        }
-        if let Some(t) = topic {
-            if query.is_some() || lint || part.is_some() {
-                return Err(invalid("use topic alone").with_suggestion(
-                    "request documentation separately from model queries, lint and part filters",
-                ));
-            }
-            let guide = spec(&t).ok_or_else(|| {
-                invalid("unknown spec topic")
-                    .with_suggestion("use inspect with topic=core for the topic index")
-            })?;
-            return Ok(json!({"spec":guide}));
         }
         if let Some(Query::Trial { candidates, checks }) = query {
             if lint || part.is_some() {

@@ -3,7 +3,7 @@ use super::*;
 #[test]
 fn exported_stl_step_and_brep_are_checked_from_written_bytes() {
     let dir = tempfile::tempdir().unwrap();
-    let mut m = Mcp::new(dir.path());
+    let mut m = TestSession::new(dir.path());
     let built = m.call("eval", json!({"code":"part body=box(10,8,3)"}));
     let revision = built["revision"].clone();
     let exported = m.call(
@@ -42,7 +42,7 @@ fn exported_stl_step_and_brep_are_checked_from_written_bytes() {
 #[test]
 fn export_check_reports_corrupt_files_without_touching_the_design() {
     let dir = tempfile::tempdir().unwrap();
-    let mut m = Mcp::new(dir.path());
+    let mut m = TestSession::new(dir.path());
     let built = m.call("eval", json!({"code":"part body=box(10,8,3)"}));
     let revision = built["revision"].clone();
     m.call("export", json!({"paths":["body.stl","body.step"]}));
@@ -89,7 +89,7 @@ fn export_check_reports_corrupt_files_without_touching_the_design() {
 #[test]
 fn export_check_rejects_a_format_mismatch_before_reading_geometry() {
     let dir = tempfile::tempdir().unwrap();
-    let mut m = Mcp::new(dir.path());
+    let mut m = TestSession::new(dir.path());
     m.call("eval", json!({"code":"part body=box(2,3,4)"}));
     m.call("export", json!({"paths":["body.stl"]}));
     let result = m.call(
@@ -102,7 +102,7 @@ fn export_check_rejects_a_format_mismatch_before_reading_geometry() {
 #[test]
 fn assembly_readback_checks_world_positions_and_preserves_history() {
     let dir = tempfile::tempdir().unwrap();
-    let mut m = Mcp::new(dir.path());
+    let mut m = TestSession::new(dir.path());
     let fixture = include_str!("../../../../examples/fixture.iforge");
     let first = m.call(
         "eval",
@@ -196,7 +196,7 @@ fn assembly_readback_checks_world_positions_and_preserves_history() {
 fn moving_symmetric_features_preserves_summaries_not_interface_evidence() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
-    let mut m = Mcp::new(root);
+    let mut m = TestSession::new(root);
     let code =
         "param pitch=32;part p=box(80,50,8)|hole(d=6,at=(-pitch/2,0))|hole(d=6,at=(pitch/2,0))";
     m.call("eval", json!({"code":code,"out":["old.step","old.brep"]}));
@@ -206,8 +206,8 @@ fn moving_symmetric_features_preserves_summaries_not_interface_evidence() {
     );
     for file in ["old.step", "old.brep"] {
         let request = json!({"file":file,"query":{"kind":"export","compare":{}}});
-        let rpc = m.rpc("tools/call", json!({"name":"inspect","arguments":request}));
-        let report = &rpc["structuredContent"];
+        let result = m.call("inspect", request);
+        let report = &result;
         assert_eq!(report["verified"], true, "{report}");
         assert_eq!(report["verification_scope"], "summary");
         assert!(
@@ -229,17 +229,6 @@ fn moving_symmetric_features_preserves_summaries_not_interface_evidence() {
             report["provenance"],
             json!({"status":"stale_revision","last_export_revision":1,"digest_match":true})
         );
-        let text = rpc["content"][0]["text"]
-            .as_str()
-            .unwrap()
-            .lines()
-            .next()
-            .unwrap();
-        assert!(
-            text.contains("summary_match=true")
-                && text.contains("unchecked")
-                && text.contains("stale_revision")
-        );
         let cli = Command::new(EXE)
             .current_dir(root)
             .args(["inspect", file, "--against", "new.iforge"])
@@ -260,8 +249,8 @@ fn moving_symmetric_features_preserves_summaries_not_interface_evidence() {
     for file in ["old.step", "old.brep", "new.brep"] {
         let same = file == "new.brep";
         let request = json!({"file":file,"query":{"kind":"export","compare":{},"material":true,"interfaces":interfaces}});
-        let rpc = m.rpc("tools/call", json!({"name":"inspect","arguments":request}));
-        let report = &rpc["structuredContent"];
+        let result = m.call("inspect", request);
+        let report = &result;
         assert_eq!(report["verified"], same, "{report}");
         assert_eq!(report["revision"], 2);
         assert_eq!(report["verification_scope"], "enhanced");
@@ -287,20 +276,6 @@ fn moving_symmetric_features_preserves_summaries_not_interface_evidence() {
             (items[0]["max_length_delta"].as_f64().unwrap() - if same { 0. } else { 8. }).abs()
                 < 1e-6
         );
-        let text = rpc["content"][0]["text"]
-            .as_str()
-            .unwrap()
-            .lines()
-            .next()
-            .unwrap();
-        assert!(text.contains(&format!("evidence_match={same}")) && text.contains("unchecked"));
-        if !same {
-            let detail = rpc["content"][0]["text"].as_str().unwrap();
-            assert!(
-                detail.contains("source-only=") && detail.contains("max length delta="),
-                "{detail}"
-            );
-        }
         let query = json!({"kind":"export","interfaces":interfaces}).to_string();
         let cli = Command::new(EXE)
             .current_dir(root)
@@ -425,7 +400,7 @@ fn cli_rejects_ambiguous_input_and_protects_each_file_at_publication() {
 #[test]
 fn revision_guard_precedes_writes_and_retries_never_repeat_edits() {
     let dir = tempfile::tempdir().unwrap();
-    let mut m = Mcp::new(dir.path());
+    let mut m = TestSession::new(dir.path());
     let initial = m.call(
         "eval",
         json!({"base_revision":0,"code":"param w=10;part p=box(w,5,1)","out":["first.iforge"]}),
@@ -433,7 +408,7 @@ fn revision_guard_precedes_writes_and_retries_never_repeat_edits() {
     let edit = json!({"base_revision":1,"set":{"w":15},"out":["first.iforge","new.brep"],"no_overwrite":true});
     let partial = m.call("eval", edit.clone());
     assert_eq!(partial["state_changed"], true, "{partial}");
-    assert_eq!(partial["exports"], json!(["new.brep"]));
+    assert_eq!(partial["exports"], json!([dir.path().join("new.brep")]));
     for (name, args) in [
         ("eval", edit),
         ("eval", json!({"base_revision":1,"file":"missing.iforge"})),
@@ -477,7 +452,7 @@ fn revision_guard_precedes_writes_and_retries_never_repeat_edits() {
         json!({"base_revision":2,"paths":["new.iforge"],"no_overwrite":true}),
     );
     assert_eq!(retry["revision"], 2);
-    assert_eq!(retry["exports"], json!(["new.iforge"]));
+    assert_eq!(retry["exports"], json!([dir.path().join("new.iforge")]));
     m.call("tx", json!({"action":"undo"}));
     assert_eq!(m.call("inspect", json!({}))["params"], initial["params"]);
 }
@@ -485,14 +460,14 @@ fn revision_guard_precedes_writes_and_retries_never_repeat_edits() {
 #[test]
 fn pinned_artifacts_are_independent_and_diagnostics_are_not_tool_errors() {
     let dir = tempfile::tempdir().unwrap();
-    let mut m = Mcp::new(dir.path());
+    let mut m = TestSession::new(dir.path());
     let file = dir.path().join("body.stl");
     m.call(
         "eval",
         json!({"code":"part p=box(3,4,5)","out":["body.stl","body.step"]}),
     );
     let original = fs::read(&file).unwrap();
-    let mut reader = Mcp::new(dir.path());
+    let mut reader = TestSession::new(dir.path());
     let query = json!({"file":"body.stl","query":{"kind":"export"}});
     let checked = reader.call("inspect", query.clone());
     assert_eq!(checked["revision"], 0);
@@ -509,15 +484,9 @@ fn pinned_artifacts_are_independent_and_diagnostics_are_not_tool_errors() {
         reader.call("inspect", pinned)["error"]["code"],
         "E_ASSET_CHANGED"
     );
-    let response = reader.rpc("tools/call", json!({"name":"inspect","arguments":query}));
-    assert_eq!(response["isError"], false, "{response}");
-    assert!(
-        response["content"][0]["text"]
-            .as_str()
-            .unwrap()
-            .contains("failed")
-    );
-    let r = &response["structuredContent"];
+    let response = reader.call("inspect", query.clone());
+    assert!(response.get("error").is_none(), "{response}");
+    let r = &response;
     assert_eq!(r["nonfinite_coordinates"], 2);
     assert_eq!(r["first_invalid_triangle"], 0);
     assert_eq!(r["verified"], false);
@@ -561,8 +530,8 @@ fn pinned_artifacts_are_independent_and_diagnostics_are_not_tool_errors() {
 #[test]
 fn enhanced_export_reassigns_ambiguous_summaries_and_respects_budgets() {
     let dir = tempfile::tempdir().unwrap();
-    let mut m = Mcp::new(dir.path());
-    let compare = |m: &mut Mcp, file: &str| {
+    let mut m = TestSession::new(dir.path());
+    let compare = |m: &mut TestSession, file: &str| {
         m.call(
             "inspect",
             json!({"file":file,"query":{"kind":"export","compare":{},"material":true}}),
@@ -615,12 +584,12 @@ fn enhanced_export_reassigns_ambiguous_summaries_and_respects_budgets() {
 #[test]
 fn interface_selection_is_strict_scoped_and_never_resolves_by_order() {
     let dir = tempfile::tempdir().unwrap();
-    let mut m = Mcp::new(dir.path());
+    let mut m = TestSession::new(dir.path());
     let code = "part p=box(80,50,8)|hole(d=6,at=(-16,0))|hole(d=6,at=(16,0));part q=box(5,5,5)";
     m.call("eval", json!({"code":code}));
     m.call("export", json!({"part":"p","paths":["one.brep","one.stl"]}));
     let mut rule = json!({"id":"bore","part":"p","face":{"type":"cylinder"},"tolerance":0.01});
-    let check = |m: &mut Mcp, rules: Json| {
+    let check = |m: &mut TestSession, rules: Json| {
         m.call("inspect",json!({"file":"one.brep","query":{"kind":"export","compare":{"part":"p"},"interfaces":rules}}))
     };
     for (face, tol) in [
@@ -661,7 +630,7 @@ fn interface_selection_is_strict_scoped_and_never_resolves_by_order() {
 #[test]
 fn a_small_material_difference_does_not_waive_interface_tolerance() {
     let dir = tempfile::tempdir().unwrap();
-    let mut m = Mcp::new(dir.path());
+    let mut m = TestSession::new(dir.path());
     m.call("eval",json!({"code":"param x=16;part p=box(80,50,8)|hole(d=6,at=[(-x,0),(x,0)])","out":["before.brep"]}));
     m.call("eval", json!({"set":{"x":16.00005}}));
     for (tolerance, pass) in [(0.001, true), (0.00001, false)] {
@@ -677,7 +646,7 @@ fn a_small_material_difference_does_not_waive_interface_tolerance() {
 #[test]
 fn moved_planar_interfaces_are_checked_on_both_material_sides() {
     let dir = tempfile::tempdir().unwrap();
-    let mut m = Mcp::new(dir.path());
+    let mut m = TestSession::new(dir.path());
     for (i, features) in [
         "pocket(rect(8,6),3,at=[(-x,0),(x,0)])",
         "cut(box(8,6,3,at=(-x,0,3)))|cut(box(8,6,3,at=(x,0,3)))",
@@ -720,7 +689,7 @@ fn moved_planar_interfaces_are_checked_on_both_material_sides() {
 #[test]
 fn a_coincident_sweep_with_an_inconclusive_boolean_is_not_a_proven_mismatch() {
     let dir = tempfile::tempdir().unwrap();
-    let mut m = Mcp::new(dir.path());
+    let mut m = TestSession::new(dir.path());
     let route = include_str!("../../../../examples/clearance-route.iforge");
     m.call("eval", json!({"code":route,"out":["route.step"]}));
     let r = m.call(

@@ -263,7 +263,7 @@ pub fn build(data: &Value, details: &str) -> String {
     text
 }
 
-/// Human-readable CLI and MCP measurements. Keep tiny nonzero clearances and
+/// Human-readable CLI measurements. Keep tiny nonzero clearances and
 /// overlap volumes distinct from zero, even below the usual display precision.
 pub fn measurement(data: &Value) -> Option<String> {
     if let Some(distance) = data["distance"].as_f64() {

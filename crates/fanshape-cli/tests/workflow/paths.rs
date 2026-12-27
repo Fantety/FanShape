@@ -16,7 +16,7 @@ fn crossing(steps: usize, clearance: f64) -> Json {
 #[test]
 fn end_poses_miss_midstroke_and_marginal_gaps_are_not_passes() {
     let dir = tempfile::tempdir().unwrap();
-    let mut m = Mcp::new(dir.path());
+    let mut m = TestSession::new(dir.path());
     let built = m.call("eval", json!({"code":ROUTE}));
     assert_eq!(built["valid"], true, "{built}");
     let before = m.call("inspect", json!({}));
@@ -55,7 +55,7 @@ fn end_poses_miss_midstroke_and_marginal_gaps_are_not_passes() {
 #[test]
 fn common_rotation_about_offset_axis_matches_absolute_pose_list() {
     let dir = tempfile::tempdir().unwrap();
-    let mut m = Mcp::new(dir.path());
+    let mut m = TestSession::new(dir.path());
     let built = m.call("eval", json!({"code":"part block=box(2,2,2)"}));
     let objects = json!([
         {"id":"a","part":"block","from":{"origin":[1,0,0]},"to":{"origin":[16,2,0]}},
@@ -94,7 +94,7 @@ fn common_rotation_about_offset_axis_matches_absolute_pose_list() {
 #[test]
 fn oblique_rotation_keeps_distance_when_overlap_is_unresolved() {
     let dir = tempfile::tempdir().unwrap();
-    let mut m = Mcp::new(dir.path());
+    let mut m = TestSession::new(dir.path());
     m.call("eval", json!({"code":"part body=sphere(0.4)"}));
     // At 120 degrees the cyclic permutation of axes moves the first center
     // exactly onto the second. Coincident curved faces can defeat the volume
@@ -132,7 +132,7 @@ fn pinned_file_motion_needs_no_model_and_never_imports_geometry() {
     let dir = tempfile::tempdir().unwrap();
     let k = OcctKernel::new().unwrap();
     let shape = k.make(&fanshape_kernel::Op::Box([2.; 3]), &[], 0).unwrap();
-    let mut m = Mcp::new(dir.path());
+    let mut m = TestSession::new(dir.path());
     let mut objects = vec![];
     for (file, format, x) in [
         ("input.step", Format::Step, -5),
@@ -166,7 +166,7 @@ fn pinned_file_motion_needs_no_model_and_never_imports_geometry() {
 #[test]
 fn analytic_spans_are_not_chords_or_bbox_clearance_and_replay_after_edit() {
     let dir = tempfile::tempdir().unwrap();
-    let mut m = Mcp::new(dir.path());
+    let mut m = TestSession::new(dir.path());
     let built = m.call("eval", json!({"code":ROUTE}));
     let source = json!({"query":{"kind":"path","name":"route","min_radius":10,"samples":2}});
     let raw = m.call("inspect", source.clone());
@@ -204,7 +204,7 @@ fn analytic_spans_are_not_chords_or_bbox_clearance_and_replay_after_edit() {
 #[test]
 fn rigid_pipeline_uses_real_support_shifts_even_on_feature_reuse() {
     let dir = tempfile::tempdir().unwrap();
-    let mut m = Mcp::new(dir.path());
+    let mut m = TestSession::new(dir.path());
     let code = "param shift=2\nlet route=path([(0,0,2),(10,0,2)])\npart rod=sweep(circle(1),route,z0=5)|rotate(z,90)|align(y,min,3)|move(shift,0,0)";
     let built = m.call("eval", json!({"code":code}));
     assert_eq!(built["valid"], true, "{built}");
@@ -227,7 +227,7 @@ fn rigid_pipeline_uses_real_support_shifts_even_on_feature_reuse() {
 #[test]
 fn guide_twist_and_station_frames_follow_solved_instances_and_closed_seams() {
     let dir = tempfile::tempdir().unwrap();
-    let mut m = Mcp::new(dir.path());
+    let mut m = TestSession::new(dir.path());
     let code = include_str!("../../../../examples/guided-rotor.iforge");
     let built = m.call("eval", json!({"code":code}));
     let r = m.call(
@@ -256,7 +256,7 @@ fn guide_twist_and_station_frames_follow_solved_instances_and_closed_seams() {
 #[test]
 fn bad_requests_fail_before_reporting_false_confidence() {
     let dir = tempfile::tempdir().unwrap();
-    let mut m = Mcp::new(dir.path());
+    let mut m = TestSession::new(dir.path());
     let built = m.call("eval", json!({"code":ROUTE}));
     for args in [
         crossing(1, 0.),
@@ -296,14 +296,14 @@ fn bad_requests_fail_before_reporting_false_confidence() {
 #[test]
 fn patch_obstacle_and_adjust_bend_preserves_path_and_motion_evidence() {
     let dir = tempfile::tempdir().unwrap();
-    let mut hot = Mcp::new(dir.path());
+    let mut hot = TestSession::new(dir.path());
     hot.call("eval", json!({"code":ROUTE}));
     let r = hot.call(
         "eval",
         json!({"base_revision":1,"patch":"extend stop | move(0,0,4)","out":["route.iforge"]}),
     );
     assert_eq!(r["rebuilt"], json!(["stop"]), "{r}");
-    let mut cold = Mcp::new(dir.path());
+    let mut cold = TestSession::new(dir.path());
     cold.call("eval", json!({"file":"route.iforge"}));
     let path = json!({"part":"track","query":{"kind":"path","samples":3,"min_radius":12,"neighbors":["stop"],"clearance":1}});
     for session in [&mut hot, &mut cold] {
@@ -318,7 +318,7 @@ fn patch_obstacle_and_adjust_bend_preserves_path_and_motion_evidence() {
         assert!(a.get("error").is_none(), "{a}");
         assert_eq!(
             a.as_object_mut().unwrap().remove("stale"),
-            Some(json!(["route.iforge"]))
+            Some(json!([dir.path().join("route.iforge")]))
         );
         a["revision"] = b["revision"].clone();
         assert_eq!(a, b);

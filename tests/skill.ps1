@@ -37,8 +37,8 @@ foreach ($path in $paths) {
     if ($path -match '^(bin|licenses)/' -or $path -notmatch '\.(md|ya?ml|ps1|iforge|ebnf|json|svg)$') { continue }
     $file = Join-Path $root $path
     $text = Get-Content -LiteralPath $file -Raw -Encoding UTF8
-    if ($text -match '\b(mcp|mcpservers|base_revision|structuredcontent|isError|tools/call|tools/list|jsonrpc)\b|\btx (checkpoint|rollback|undo|reset)\b') {
-        throw "Protocol dependency in $path : $($Matches[0])"
+    if ($text -match '\b(base_revision)\b|\btx (checkpoint|rollback|undo|reset)\b') {
+        throw "Session-only instruction in $path : $($Matches[0])"
     }
     if ($text -match '[\u3400-\u9fff\uF900-\uFAFF]') { throw "Untranslated skill resource: $path" }
     if ($path -match '\.svg$') {

@@ -3,7 +3,7 @@
 import { mkdirSync, readFileSync, writeFileSync, existsSync, readdirSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
-import { withMcp } from '../agent/mcp.mjs';
+import { withCli } from '../agent/cli.mjs';
 import { digest } from '../agent/run.mjs';
 import { brief, cases } from './cases.mjs';
 import { grade, render } from './grade.mjs';
@@ -20,47 +20,40 @@ const load = path => JSON.parse(read(join(root,path)));
 const write = (path,obj) => writeFileSync(join(root,path),JSON.stringify(obj,null,2)+'\n',{flag:'wx'});
 const reference = id => read(new URL(`${id}.iforge`,import.meta.url));
 const suite = digest(JSON.stringify([brief,cases,...Object.keys(cases).map(reference),
-  ...['run.mjs','grade.mjs','review.mjs','../agent/mcp.mjs'].map(n => read(new URL(n,import.meta.url)))]));
+  ...['run.mjs','grade.mjs','review.mjs','../agent/cli.mjs'].map(n => read(new URL(n,import.meta.url)))]));
 const runtime = join(dirname(exe),'runtime','bin');
 const verifier = digest(JSON.stringify([digest(readFileSync(exe)), ...readdirSync(runtime).sort().map(name =>
   [name,digest(readFileSync(join(runtime,name)))])]));
 function fingerprint(dist) {
-  const hashes = {};
-  for (const folder of ['portable','skills/fanshape']) {
-    const base = join(dist,folder);
-    const text = read(join(base,'manifest.json'));
-    const manifest = JSON.parse(text);
-    for (const file of manifest.files) {
-      if (digest(readFileSync(join(base,file.path))) !== file.sha256) throw Error(`Package changed: ${file.path}`);
-    }
-    hashes[folder] = {version:manifest.version,platform:manifest.platform,manifest:digest(text)};
+  const base = join(dist,'skills/fanshape');
+  const text = read(join(base,'manifest.json'));
+  const manifest = JSON.parse(text);
+  if (manifest.kind !== 'skill') throw Error('Expected a Skill installation');
+  for (const file of manifest.files) {
+    if (digest(readFileSync(join(base,file.path))) !== file.sha256) throw Error(`Package changed: ${file.path}`);
   }
-  return hashes;
+  return {version:manifest.version,platform:manifest.platform,manifest:digest(text)};
 }
 
 if (command === 'prepare') {
   if (!values.baseline || !values.candidate || !values.settings?.trim()) throw Error('Provide --baseline DIST --candidate DIST --settings MODEL_AND_BUDGET');
   const rounds = Number(values.rounds), slots = schedule(rounds);
   const A = fingerprint(values.baseline), B = fingerprint(values.candidate);
-  for (const key of Object.keys(A)) {
-    if (A[key].platform !== B[key].platform || A[key].version !== '0.3.0' || A[key].manifest === B[key].manifest) {
-      throw Error(`Expected distinct same-platform packages and a 0.3.0 baseline: ${key}`);
-    }
-  }
+  if (A.platform !== B.platform || A.manifest === B.manifest) throw Error('Expected distinct same-platform Skill packages');
   mkdirSync(root);
   for (const path of ['public','receipts','review']) mkdirSync(join(root,path));
   for (const [id,task] of Object.entries(cases)) {
     const dir = join(root,'public',id);
     mkdirSync(dir);
     writeFileSync(join(dir,'prompt.txt'),`${brief}\n${task.prompt}\n`,{flag:'wx'});
-    await withMcp(exe,async call => {
+    await withCli(exe,async call => {
       const r = await call('eval',{code:reference(id)});
-      if (!r.structuredContent.valid) throw Error(`Invalid ${id} reference: ${JSON.stringify(r.structuredContent.error)}`);
-      await render(call,task,r.structuredContent.parts,dir);
+      if (!r.valid) throw Error(`Invalid ${id} reference: ${JSON.stringify(r.error)}`);
+      await render(call,task,r.parts,dir);
     });
   }
   write('study.json',{settings:values.settings,rounds,A,B,suite,verifier,slots});
-  write('audit.json',{engineering:{workspace:null,skillPackage:null,mcpPackage:null},runs:slots.map(({slot}) =>
+  write('audit.json',{engineering:{workspace:null,skillPackage:null},runs:slots.map(({slot}) =>
     ({slot,falseClaim:null,calls:null,readBytes:null,seconds:null,corrections:null,notes:''}))});
   // Random IDs in a separate directory; reviewers receive neither arm nor order.
   const ratings = {};

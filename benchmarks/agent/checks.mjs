@@ -25,7 +25,7 @@ export function readChecks(id, answer) {
   }
 }
 
-// Read-only probes use an isolated verifier, never the measured MCP session.
+// Read-only probes use an isolated verifier, never the participant’s saved design.
 export async function buildChecks(task, params, inspect) {
   const summary = await inspect();
   const checks = {

@@ -1,4 +1,4 @@
-//! Exercise the private worker protocol without adding a CLI or MCP input.
+//! Exercise the private worker protocol without adding a CLI input.
 #[allow(dead_code)] // This test drives the supervisor; the CLI executable runs the worker.
 #[path = "../src/isolation.rs"]
 mod isolation;

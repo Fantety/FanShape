@@ -1,5 +1,5 @@
 //! One local duplex pipe passed as a preconnected, inherited handle. The child
-//! never receives MCP stdio. A bounded wait covers both writing and reading.
+//! never receives the caller’s stdio. A bounded wait covers both writing and reading.
 use fanshape_core::{
     Engine,
     session::{Backend, BuildInput, Request, Response},
@@ -232,14 +232,10 @@ impl Process {
         });
         Ok(Self { child, tx, rx })
     }
-    fn exchange(&mut self, r: Request) -> Result<Response> {
+    fn exchange(&mut self, r: Request, timeout: Duration) -> Result<Response> {
         self.tx.send(r).map_err(fault)?;
-        let ms = std::env::var("FANSHAPE_TIMEOUT_MS")
-            .ok()
-            .and_then(|s| s.parse::<u64>().ok())
-            .unwrap_or(60000);
         self.rx
-            .recv_timeout(Duration::from_millis(ms))
+            .recv_timeout(timeout)
             .map_err(|e| fault(format!("worker timeout or disconnected: {e}")))?
             .map_err(fault)?
     }
@@ -250,13 +246,37 @@ impl Drop for Process {
         let _ = self.child.wait();
     }
 }
-#[derive(Default)]
 pub struct Isolated {
+    timeout: Duration,
+    #[cfg(test)]
+    pub(crate) stop: std::rc::Rc<std::cell::Cell<bool>>,
     process: Option<Process>,
     committed: Option<Arc<BuildInput>>,
 }
+impl Default for Isolated {
+    fn default() -> Self {
+        let ms = std::env::var("FANSHAPE_TIMEOUT_MS")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(60_000);
+        Self::with_timeout(Duration::from_millis(ms))
+    }
+}
 impl Isolated {
+    pub(crate) fn with_timeout(timeout: Duration) -> Self {
+        Self {
+            timeout,
+            process: None,
+            committed: None,
+            #[cfg(test)]
+            stop: Default::default(),
+        }
+    }
     fn start(&mut self) -> Result<()> {
+        #[cfg(test)]
+        if let Some(exe) = option_env!("CARGO_BIN_EXE_fanshape") {
+            return self.restart(Path::new(exe)).map(drop);
+        }
         self.restart(&std::env::current_exe().map_err(fault)?)
             .map(drop)
     }
@@ -265,7 +285,7 @@ impl Isolated {
         let replay = self
             .committed
             .as_ref()
-            .map(|input| p.exchange(Request::replay(input)))
+            .map(|input| p.exchange(Request::replay(input), self.timeout))
             .transpose()?;
         self.process = Some(p);
         Ok(replay)
@@ -276,12 +296,18 @@ impl Backend for Isolated {
         if self.process.is_none() {
             self.start()?
         }
+        #[cfg(test)]
+        if self.stop.replace(false) {
+            let worker = &mut self.process.as_mut().expect("worker not started").child;
+            worker.kill().unwrap();
+            worker.wait().unwrap();
+        }
         let next = r.replay_after_success(&self.committed);
         let response = self
             .process
             .as_mut()
             .ok_or_else(|| fault("worker not started"))?
-            .exchange(r);
+            .exchange(r, self.timeout);
         match &response {
             Ok(_) => self.committed = next,
             Err(e) if e.code == "E_KERNEL" => {

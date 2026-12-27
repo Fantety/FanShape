@@ -1,10 +1,10 @@
-// Run against a real local MCP server. No credentials or provider dependency.
+// Run against a local Skill CLI. No credentials or provider dependency.
 import { existsSync, readFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
 import { createInterface } from 'node:readline';
 import { isDeepStrictEqual, parseArgs } from 'node:util';
 import { digest, run, schema } from '../benchmarks/agent/run.mjs';
-import { channel } from '../benchmarks/agent/mcp.mjs';
+import { channel } from '../benchmarks/agent/cli.mjs';
 import { suites } from '../benchmarks/agent/tasks.mjs';
 import { summarize } from '../benchmarks/agent/metrics.mjs';
 
@@ -26,7 +26,7 @@ export function compare(before,after) {
     const right = typeof v === 'number' ? after.summary[k] : after.summary[k].rate;
     delta[k] = left === null || right === null ? null : right - left;
   }
-  return {schema:'fanshape.agent-comparison.v1',contract:before.contract,
+  return {schema:'fanshape.agent-comparison.v2',contract:before.contract,
     binaries:[before.executableSha256,after.executableSha256],before:before.summary,after:after.summary,delta,
     pairs:before.rows.map((b,i) => {
       const a = after.rows[i];

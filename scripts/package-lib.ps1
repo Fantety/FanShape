@@ -1,6 +1,6 @@
 # File lists are relative to the workspace. Never archive the working tree, SDK or target wholesale.
 function Get-ReleaseAssets($Root) {
-    Get-Item -LiteralPath "$Root/LICENSE", "$Root/README.md", "$Root/README.zh-CN.md", "$Root/mcp-config.example.json"
+    Get-Item -LiteralPath "$Root/LICENSE", "$Root/README.md", "$Root/README.zh-CN.md"
     Get-ChildItem -LiteralPath "$Root/examples" -File -Filter '*.iforge'
     Get-ChildItem -LiteralPath "$Root/docs" -Recurse -File | Where-Object Extension -In '.md', '.png'
     Get-ChildItem -LiteralPath "$Root/grammar" -File -Filter '*.ebnf'
@@ -21,11 +21,12 @@ function Get-SkillTemplate($Directory) {
 function Get-ProjectFiles($Root, $Assets, $Template) {
     $Assets
     $Template
+    Get-Item -LiteralPath "$Root/assets/fanshape.svg", "$Root/assets/fanshape.png", "$Root/assets/fanshape.ico"
     Get-Item -Force -LiteralPath "$Root/.gitattributes", "$Root/.gitignore", "$Root/AGENTS.md", "$Root/Cargo.toml", "$Root/Cargo.lock"
-    Get-ChildItem -LiteralPath "$Root/scripts", "$Root/tests", "$Root/npm", "$Root/.github/workflows" -File | Where-Object Name -Match '\.(ps1|sh|cmake|json|mjs|cjs|yml|md)$'
+    Get-ChildItem -LiteralPath "$Root/scripts", "$Root/tests", "$Root/.github/workflows" -File | Where-Object Name -Match '\.(ps1|sh|cmake|json|mjs|cjs|yml|md)$'
     Get-ChildItem -LiteralPath "$Root/benchmarks" -File | Where-Object Name -Match '\.(md|json)$'
     # Only the shipped evaluator and its audited pilot; never include local drivers or other run logs.
-    foreach ($name in 'README.md','tasks.mjs','checks.mjs','metrics.mjs','mcp.mjs','run.mjs',
+    foreach ($name in 'README.md','tasks.mjs','checks.mjs','metrics.mjs','cli.mjs','run.mjs',
                        'pilot-windows-x64/before.json','pilot-windows-x64/after.json','pilot-windows-x64/spatial.json') {
         Get-Item -LiteralPath "$Root/benchmarks/agent/$name"
     }
@@ -104,14 +105,7 @@ function Copy-RustNotices($Packages, $Licenses) {
     [IO.File]::WriteAllText("$Licenses/cargo.json", (ConvertTo-Json -InputObject @($rust) -Depth 4))
 }
 
-function Write-ReleaseManifest($Directory, $Info, $Kind, $Cli) {
-    if ($Kind -eq 'portable') {
-        $config = Get-Content -LiteralPath "$Directory/mcp-config.example.json" -Encoding UTF8 -Raw | ConvertFrom-Json
-        $base = if ($Cli.EndsWith('.exe')) { 'C:/path/to' } else { '/path/to' }
-        $config.mcpServers.fanshape.command = "$base/$(Split-Path $Directory -Leaf)/$Cli"
-        $config.mcpServers.fanshape.args = @('mcp')
-        [IO.File]::WriteAllText("$Directory/mcp-config.example.json", ($config | ConvertTo-Json -Depth 5))
-    }
+function Write-ReleaseManifest($Directory, $Info, $Cli) {
     $files = foreach ($file in Get-ChildItem -LiteralPath $Directory -File -Recurse | Sort-Object FullName) {
         $entry = [ordered]@{
             path = $file.FullName.Substring($Directory.Length + 1).Replace('\','/')
@@ -121,7 +115,7 @@ function Write-ReleaseManifest($Directory, $Info, $Kind, $Cli) {
         if ($file.Extension -eq '.dll') { $entry.file_version = $file.VersionInfo.FileVersion }
         $entry
     }
-    $manifest = $Info + [ordered]@{kind=$Kind; cli=$Cli; files=$files}
+    $manifest = $Info + [ordered]@{kind='skill'; cli=$Cli; files=$files}
     [IO.File]::WriteAllText("$Directory/manifest.json", ($manifest | ConvertTo-Json -Depth 6))
 }
 
@@ -142,8 +136,8 @@ function New-ReleaseZip($Directory, $Archive, $Prefix, $Files = (Get-ChildItem -
     } finally { $zip.Dispose() }
 }
 
-function New-VerifiedArchive($Stage, $Folder, $Name, $Kind, $Root) {
-    $destination = Join-Path $Stage "check $Kind"
+function New-VerifiedArchive($Stage, $Folder, $Name, $Root) {
+    $destination = Join-Path $Stage "check skill"
     if ([IO.Path]::DirectorySeparatorChar -eq '\') {
         $archive = "$Stage/$Name.zip"
         New-ReleaseZip "$Stage/$Folder" $archive "$Folder/"
@@ -162,19 +156,19 @@ function New-VerifiedArchive($Stage, $Folder, $Name, $Kind, $Root) {
     }
     if (@(Get-ChildItem -LiteralPath $destination -Force).Count -ne 1) { throw "Unexpected layout: $archive" }
     $extracted = Join-Path $destination $Folder
-    & "$Root/tests/verify.ps1" -Package $extracted -Output "$Root/target/acceptance/$Kind"
+    & "$Root/tests/verify.ps1" -Package $extracted -Output "$Root/target/acceptance/skill"
 }
 
 function Test-SourceZip($Root, $Archive, $Destination) {
     [IO.Compression.ZipFile]::ExtractToDirectory($Archive, $Destination)
-    foreach ($path in 'LICENSE','README.md','README.zh-CN.md','Cargo.lock','scripts/build-occt.ps1','scripts/occt-config.cmake','scripts/runtime-unix.sh','npm/cli.cjs','scripts/npm.mjs','scripts/package.ps1','scripts/package-lib.ps1','scripts/setup-occt.ps1','scripts/agent-incremental.mjs','crates/fanshape-lang/src/parser/patch.rs','crates/fanshape-core/src/session/delta.rs','tests/verify.ps1','tests/skill.ps1','docs/AgentInterfaces.md','docs/SkillDomains.md','docs/FRCDesign.md','docs/EnclosureDesign.md','docs/Portable.md','native/occt-bridge/CMakeLists.txt','skills/fanshape/SKILL.md') {
+    foreach ($path in 'LICENSE','README.md','README.zh-CN.md','assets/fanshape.svg','Cargo.lock','scripts/build-occt.ps1','scripts/occt-config.cmake','scripts/runtime-unix.sh','scripts/package.ps1','scripts/package-lib.ps1','scripts/setup-occt.ps1','scripts/agent-incremental.mjs','crates/fanshape-lang/src/parser/patch.rs','crates/fanshape-core/src/session/delta.rs','tests/verify.ps1','tests/skill.ps1','docs/AgentInterfaces.md','docs/SkillDomains.md','docs/FRCDesign.md','docs/EnclosureDesign.md','native/occt-bridge/CMakeLists.txt','skills/fanshape/SKILL.md') {
         if (!(Test-Path -LiteralPath "$Destination/$path" -PathType Leaf)) { throw "Missing source file: $path" }
     }
     & "$Root/tests/skill.ps1" -Directory "$Destination/skills/fanshape"
     # Cargo metadata does not notice a missing module, include or fixture. Check tracked project
     # files when building from Git, but keep the source bundle rebuildable without a checkout.
     if ((Test-Path -LiteralPath "$Root/.git") -and (Get-Command git -ErrorAction SilentlyContinue)) {
-        $tracked = git -C $Root -c core.quotepath=false ls-files -- .github/workflows npm crates native scripts tests benchmarks docs examples grammar licenses skills/fanshape
+        $tracked = git -C $Root -c core.quotepath=false ls-files -- .github/workflows crates native scripts tests benchmarks docs examples grammar licenses skills/fanshape assets
         if ($LASTEXITCODE) { throw 'Cannot check the source inventory' }
         foreach ($path in $tracked) {
             if ((Test-Path -LiteralPath "$Root/$path" -PathType Leaf) -and !(Test-Path -LiteralPath "$Destination/$path" -PathType Leaf)) {
@@ -186,24 +180,24 @@ function Test-SourceZip($Root, $Archive, $Destination) {
     if ($LASTEXITCODE) { throw 'Invalid source workspace' }
 }
 
-function Publish-VerifiedDirectory($Stage, $Dist, [ValidateSet('portable','skill')]$Kind, $Folder) {
-    $relative = if ($Kind -eq 'skill') { 'skills/fanshape' } else { 'portable' }
+function Publish-VerifiedDirectory($Stage, $Dist, $Folder) {
+    $relative = 'skills/fanshape'
     $destination = Join-Path $Dist $relative
     $parent = Split-Path $destination
     if (!(Test-Path -LiteralPath $parent)) { New-Item -ItemType Directory -Path $parent | Out-Null }
-    $extracted = Join-Path $Stage "check $Kind/$Folder"
-    $backup = Join-Path $Stage "previous-$Kind"
+    $extracted = Join-Path $Stage "check skill/$Folder"
+    $backup = Join-Path $Stage "previous-skill"
     if ($Folder -notmatch '^[A-Za-z0-9][A-Za-z0-9.-]*$' -or (Get-Item -LiteralPath $parent).LinkType -or
         (Resolve-Path -LiteralPath $extracted).Path -ne $extracted -or (Get-Item -LiteralPath $extracted).LinkType -or
-        (Get-Content -LiteralPath "$extracted/manifest.json" -Encoding UTF8 -Raw | ConvertFrom-Json).kind -cne $Kind) {
-        throw "Unexpected $Kind staging path"
+        (Get-Content -LiteralPath "$extracted/manifest.json" -Encoding UTF8 -Raw | ConvertFrom-Json).kind -cne 'skill') {
+        throw "Unexpected skill staging path"
     }
     # Swap only our generated folder. Never overlay stale binaries or replace an unrelated directory.
     if (Test-Path -LiteralPath $destination) {
         $previous = Get-Item -LiteralPath $destination -Force
         if ($previous.LinkType -or $previous.FullName -ne (Join-Path $Dist $relative) -or
-            (Get-Content -LiteralPath "$destination/manifest.json" -Encoding UTF8 -Raw | ConvertFrom-Json).kind -cne $Kind) {
-            throw "Not a generated $Kind directory: $destination"
+            (Get-Content -LiteralPath "$destination/manifest.json" -Encoding UTF8 -Raw | ConvertFrom-Json).kind -cne 'skill') {
+            throw "Not a generated skill directory: $destination"
         }
         if (Get-ChildItem -LiteralPath $destination -Recurse -Force -Attributes ReparsePoint) {
             throw "Refusing to replace a directory containing links: $destination"

@@ -13,8 +13,8 @@ fn ms(row: &Json, field: &str) -> f64 {
 #[test]
 fn timings_are_opt_in_and_never_become_history_or_replay_state() {
     let dir = tempfile::tempdir().unwrap();
-    let mut m = Mcp::new(dir.path());
-    let plain = Mcp::new(dir.path()).call("eval", json!({"code":CODE}));
+    let mut m = TestSession::new(dir.path());
+    let plain = TestSession::new(dir.path()).call("eval", json!({"code":CODE}));
     let mut cold = m.call("eval", json!({"code":CODE,"profile":true}));
     let p = cold.as_object_mut().unwrap().remove("profile").unwrap();
     assert_eq!(plain, cold);
@@ -50,7 +50,7 @@ fn timings_are_opt_in_and_never_become_history_or_replay_state() {
     let bad = m.call("eval", json!({"set":{"d":-1},"profile":true}));
     assert_eq!(bad["state_changed"], false);
     assert_eq!(bad["revision"], 2);
-    stop_test_worker(&m);
+    m.stop.set(true);
     assert_eq!(m.call("inspect", json!({}))["error"]["code"], "E_KERNEL");
     let restored = m.call("inspect", json!({}));
     assert_eq!(restored["params"]["d"], 5.);
@@ -68,7 +68,7 @@ fn timings_are_opt_in_and_never_become_history_or_replay_state() {
 #[test]
 fn solver_and_placement_are_distinct_from_definition_builds() {
     let dir = tempfile::tempdir().unwrap();
-    let mut m = Mcp::new(dir.path());
+    let mut m = TestSession::new(dir.path());
     let cover = include_str!("../../../../examples/projected-cover.iforge");
     let r = m.call("eval", json!({"code":cover,"profile":true}));
     assert!(ms(&r["profile"], "sketch_solve_ms") > 0.);
@@ -95,7 +95,7 @@ fn solver_and_placement_are_distinct_from_definition_builds() {
 #[test]
 fn output_timings_follow_per_file_write_results_not_commit_status() {
     let dir = tempfile::tempdir().unwrap();
-    let mut m = Mcp::new(dir.path());
+    let mut m = TestSession::new(dir.path());
     let r=m.call("eval",json!({"code":CODE,"profile":true,"size":128,"out":["p.step","p.stl","p.png","p.iforge","missing/p.step"]}));
     assert_eq!(r["error"]["code"], "E_EXPORT");
     assert_eq!(r["revision"], 1);
@@ -143,7 +143,7 @@ fn output_timings_follow_per_file_write_results_not_commit_status() {
 #[test]
 fn disjoint_batch_cut_matches_analytic_volume_cold_and_after_edits() {
     let dir = tempfile::tempdir().unwrap();
-    let mut m = Mcp::new(dir.path());
+    let mut m = TestSession::new(dir.path());
     let code = "param radius=2;param span=100;part p=box(120,100,10)|cut(cyl(radius,12),at=grid(7,5,span,80))";
     let first = m.call("eval", json!({"code":code,"profile":true}));
     let changed = m.call("eval", json!({"set":{"radius":3},"profile":true}));
@@ -152,7 +152,7 @@ fn disjoint_batch_cut_matches_analytic_volume_cold_and_after_edits() {
         let actual = r["parts"]["p"]["volume"].as_f64().unwrap();
         assert!((actual / expected - 1.).abs() < 1e-6);
     }
-    let cold = Mcp::new(dir.path()).call("eval", json!({"code":code,"set":{"radius":3}}));
+    let cold = TestSession::new(dir.path()).call("eval", json!({"code":code,"set":{"radius":3}}));
     let failed = m.call("eval", json!({"set":{"span":140}}));
     assert_eq!(failed["error"]["code"], "E_BOOLEAN_FAILED", "{failed}");
     assert_eq!(failed["revision"], 2);

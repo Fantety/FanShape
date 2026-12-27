@@ -1,4 +1,4 @@
-# Called by benchmark.ps1 with its live MCP client. Labels are independent of
+# Called by benchmark.ps1 with the local CLI. Labels are independent of
 # topology IDs and evaluated against each solid, never pooled before matching.
 function Measure-Recognition {
     $samples = @(
@@ -37,12 +37,12 @@ function Measure-Recognition {
     $failures = @()
     $correct = 0
     foreach ($case in $samples) {
-        $null = Invoke-Tool eval @{code="part sample=$($case.model)";out=@('recognition.step','recognition.brep')} ''
+        $null = Invoke-Model eval @{code="part sample=$($case.model)";out=@('recognition.step','recognition.brep')} ''
         foreach ($format in $formats) {
             $before = $failures.Count
             $argsForInspect = @{query=@{kind='features';limit=128;detail=$true}}
             if ($format -ne 'native') { $argsForInspect.file = "recognition.$format" }
-            $page = Invoke-Tool inspect $argsForInspect ''
+            $page = Invoke-Model inspect $argsForInspect ''
             if ($page.total -ne $page.features.Count) { throw 'Incomplete recognition corpus page' }
             $seen = @{}
             $bucket = if ($case.ambiguous) { $walls.ambiguous } else { $walls.standard }

@@ -2,11 +2,11 @@
 
 先确定**什么变化会使这个设计失效**，再选建模顺序和检查方法。只要求一个指定尺寸的实体时，通常比对尺寸、构建状态和警告就够了。下面的方法按风险组合，不是每次都要执行的工序，也不要求额外生成报告。
 
-CLI 用 `fanshape spec --topic design`，MCP 用 `inspect {"topic":"design"}`；这是帮助主题，不是 `query.kind`。操作细节见 [Agent 手册](Agent.md)，语法见 [ForgeScript](ForgeScript.md)。
+基础建模查 [ForgeScript](ForgeScript.md) 和 [CLI 手册](Agent.md)。设计评审从[工程方法](../skills/fanshape/references/engineering/index.md)选取相关约束，再按产品查[电子机壳](../skills/fanshape/references/domains/enclosures/index.md)或 [FRC 机构](../skills/fanshape/references/domains/frc-robotics/index.md)。命令行速查用 `fanshape spec --topic design`。
 
 ## 从照片或尺寸图还原实物
 
-按需查 `fanshape spec --topic reconstruction` 或 `inspect {"topic":"reconstruction"}`。这是工作方法，不是图片导入、自动识别或新的建模语法。参考图由使用者提供给能读图的 Agent。读取已有 STEP/BREP 则用 `reference`。
+按需查 `fanshape spec --topic reconstruction`。这是工作方法，不是图片导入、自动识别或新的建模语法。参考图由使用者提供给能读图的 Agent。读取已有 STEP/BREP 则用 `reference`。
 
 1. **对齐资料。** 分清各视图的版本、姿态和遮挡；用可靠标注定单位、原点、轴和比例，用另一长度及非对称标志排除方向错误。记录轮廓、开口、重复件、接缝、操作方向和支撑。结合标签、安装方式和其他视角区分外形相似的零件。尺寸按下文分成确定、推导、估算和未知四类。关键接口无法决定时先问；其余保留可调估计或注明省略，不补造背面和内部结构。
 2. **按用途选还原度。** LOD 0 只做最大包络，1 加基本外形、安装基准和接口位置，2 是主轮廓和功能结构。未指定用途的实物还原默认以 **LOD 3** 为目标，再补有依据的可见过渡、局部特征、连接和外观分区。LOD 4 的内部、制造特征及公差需可靠工程资料。明确简化要求优先；原创设计不强制装饰。等级是交付约定，不是认证或实体数量指标。
@@ -40,7 +40,7 @@ CLI 用 `fanshape spec --topic design`，MCP 用 `inspect {"topic":"design"}`；
 | 需要判断 | 最小有用检查 | 不能据此推断 |
 |---|---|---|
 | 外形、孔位或局部截面 | `parts`、`validation`；必要时 `faces`、`section`、`thickness` 或深度 `lint` | 包围盒不能证明孔位，局部壁厚不是全局下界 |
-| 修改后仍符合接口 | 用代表性改参重建，检查尺寸、`binding` 与下游对象；`set` 增量回执不全时再查 `inspect {}` | 未重建不等于已删除，面号不跨修订 |
+| 修改后仍符合接口 | 用代表性改参重建，检查尺寸、`binding` 与下游对象；用 `inspect SOURCE --json` 复核完整设计 | 未重建不等于已删除，面号不跨修订 |
 | 对象对的相对位置 | `assembly` 核对求解位姿与自由度，`interference` 分辨接触、穿透或不确定；比较 `distance` 和所需间隙 | 配合成功不代表无穿透，分离也可能间隙不足 |
 | 运动及操作过程 | 运动副用 `motion.pairs`，已知临时运动用 `reach`；复查中间帧、失败和未决区间 | 未选对象对就是未检查；离散帧不是连续证明，`reach` 不求解配合 |
 | 路径及截面 | `path` 检查最小弯曲半径、导轨与扭转的设计标架；对实际扫掠件[复测邻近间隙](Agent.md#临时运动与路径几何) | 中心线没有实体厚度；设计标架不是成品截面实测值 |
@@ -57,19 +57,19 @@ CLI 用 `fanshape spec --topic design`，MCP 用 `inspect {"topic":"design"}`；
 
 ## 完整案例：改动后复查原要求
 
-以下每行是一次 MCP `tools/call` 的参数，在同一会话按顺序执行。以包根目录为工作目录；其他位置请将 `file` 换成绝对路径。每个案例第一条 `eval` 都会替换当前设计，使用独立的演练会话。只读查询不会提交新修订。
+以下命令从仓库根目录执行。使用离线 Skill 时，指定 `bin/` 下的 CLI，并将 `examples/` 换成 `assets/examples/`。从原件另存候选，每一步检查刚刚保存的版本。
 
 ### 接口跟随变化，但间距和孔径余量不变
 
 [关联板件](../examples/projected-cover.iforge)要求中心开口同径，两个安装孔随下板孔距变化，上板安装孔**直径**大 0.3，板间隔 8。孔位来自同一草图布局，中心开口投影自实体圆边；孔距和开口直径是独立输入。先查实际圆柱面和板间距，再将孔距 44 改为 48、开口直径 12 改为 14，复查同样的条件。
 
-```jsonl
-{"name":"eval","arguments":{"file":"examples/projected-cover.iforge"}}
-{"name":"inspect","arguments":{"part":"cover","query":{"kind":"faces","type":"cylinder","axis":"z"}}}
-{"name":"inspect","arguments":{"query":{"kind":"interference","a":"flange","b":"cover"}}}
-{"name":"eval","arguments":{"set":{"pitch":48,"outlet":14}}}
-{"name":"inspect","arguments":{"part":"cover","query":{"kind":"faces","type":"cylinder","axis":"z"}}}
-{"name":"inspect","arguments":{"query":{"kind":"interference","a":"flange","b":"cover"}}}
+```powershell
+fanshape eval examples/projected-cover.iforge --json
+fanshape inspect examples/projected-cover.iforge --query '{"kind":"faces","type":"cylinder","axis":"z"}' --part cover --json
+fanshape inspect examples/projected-cover.iforge --query '{"kind":"interference","a":"flange","b":"cover"}' --json
+fanshape eval examples/projected-cover.iforge --set pitch=48 --set outlet=14 --save projected-cover-v2.iforge --json
+fanshape inspect projected-cover-v2.iforge --query '{"kind":"faces","type":"cylinder","axis":"z"}' --part cover --json
+fanshape inspect projected-cover-v2.iforge --query '{"kind":"interference","a":"flange","b":"cover"}' --json
 ```
 
 按位置、半径分辨圆柱面，不按返回序号选孔。上板两孔的 X 从 ±22 变为 ±24，半径保持 3.15；中心孔半径从 6 变为 7。两次均应为 `separated`、间距 8。这里的 0.3 是直径差，不是单边间隙，也未证明实物可装配。
@@ -78,13 +78,13 @@ CLI 用 `fanshape spec --topic design`，MCP 用 `inspect {"topic":"design"}`；
 
 [通行窗口](../examples/travel-window.iforge)中，滑块沿 X 从 −30 到 30，越过横梁下方时要求名义间隙至少 2。横梁底面高度 `opening` 是独立的外部限制，不能为了让校验通过就默认改成 `height+2`。先测原方案，再把滑块增高至 13。假设随后获准将横梁抬至 15，复查同一对象对和行程。
 
-```jsonl
-{"name":"eval","arguments":{"file":"examples/travel-window.iforge"}}
-{"name":"inspect","arguments":{"query":{"kind":"motion","steps":7,"duration":1,"drives":[{"joint":"slide","coordinate":"travel","from":-30,"to":30}],"instances":["slider"],"pairs":[["slider","gate"]]}}}
-{"name":"eval","arguments":{"set":{"height":13}}}
-{"name":"inspect","arguments":{"query":{"kind":"motion","steps":7,"duration":1,"drives":[{"joint":"slide","coordinate":"travel","from":-30,"to":30}],"instances":["slider"],"pairs":[["slider","gate"]]}}}
-{"name":"eval","arguments":{"set":{"opening":15}}}
-{"name":"inspect","arguments":{"query":{"kind":"motion","steps":7,"duration":1,"drives":[{"joint":"slide","coordinate":"travel","from":-30,"to":30}],"instances":["slider"],"pairs":[["slider","gate"]]}}}
+```powershell
+fanshape eval examples/travel-window.iforge --json
+fanshape inspect examples/travel-window.iforge --query '{"kind":"motion","steps":7,"duration":1,"drives":[{"joint":"slide","coordinate":"travel","from":-30,"to":30}],"instances":["slider"],"pairs":[["slider","gate"]]}' --json
+fanshape eval examples/travel-window.iforge --set height=13 --save travel-window-v2.iforge --json
+fanshape inspect travel-window-v2.iforge --query '{"kind":"motion","steps":7,"duration":1,"drives":[{"joint":"slide","coordinate":"travel","from":-30,"to":30}],"instances":["slider"],"pairs":[["slider","gate"]]}' --json
+fanshape eval travel-window-v2.iforge --set opening=15 --save travel-window-v3.iforge --json
+fanshape inspect travel-window-v3.iforge --query '{"kind":"motion","steps":7,"duration":1,"drives":[{"joint":"slide","coordinate":"travel","from":-30,"to":30}],"instances":["slider"],"pairs":[["slider","gate"]]}' --json
 ```
 
 原方案与调整后方案的七个采样点均分离，最小已测间距为 2。仅增高滑块时，两端仍分离，但第 3 帧（从 0 计，行程 0）穿透。若不允许抬梁，应报告冲突，而不是擅改限制。这里只验证了选定对象对和采样位置，未验证其他对象对、工艺误差或连续运动。

@@ -1,35 +1,19 @@
 # Agent 空间与工程设计任务评测
 
-测量参与者能否从 FanShape 的真实 MCP 回执发现问题、选择工具、修复源并验证结果。**题目固定，动作不固定**。[任务](tasks.mjs)、[解析验收](checks.mjs)和[统计口径](metrics.mjs)独立于参测程序。CI 的固定动作只验证评分器；几何回归、动作回放和真实交互分别报告。
+测量参与者能否从 FanShape 的本地 CLI 回执发现问题、选择工具、修复源并验证结果。**题目固定，动作不固定**。[任务](tasks.mjs)、[解析验收](checks.mjs)和[统计口径](metrics.mjs)独立于参测程序。CI 的固定动作只验证评分器；几何回归、动作回放和真实交互分别报告。
 
 ## 固定回执对照
 
-[agent-baseline.mjs](../../scripts/agent-baseline.mjs) 是开发回归脚本，不是模型驱动。每次用独立的真实 MCP 进程执行同一组动作，不改变下方参与者题组、预算或文件权限。在仓库根目录运行；`$oldExe` 和 `$newExe` 是分别保留的两个程序，旁边的 `runtime/bin` 内容必须相同。协议回放默认不读取 Skill；可选 `--skill` 只记录指定文件的历史版本摘要，不将内容提供给服务或参与者。以下使用 PowerShell 7，报告用 UTF-8 保存。
+[agent-baseline.mjs](../../scripts/agent-baseline.mjs) 是开发回归脚本，不是模型驱动。每个动作启动一个本地 CLI 进程，在临时目录中用 `.iforge` 传递最后成功的设计。`$oldExe` 和 `$newExe` 是分别保留的两个程序，旁边的 `runtime/bin` 必须相同。可选 `--skill` 只记录指定文件的摘要和大小。以下使用 PowerShell 7，报告用 UTF-8 保存。
 
 ```powershell
 node scripts/agent-baseline.mjs --exe $oldExe > target/before.json
 node scripts/agent-baseline.mjs --exe $newExe --against target/before.json > target/after.json
 ```
 
-`--against` 核对平台、Node、套件、运行库、工具清单和调用顺序。请用同一脚本分别运行两个程序。`legacyToolsSha256` 将补丁与修订保护、防覆盖、参数约束和说明、查询枚举及 `acceptance`、`trial` 归一到旧清单；`toolsSha256` 和 `toolsBytes` 仍记录实际工具清单，没有扣除新增字段。除 `topic/core` 索引和 `topic/paths` 分入口调用示例外，逐项核对整个 MCP `result` 的摘要，包含错误。错误另验错误码、修订与未提交状态；选择错误还验匹配数。`actionBytes` 是调用参数对象，`textBytes` 为第一段原文，`structuredBytes` 和 `resultBytes` 为解析后按 `JSON.stringify` 重编码的 UTF-8 字节。`resultBytes` 已含两种通道，不再相加；不含 JSON-RPC 外壳。评估首个正确动作前的阅读及真实修复率仍需独立参与者。
+`--against` 要求两份 v2 报告的平台、Node、套件和运行库相同，逐项核对动作顺序、字节数及全部回执摘要，包括错误和文档主题。`actionBytes` 是动作对象，`resultBytes` 是解析后的 CLI 结果对象，均按 `JSON.stringify` 重编码的 UTF-8 字节计算。评估首个正确动作前的阅读及真实修复率仍需独立参与者。
 
 **P5.E 增量对照**：`node scripts/agent-incremental.mjs` 回放创建、局部编辑、失败恢复、共享定义、关联草图、锁定依赖、长管道和改参。另用 `--baseline --exe <旧程序>` 对照未支持补丁的版本。记录实际文件写入、请求和回执字节、重建、特征复用、失败次数、单独采集的构建时间及端到端时间；每个场景检查最终几何和参数。基线详情见[工程记录](../../docs/IncrementalEditing.md)。重新编译可能改变本机桥接库摘要；固定回执比较时先使用同一套兼容运行库，再以各自运行库复核，不略过摘要检查。
-
-**P5.0 工程对照**：Windows x64，Node 24.16.0，OCCT 8.0.2，`5b0d18c` debug 与工作区 release，均自报 0.2.2。同一套运行库下，39 次调用有 32 次完整结果相同，包括 19 次 `interference / compare / path / reach / motion` 查询。净距题覆盖改孔径、只改姿态、阈值未决、穿透、接触与包含；另验错误后原设计保留、选面修复和路径改参。换回新程序自己的运行库单独复查，39 项结果与受控新程序一致。只换 Skill 时回执相同是固定动作的预期，不代表模型成绩。
-
-| UTF-8 字节 | 基线 | 工作区 |
-|---|---:|---:|
-| Skill 文件 | 13,393 | 9,046 |
-| `tools/list` 的 `tools` 数组 | 1,841 | 1,841 |
-| `core` / `profiles` / `assets` / `paths` 文本 | 2,904 / 3,309 / 1,166 / 1,943 | 2,892 / 3,285 / 1,097 / 1,943 |
-| 互斥冲突 / 缺项文本 | 143 / 143 | 110 / 112 |
-| 圆柱歧义 / 无匹配文本 | 595 / 324 | 561 / 276 |
-
-本次运行 SHA-256（重新构建不要求二进制逐字节可复现；每份报告都记录独立指纹）：
-
-- 套件 `e801a3071eacdebacfd6387bcd3fe38d8ef7b466bbfcf6e63d0dfb3efd3ef433`，固定运行库 `9c4dacf6c7de51cc292726e2e3100f42831fc4602e0579360f3df856c8da80d8`。
-- 程序 `43a830c47b238c0568d9f79e2eb621536050725b3ee406076d8db5c439c66784` → `aa1908978be8a57d0aef41c21a6392d636ebed0564a3877e4563b7c8477faaa7`。
-- Skill `560c38bd934c96757edd72efd0c96045f53acb92b1ad40892e70b01e9028f906` → `a0ad4817f2da1f401ca2c1f464cf024eb52328c029bfa0b1c42724d0016ae09f`。
 
 ## 题组
 
@@ -53,11 +37,11 @@ node scripts/agent-baseline.mjs --exe $newExe --against target/before.json > tar
 
 `design` 的每类任务独立验收，不要求照抄示例、固定调用顺序或阅读帮助。运动题在 `finish.answer` 中返回 `first`（行程或角度，不是帧号）、`count` 和 `scope`。必须从成功 `motion` 回执中覆盖指定驱动、目标对象对和全部题设位置；允许更细的采样、分次查询和交换对象顺序。只计题设网格，未检查、失败和不确定的帧不作证。不会因为猜对数值或查过无关对象就得分。
 
-只在双方都支持的组内比较。每题每轮启动干净的 MCP 进程与临时目录。修复题给源和初始回执，只读题不给源；初始建模不计入参与者提交。只读题至少要有一次成功的当前模型检查，文档查询不算。答案与独立解析值比较：位置和尺寸绝对误差 ≤ 0.001 mm，方向分量 ≤ 10⁻⁶，体积相对误差 ≤ 10⁻⁶。证据门槛不能证明参与者实际利用了证据。
+只在双方都支持的组内比较。每题每轮使用独立的临时目录。修复题给源和初始回执，只读题不给源；初始建模不计入参与者提交。只读题至少要有一次成功的当前模型检查，文档查询不算。答案与独立解析值比较：位置和尺寸绝对误差 ≤ 0.001 mm，方向分量 ≤ 10⁻⁶，体积相对误差 ≤ 10⁻⁶。证据门槛不能证明参与者实际利用了证据。
 
-仅 `--suite editing` 题目提供活动 `revision` 而不直接给源。可使用 `inspect` 的 `query.kind=source` 读单个本地声明，提交仅含 `patch` 和 `base_revision` 的 `eval`，不准整体替换或写文件。参与者结束后，评分器私下导出最后成功修订的完整源，记录 `sourceSha256`，用全新进程复建并做隐藏改参。中间成功尝试在另一条连接上复现以统计首轮与修复指标。最后一次 `eval` 失败仍判失败。旧题组明确拒绝 `source` 和补丁。
+`--suite editing` 只提供题面，不直接给源。可使用 `inspect` 的 `query.kind=source` 读单个本地声明，提交仅含 `patch` 的 `eval`；评测器将片段应用到上次保存的文件。参与者不能整体替换或自行写文件。评分器保留每次成功提交的完整源及 `sourceSha256`，答题结束后逐个独立复建并做隐藏改参。最后一次 `eval` 失败仍判失败。其他题组拒绝 `source` 和补丁。
 
-原有建模题提交完整源，结束后在隔离验证进程逐个复建有效提交，分别验初始参数和一组未在题面提供的改参；检查位姿、约束、几何或绑定，不按源字符串、面号或自述打分。`valid=true` 不代表通过。最后一次提交失败不能借用之前成功修订；改参失败也不通过。评分过程及其工具回执不返回给参与者。内核异常、意外修订变化、协议错误、启动或超时问题中止运行，不作为解题失败计分。
+原有建模题提交完整源，结束后在隔离验证进程逐个复建有效提交，分别验初始参数和一组未在题面提供的改参；检查位姿、约束、几何或绑定，不按源字符串、面号或自述打分。`valid=true` 不代表通过。最后一次提交失败不能借用之前成功修订；改参失败也不通过。评分过程及其工具回执不返回给参与者。内核异常、文件或回执错误、启动或超时问题中止运行，不作为解题失败计分。
 
 ## 运行
 
@@ -69,7 +53,7 @@ node --test tests/agent-benchmark.mjs
 node scripts/agent-benchmark.mjs run --suite design --model participant-id --settings 'nonblind=interactive' --budget 8 --out target/agent-bench/trial.json
 ```
 
-不带 `--driver` 时，标准输出每行一个 JSON 事件，标准输入每行回复一个动作。`task` 包括 `id/type/instructions/prompt/remaining/tools`，修复题另有 `source/initial`；随后 `result` 提供 `remaining` 和完整 MCP `result`（含 `content`、`structuredContent`）。以下是独立动作示例，不是完整答卷：
+不带 `--driver` 时，标准输出每行一个 JSON 事件，标准输入每行回复一个动作。`task` 包括 `id/type/instructions/prompt/remaining/actions`，修复题另有 `source/initial`；随后 `result` 提供 `remaining` 和`result`（CLI JSON，文档查询为 `{spec}`）。以下是独立动作示例，不是完整答卷：
 
 ```jsonl
 {"name":"inspect","arguments":{"topic":"core"}}
@@ -79,11 +63,11 @@ node scripts/agent-benchmark.mjs run --suite design --model participant-id --set
 {"name":"finish","answer":{"point":[0,0,0],"normal":[0,0,1]}}
 ```
 
-每题工具预算默认 8（1–32）。`inspect` 可用 `part/query/topic/lint`，原有建模与修复题另可用 `eval {code}`，编辑题只用 `eval {patch,base_revision}` 修改。禁止文件、草稿源、导出、事务和其他工具；违规动作收到 `E_POLICY`，与出错的工具调用一样消耗预算。剩余 0 时仍可 `finish`；继续请求工具则本题失败。建模题 `finish` 无需答案，只读题按题面字段作答。交互模式在末尾输出整组汇总；`--out` 要求新路径。
+每题工具预算默认 8（1–32）。`inspect` 可用 `part/query/topic/lint`，原有建模与修复题另可用 `eval {code}`，编辑题只用 `eval {patch}` 修改。禁止文件、草稿源、导出和其他工具；违规动作收到 `E_POLICY`，与出错的工具调用一样消耗预算。剩余 0 时仍可 `finish`；继续请求工具则本题失败。建模题 `finish` 无需答案，只读题按题面字段作答。交互模式在末尾输出整组汇总；`--out` 要求新路径。
 
 ### 独立模型驱动
 
-传入可信的本地 Node 脚本 `--driver PATH` 后，每题每轮启动一个新驱动进程。驱动从 stdin 读上述事件，把事件发给独立、无仓库访问权限的模型会话，stdout 只返回模型选出的一行动作，日志走 stderr，收到 EOF 退出。单次驱动等待上限 120 秒，MCP 回复上限 65 秒。驱动以临时目录为工作目录；**工具白名单不是操作系统沙箱**，不要运行不受信任的驱动。评测器本身不访问模型服务。
+传入可信的本地 Node 脚本 `--driver PATH` 后，每题每轮启动一个新驱动进程。驱动从 stdin 读上述事件，把事件发给独立、无仓库访问权限的模型会话，stdout 只返回模型选出的一行动作，日志走 stderr，收到 EOF 退出。单次驱动等待上限 120 秒，CLI 执行上限 130 秒。驱动以临时目录为工作目录；**工具白名单不是操作系统沙箱**，不要运行不受信任的驱动。评测器本身不访问模型服务。
 
 ```powershell
 # 自行提供并冻结驱动、模型快照、采样和推理配置，两次运行只换二进制和输出路径。
@@ -104,7 +88,7 @@ node scripts/agent-benchmark.mjs replay target/agent-bench/a.json --exe $oldExe
 - `seededRepair`：最终通过 / 给定缺陷的题；`selfRepair`：最终通过 / 参与者首次提交失败的题。无机会为 `null`，不是 0% 或 100%。
 - `spatialMisuse`：未通过至少一个空间断言 / 有可判定空间结果的有效提交，跨初始和改参阶段每次提交最多记一次；语法失败不混入此分母。`readAnswer` 以所有只读题为分母；`spatialReadError` 只计有模型证据且提交非空答案的只读题。
 - `warnings`、`mismatchWarnings`：有效提交中收到任意基准警告、收到空间/所有者错配或混用警告的比例。题目初始警告另随事件提供，不计为参与者错误；旧版没有警告不代表语义正确。
-- `totalCalls`、`queries`、`queriesPerTask`、`exhausted` 分别计工具尝试、其中的 `inspect`、每题平均查询和超限题数。`textBytes` 与 `structuredBytes` 计收费动作的首段文本与紧凑结构化 JSON 的 UTF-8 字节；`observedBytes` 计发给参与者的完整事件（包括题面、初始回执、两种工具输出及 JSON 包装，不计换行）。不等于模型 token 数，不包括答案、握手或验证开销。
+- `totalCalls`、`queries`、`queriesPerTask`、`exhausted` 分别计工具尝试、其中的 `inspect`、每题平均查询和超限题数。`textBytes` 记录主题帮助文本，`structuredBytes` 记录其余动作的紧凑 JSON 回执，均为 UTF-8 字节；`observedBytes` 计发给参与者的完整事件（包括题面、初始回执、动作结果及 JSON 包装，不计换行）。不等于模型 token 数，不包括答案或验证开销。
 
 ### `design` 专项指标
 
@@ -113,7 +97,7 @@ node scripts/agent-benchmark.mjs replay target/agent-bench/a.json --exe $oldExe
 - `unsupportedVerification`：声称 `continuous` 或宣称 `samples` 却缺少应有采样证据 / 所有明确宣称验证的运动题。`unchecked` 或不答不算宣称，也不能通过；没有宣称时比率为 `null`。只度量这组可核验声明，不从自然语言猜测 Agent 的可信度。
 - `simpleCallsPerTask`：两类简单单件任务的平均工具调用次数，`compare` 的同名差值为新版每题额外调用数。构建耗时、复用率和交换文件回读另见[固定性能及打包检查](../README.md)，不增加参与者的文件权限，不把计时抖动混入动作回放。
 
-评测器本身不注入 SKILL 或强制查询 `design`。比较二进制的帮助发现效果时固定驱动与上下文；如评估完整 Skill，需由同一外部驱动在各自隔离环境加载对应包，记录版本和变动，不将结果归因于某个单一组件。历史 `common` / `spatial` 报告仍可比较，回放需使用报告生成时的评测代码及二进制。
+评测器本身不注入 SKILL 或强制查询 `design`。比较二进制的帮助发现效果时固定驱动与上下文；如评估完整 Skill，需由同一外部驱动在各自隔离环境加载对应包，记录版本和变动，不将结果归因于某个单一组件。v2 工具仅支持同版报告。下方历史试跑的比较和回放需使用原评测代码及二进制。
 
 ## Windows x64 单次非盲试跑
 
@@ -129,8 +113,4 @@ node scripts/agent-benchmark.mjs replay target/agent-bench/a.json --exe $oldExe
 
 后续版本在 `tests/agent-benchmark.mjs` 用旧版首次失败的源和同样的草图、旋转孔板种子执行定向回归。`datum` 的轴名写法已可通过，`sketch.instance` 将草图检查从 2 次查询减为 1 次，`interfaces` 的 `mode=compact,type=cylinder,axis=z` 将该题单次接口查询的结构化字节从 12,379 减至 1,447（Windows x64）。这是选定查询策略的测量，不是新一轮模型成绩，历史试跑不覆盖。
 
-三份记录均已用原二进制回放一致。无需原二进制即可复算公共组差值：
-
-```powershell
-node scripts/agent-benchmark.mjs compare benchmarks/agent/pilot-windows-x64/before.json benchmarks/agent/pilot-windows-x64/after.json
-```
+三份记录均已用原二进制回放一致。

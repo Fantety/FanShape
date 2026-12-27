@@ -9,7 +9,7 @@ fn load(root: &Path, name: &str) -> Json {
 fn preview_overrides_never_change_exchange_scene_or_model() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
-    let mut m = Mcp::new(root);
+    let mut m = TestSession::new(root);
     let built = m.call(
         "eval",
         json!({"code":FIXTURE,"size":192,"out":["start.png","start.fscene","start.stl"]}),
@@ -69,7 +69,7 @@ fn preview_overrides_never_change_exchange_scene_or_model() {
 #[test]
 fn bad_preview_inputs_are_explicit_and_do_not_replace_existing_files() {
     let dir = tempfile::tempdir().unwrap();
-    let mut m = Mcp::new(dir.path());
+    let mut m = TestSession::new(dir.path());
     for preview in [
         json!({"direction":[0,0,0]}),
         json!({"up":[0,1,0]}),
@@ -106,16 +106,16 @@ fn bad_preview_inputs_are_explicit_and_do_not_replace_existing_files() {
             json!({"paths":["test.png","copy.fscene"],"size":128,"preview":preview}),
         );
         assert_eq!(r["error"]["code"], "E_EXPORT", "{r}");
-        assert_eq!(r["exports"], json!(["copy.fscene"]));
+        assert_eq!(r["exports"], json!([dir.path().join("copy.fscene")]));
         assert_eq!(r["revision"], 1);
         assert_eq!(fs::read(&path).unwrap(), b"prior");
     }
 }
 
 #[test]
-fn cli_and_mcp_match_for_fixed_camera_keyframes() {
+fn cli_and_session_match_for_fixed_camera_keyframes() {
     let dir = tempfile::tempdir().unwrap();
-    let mut m = Mcp::new(dir.path());
+    let mut m = TestSession::new(dir.path());
     let preview =
         json!({"direction":[1,-1,1],"center":[0,0,5],"span":100,"colors":{"pin_b":[230,80,80]}});
     let a = m.call(

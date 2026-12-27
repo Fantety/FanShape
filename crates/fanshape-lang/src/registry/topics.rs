@@ -1,11 +1,4 @@
-//! Shared by CLI spec and MCP inspect. The index is built from the same entries
-//! as the detailed help. Only the invocation examples and state model differ.
-#[derive(Clone, Copy)]
-pub(super) enum Interface {
-    Cli,
-    Mcp,
-}
-
+//! The CLI index and detailed help are built from the same entries.
 struct Topic {
     name: &'static str,
     summary: &'static str,
@@ -170,22 +163,15 @@ Read verification_scope=file|mesh|geometry|summary|enhanced and status=verified|
 ];
 
 // Keep command syntax separate from the shared signatures and engineering limits.
-fn instructions(name: &str, interface: Interface) -> &'static str {
-    use Interface::{Cli, Mcp};
-    match (name, interface) {
-        ("core", Cli) => {
+fn instructions(name: &str) -> &'static str {
+    match name {
+        "core" => {
             r#"fanshape spec --topic NAME requires no model. Use eval FILE --patch FRAGMENT --save NEW.iforge for additions (topic=parameters). Read-only: fanshape inspect SOURCE --query '{"kind":"features"}' --json. Use only the query object, not an envelope; pass --part separately. Read --json for full precision."#
         }
-        ("core", Mcp) => {
-            r#"Use inspect {"topic":"NAME"} alone without a model. See topic=parameters for patch + base_revision and inspect source. Read-only: inspect {"query":{"kind":"features"}}. See inspection for scope and filters. Use structuredContent for full precision."#
-        }
-        ("assets", Cli) => {
+        "assets" => {
             r#"inspect pin.step --query '{"kind":"reference"}' --json gives verified occurrence numbers and forge_script. external pin=asset("pin.step",member=1,sha256="<64 hex>"); instance p=place(pin). Paths are relative to the declaring file or --base-dir for inline code. For projects use part="name" or assembly=true. Read-only: interfaces, datum_plane/axis, project_edge, not booleans. Static mates: paired fa/fb replace points/directions. For a group leaf use child="path"; project with datum_child(group,"name"). Inspect assets, asset_diff and bom; verify changes before eval --asset-updates '<object>' --save NEW.iforge. Inspect a definition with --query '{"kind":"definition","name":"pin","detail":{"kind":"faces"}}'. Use --part or repeat --selection. Export with export SOURCE --bundle NEW_DIR. Prepare eval SOURCE --cache DIR before --mode layout --cache DIR; layout is read-only and unverified. Rebuild exact for delivery."#
         }
-        ("assets", Mcp) => {
-            r#"inspect file + query.kind=reference gives verified occurrence numbers and forge_script. external pin=asset("pin.step",member=1,sha256="<64 hex>"); instance p=place(pin). Paths relative to declaring file or eval.base_dir. Use part="name" for .iforge; assembly=true for rigid groups. Read-only: interfaces, datum_plane/axis, project_edge, not booleans. Static mates: paired fa/fb replace points/directions. Inspect assets, asset_diff and bom; change paths/pins via eval.asset_updates. export.bundle writes a portable directory. Before placement: {"kind":"definition","name":"pin","detail":{"kind":"faces"}}. Group leaf: child="path"; project interface: datum_child(group,"name"). Select via part or selection=["group","other/leaf"]. Create eval.cache, then reuse in mode=layout for read-only PNG/poses. Layout never commits or verifies; rerun exact eval for validation/export."#
-        }
-        ("reconstruction", Cli) => {
+        "reconstruction" => {
             r#"Example for a local fixture.iforge: render two fresh views, check the seated collar, then inspect the lifted copy. Keep the original.
 export fixture.iforge --out oblique.png --size 768 --preview '{"direction":[1,-2,1],"center":[0,0,0],"span":110}' --json
 export fixture.iforge --out top.png --size 768 --preview '{"direction":[0,0,1],"center":[0,0,0],"span":110}' --json
@@ -193,93 +179,47 @@ inspect fixture.iforge --query '{"kind":"interference","a":"base","b":"pin_b"}' 
 eval fixture.iforge --set lift=6 --save trial.iforge --json
 inspect trial.iforge --query '{"kind":"interference","a":"base","b":"pin_b"}' --json"#
         }
-        ("reconstruction", Mcp) => {
-            r#"Use the images supplied by the host. Example with an active fixture design (base and pin_b, lift=0): inspect returned PNG images, check contact, test separation and restore. Use fresh output paths and a fresh checkpoint tag.
-{"name":"export","arguments":{"paths":["oblique.png"],"size":768,"preview":{"direction":[1,-2,1],"center":[0,0,0],"span":110}}}
-{"name":"export","arguments":{"paths":["top.png"],"size":768,"preview":{"direction":[0,0,1],"center":[0,0,0],"span":110}}}
-{"name":"inspect","arguments":{"query":{"kind":"interference","a":"base","b":"pin_b"}}}
-{"name":"tx","arguments":{"action":"checkpoint","tag":"before_trial"}}
-{"name":"eval","arguments":{"set":{"lift":6}}}
-{"name":"inspect","arguments":{"query":{"kind":"interference","a":"base","b":"pin_b"}}}
-{"name":"tx","arguments":{"action":"rollback","tag":"before_trial"}}
-{"name":"inspect","arguments":{"query":{"kind":"interference","a":"base","b":"pin_b"}}}"#
-        }
-        ("parameters", Cli) => {
+        "parameters" => {
             r#"Each invocation starts fresh. eval p.iforge --set width=90 --save v2.iforge --no-overwrite --json replaces the whole param expression with a literal; keep formulas in let. Repeat --set only for distinct names. JSON object keys must be unique.
 eval v2.iforge --patch 'extend p | hole(d=4)' --save v3.iforge --json adds param/let/part or extends each old local part once with one or more | calls. New assembly definitions are unplaced. No replacement, instance/mate/external edits or mixing with --code, --set, --base-dir, --asset-updates, layout, --cache or --bundle. Preserve the input; reopen a saved version for recovery.
 inspect v3.iforge --query '{"kind":"source","name":"p"}' --json reads one local declaration; follow next_offset with offset on the same file. Check edit.patch_line and edit.source_line on errors. Use --profile --json for timings."#
         }
-        ("parameters", Mcp) => {
-            "eval code OR .iforge file replaces the whole design. Optional set replaces each named param expression with a numeric literal; keep derived formulas in let.\n\
-            MCP: set alone edits the current revision. Use unique JSON keys. Send base_revision on eval (required for patch) and export to reject stale requests before any effects. Returned parts are rebuilt parts or changed instances only; inspect {} for all. tx checkpoint/rollback require tag; undo/reset omit tag. Reset clears design, history and output tracking, not files. Save .iforge before disconnecting (topic=export).\n\
-            MCP eval {\"base_revision\":1,\"patch\":\"extend p | hole(d=4)\\npart lid=box(width,40,2)\"}. Use the active revision, not a fixed number. One batch adds param/let/part or extends each existing local part once with one or more | calls. No replacement, instance/mate/external edits or mixing with code/file/set/base_dir/asset_updates/layout/cache/bundle. out and profile allowed. In an assembly a new definition is unplaced.\n\
-            inspect {\"query\":{\"kind\":\"source\",\"name\":\"p\"}} reads one committed local param/let/part, revision and byte span. If truncated repeat with offset=next_offset at the same revision. On E_REVISION or timeout reread before editing; edit.patch_line and source_line locate candidate errors. If state_changed=true retry only failed paths with export. Delta lists rebuilt definitions and affected visible parts, not a clearance guarantee.\n\
-            Use profile=true for timings."
-        }
-        ("sketches", Cli) => {
+        "sketches" => {
             r#"Use inspect SOURCE --query '{"kind":"sketch","name":"s"}' --json for a draft. Add instance in the query for a solved projection. Do not put code/file inside --query."#
         }
-        ("sketches", Mcp) => {
-            r#"Inspect query {kind:sketch,name:s} on an active design or supply code OR file inside query for a draft."#
-        }
-        ("paths", Cli) => {
+        "paths" => {
             r#"Use inspect SOURCE [--part NAME] --query '<object>' --json. Omit SOURCE only for all-file reach.
 inspect clearance-route.iforge --query '{"kind":"reach","objects":[{"id":"a","part":"traveler"},{"id":"b","part":"stop"}],"moving":["a"],"trajectory":{"type":"translate","delta":[0,24,0],"steps":7},"clearance":0.5}' --json
 inspect clearance-route.iforge --part track --query '{"kind":"path","min_radius":12,"samples":5,"neighbors":["stop"],"clearance":1}' --json
 Use --query '{"kind":"path","name":"route"}' for the centerline alone."#
         }
-        ("paths", Mcp) => {
-            r#"Read-only inspect examples:
-{"query":{"kind":"reach","objects":[{"id":"a","part":"traveler"},{"id":"b","part":"stop"}],"moving":["a"],"trajectory":{"type":"translate","delta":[0,24,0],"steps":7},"clearance":0.5}}
-{"part":"track","query":{"kind":"path","min_radius":12,"samples":5,"neighbors":["stop"],"clearance":1}}
-Use {"query":{"kind":"path","name":"route"}} for the centerline alone."#
-        }
-        ("reference", Cli) => {
+        "reference" => {
             r#"inspect a.step --query '{"kind":"reference","offset":0,"limit":8,"verify":false}' --json
 inspect a.step --sha256 '<digest>' --query '{"kind":"reference","member":1,"detail":{"kind":"faces"}}' --json
 Use --sha256 to pin each page. Set member in the query instead of --member.
 inspect design.iforge --query '{"kind":"compare","objects":[{"id":"a","part":"body"},{"id":"b","file":"a.step","sha256":"<digest>","member":1,"to":{"origin":[0,0,10]}}],"pairs":[["a","b"]],"clearance":0.5}' --json (omit design.iforge for files only)."#
         }
-        ("reference", Mcp) => {
-            r#"inspect {"file":"a.step","query":{"kind":"reference","offset":0,"limit":8,"verify":false}}
-Inspect one: {"file":"a.step","sha256":"<digest>","query":{"kind":"reference","member":1,"detail":{"kind":"faces"}}}. Pin each page with top-level sha256. Use query.member, not top-level member.
-Compare: {"query":{"kind":"compare","objects":[{"id":"a","part":"body"},{"id":"b","file":"a.step","sha256":"<digest>","member":1,"to":{"origin":[0,0,10]}}],"pairs":[["a","b"]],"clearance":0.5}}"#
-        }
-        ("inspection", Cli) => {
+        "inspection" => {
             r#"inspect SOURCE --json reads a design or STEP/STP/BREP (strict: 64 MiB, 1..256 solids). For a design add --part NAME if needed. For external files choose --member N (1-based) and optionally pin --sha256 DIGEST. Use --query '{"kind":"faces"}' for a shape query. See topic=reference for mixed files and comparison."#
         }
-        ("inspection", Mcp) => {
-            "MCP: inspect {} for the active summary. To load .iforge use eval file; inspect file is for assets/asset_diff on projects or independent CAD inspection (strict default: 64 MiB, 1..256 solids). Temporary inspections never activate a model; see topic=assets for locked definitions. List members without query, then pass a 1-based member for multiple solids and optionally pin asset.sha256 as sha256. Do not combine external file with part, topic or lint. For mixed topology, larger files or cross-model checks see topic=reference (kind:reference and kind:compare)."
-        }
-        ("validation", Cli) => {
+        "validation" => {
             r#"Use lint SOURCE --json separately. For a saved design: inspect fixture.iforge --query '{"kind":"acceptance","checks":[{"id":"seat","type":"contact","a":"base","b":"pin_a"},{"id":"gap","type":"clearance","a":"base","b":"pin_b","minimum":0.1}]}' --json. A successful exit is not an acceptance pass.
 Try parameters before saving: inspect fixture.iforge --query '{"kind":"trial","candidates":[{"id":"rest","set":{"lift":0}},{"id":"bad","set":{"diameter":0}},{"id":"lifted","set":{"lift":6}}],"checks":[{"id":"seat","type":"contact","a":"base","b":"pin_a"},{"id":"lifted_gap","type":"clearance","a":"base","b":"pin_b","minimum":0.1}]}' --json. To keep the lifted candidate, run eval fixture.iforge --set lift=6 --save lifted.iforge --no-overwrite and repeat acceptance on the new file."#
         }
-        ("validation", Mcp) => {
-            r#"Use inspect with lint=true separately. On an active design inspect {"query":{"kind":"acceptance","checks":[{"id":"seat","type":"contact","a":"base","b":"pin_a"},{"id":"gap","type":"clearance","a":"base","b":"pin_b","minimum":0.1}]}}. Check status and revision, not just isError.
-Before editing, inspect {"query":{"kind":"trial","candidates":[{"id":"rest","set":{"lift":0}},{"id":"bad","set":{"diameter":0}},{"id":"lifted","set":{"lift":6}}],"checks":[{"id":"seat","type":"contact","a":"base","b":"pin_a"},{"id":"lifted_gap","type":"clearance","a":"base","b":"pin_b","minimum":0.1}]}}. To apply a selected candidate, send eval with its set and the returned base_revision. On E_REVISION inspect and rerun trial; repeat acceptance after committing."#
-        }
-        ("views", Cli) => {
+        "views" => {
             r#"Add --preview '{"direction":[1,-2,1],"center":[0,0,0],"span":120,"ghost":["base"],"colors":{"pin":[220,80,40]},"markers":[[12,0,2]]}' to eval or export with --out review.png. PNG only; --part selects first."#
         }
-        ("views", Mcp) => {
-            r#"MCP eval or export: add preview to a request with a PNG target. PNG only; part selects first. Example: {"paths":["review.png"],"preview":{"direction":[1,-2,1],"center":[0,0,0],"span":120,"ghost":["base"],"colors":{"pin":[220,80,40]},"markers":[[12,0,2]]}}."#
-        }
-        ("export", Cli) => {
+        "export" => {
             r#"Use export SOURCE --out PATH or eval SOURCE --out PATH. Add --no-overwrite to protect existing --out and --save files. Use distinct targets outside cache and bundle directories. Optional --profile --json. Inspect written STL with inspect part.stl --query '{"kind":"export"}' --json. For STEP/BREP use inspect scene.step --against scene.iforge [--part NAME] --json. For stronger checks: inspect scene.step --against scene.iforge --query '{"kind":"export","material":true,"interfaces":[{"id":"seat","part":"base","face":{"type":"plane","normal":"z"},"tolerance":0.01}]}' --json. Omit query.compare with --against. Optional --sha256 pins the file; provenance is unknown across invocations. Check exports and failures for files, delivery_failures for cache and bundle directories. Retry failed targets only from the newly saved source or repeat the original inputs and overrides. Use new directories."#
-        }
-        ("export", Mcp) => {
-            r#"Use eval out or export paths. Set no_overwrite=true to protect existing files; use distinct targets outside cache and bundle directories. Optional profile=true. Check exports and failures for files; eval lists directory errors in delivery_failures.cache and delivery_failures.bundle. A failure can follow a commit; check revision and state_changed. Retry failed files or a bundle with export and the committed base_revision. Cache creation requires a separate exact eval from the saved design. Regenerate stale outputs after edits or rollback. provenance.status=current_revision|stale_revision requires matching path and digest in this session, otherwise unknown.
-Read-only inspect {"file":"part.stl","query":{"kind":"export"}}. Pin the file with top-level sha256. Compare exact files to the active design: {"file":"scene.step","query":{"kind":"export","compare":{}}}; set compare.part for one visible object. Stronger example: {"file":"scene.step","query":{"kind":"export","compare":{},"material":true,"interfaces":[{"id":"seat","part":"base","face":{"type":"plane","normal":"z"},"tolerance":0.01}]}}."#
         }
         _ => "",
     }
 }
 
-pub(super) fn guide(name: &str, interface: Interface) -> Option<String> {
+pub(super) fn guide(name: &str) -> Option<String> {
     let topic = TOPICS.iter().find(|t| t.name == name)?;
     let mut text = format!("{}: {}", topic.name, topic.summary);
-    for section in [instructions(name, interface), topic.details] {
+    for section in [instructions(name), topic.details] {
         if !section.is_empty() {
             text.push('\n');
             text.push_str(section);

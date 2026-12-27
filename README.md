@@ -1,87 +1,64 @@
-# FanShape
-
-**English** | [简体中文](README.zh-CN.md)
-
-FanShape is a headless parametric CAD tool for AI agents. Create, inspect, and export mechanical parts and assemblies locally using an Agent Skill, the CLI, or the MCP server.
+<h1 align="center">
+  <img src="assets/fanshape.svg" width="96" height="96" alt=""><br>
+  FanShape
+</h1>
 
 <p align="center">
-  <a href="docs/images/enclosure-assembled.png"><img src="docs/images/enclosure-assembled.png" alt="Electronics enclosure with the cover installed" width="49%"></a>
-  <a href="docs/images/enclosure-interior.png"><img src="docs/images/enclosure-interior.png" alt="Open enclosure showing the circuit board, heat sinks, and connectors" width="49%"></a>
+  <strong>A local parametric CAD Skill for AI agents</strong><br>
+  Model parts and assemblies, check fit and motion, and export STEP, BREP, STL or PNG.<br>
+  Keep the editable <code>.iforge</code> file for the next change.
 </p>
 
-## Features
+<p align="center">
+  <a href="README.zh-CN.md">简体中文</a> · <a href="#downloads">Downloads</a> · <a href="#skill-guides">Skill guides</a> · <a href="examples/">Examples</a>
+</p>
 
-- **Parts:** Constrained sketches, extrusions, revolves, sweeps, lofts, Boolean operations, holes, chamfers, and fillets.
-- **Function geometry:** Define pure equations with `let`, then feed them to `profile`, `path` or `surface`. Try the [spring and fluted post](examples/function-spring.iforge), [periodic ring](examples/function-ring.iforge) or [normal-offset saddle](examples/function-saddle.iforge).
-- **Assemblies:** Position parts, apply mates, analyze degrees of freedom, check for interference, and sample motion.
-- **[Linked assets](docs/Agent.md#持久化外部模型):** Pin STEP/BREP members or rigid subprojects, align local frames, inspect revisions and BOMs, and export a portable directory. Try `fanshape eval examples/paired-units.iforge --bundle delivered --json`.
-- **Inspection:** Measure dimensions, area, and volume. Check geometry validity and [inspect](docs/Agent.md) coaxial segments, hole layouts, symmetry, repeated geometry, and local wall thickness on active parts or read-only STEP/BREP files.
-- **Cross-model checks:** Page mixed STEP/BREP files, align verified occurrences with parts or instances, and check pairs for interference and required clearance without importing them. See `fanshape spec --topic reference`.
-- **Path analysis:** Sample temporary rigid motion without mates, inspect analytic bends and section frames, and measure a swept body's clearance to its neighbors. See `fanshape spec --topic paths`.
-- **[Delivery checks](docs/Agent.md#导出与交付验证):** Check binary STL files or compare STEP/BREP summaries with `inspect file.step --against design.iforge --json`. Matching summaries do not establish local shape or interface positions. Add `material` or named `interfaces` to the export query for stronger evidence.
-- **[Reconstruct from references](docs/Design.md#从照片或尺寸图还原实物):** `fanshape spec --topic reconstruction` or `inspect {"topic":"reconstruction"}` guides an image-capable agent through interpreting views, checking connections and testing a parameter change. Not automatic image conversion.
-- **[Engineering views](docs/Agent.md#工程视图与场景交接):** Compare poses at fixed scale, clip or isolate objects, and hand off colored world meshes via `.fscene`. See `fanshape spec --topic views`.
-- **Editing and export:** Change parameters in an `.iforge` source file, rebuild the model, and export STEP/BREP solids, STL meshes, or PNG previews.
-
-**New in 0.3.1:** Use a second view to spot missing features, check where parts connect, and retest the fit after a parameter change. [Release notes](docs/releases/v0.3.1.md).
-
-**In the working tree, not in the downloads below:** [Named acceptance checks](docs/Agent.md#一次性工程验收) for clearances and contact at one pose, [read-only parameter trials](docs/Agent.md#批量参数试算), explicit verification scope and optional `--no-overwrite` protection.
+<p align="center">
+  <a href="docs/images/enclosure-assembled.png"><img src="docs/images/enclosure-assembled.png" width="52%" alt="Electronics enclosure with the lid and connector openings"></a>
+  <a href="docs/images/enclosure-interior.png"><img src="docs/images/enclosure-interior.png" width="44%" alt="Inside the enclosure: board, heat sinks and connectors"></a>
+</p>
 
 ## Downloads
 
-Download **v0.3.1** for your platform below, or browse [all releases](https://github.com/Fantety/FanShape/releases).
+The **v0.3.1 offline Skill** includes the CLI, native runtime and examples. No CAD application is required.
 
-Choose one independent workflow. The **offline Skill** uses a bundled local CLI and saved design files. The **portable package** provides the command line and a standalone MCP server. Both include the native runtime. Neither requires the other. See [interface requirements](docs/AgentInterfaces.md).
+[Windows x64 (ZIP)](https://github.com/Fantety/FanShape/releases/download/v0.3.1/FanShape-0.3.1-windows-x64-skill.zip) · [Linux x64 (glibc, tar.gz)](https://github.com/Fantety/FanShape/releases/download/v0.3.1/FanShape-0.3.1-linux-x64-skill.tar.gz) · [macOS Apple Silicon (tar.gz)](https://github.com/Fantety/FanShape/releases/download/v0.3.1/FanShape-0.3.1-macos-arm64-skill.tar.gz) · [macOS Intel (tar.gz)](https://github.com/Fantety/FanShape/releases/download/v0.3.1/FanShape-0.3.1-macos-x64-skill.tar.gz)
 
-| Platform | Full Skill | Portable CLI / MCP |
-|---|---|---|
-| Windows x64 | [ZIP](https://github.com/Fantety/FanShape/releases/download/v0.3.1/FanShape-0.3.1-windows-x64-skill.zip) | [ZIP](https://github.com/Fantety/FanShape/releases/download/v0.3.1/FanShape-0.3.1-windows-x64.zip) |
-| Linux x64 (glibc) | [TAR.GZ](https://github.com/Fantety/FanShape/releases/download/v0.3.1/FanShape-0.3.1-linux-x64-skill.tar.gz) | [TAR.GZ](https://github.com/Fantety/FanShape/releases/download/v0.3.1/FanShape-0.3.1-linux-x64.tar.gz) |
-| macOS Apple Silicon | [TAR.GZ](https://github.com/Fantety/FanShape/releases/download/v0.3.1/FanShape-0.3.1-macos-arm64-skill.tar.gz) | [TAR.GZ](https://github.com/Fantety/FanShape/releases/download/v0.3.1/FanShape-0.3.1-macos-arm64.tar.gz) |
-| macOS Intel | [TAR.GZ](https://github.com/Fantety/FanShape/releases/download/v0.3.1/FanShape-0.3.1-macos-x64-skill.tar.gz) | [TAR.GZ](https://github.com/Fantety/FanShape/releases/download/v0.3.1/FanShape-0.3.1-macos-x64.tar.gz) |
+[SHA-256 checksums](https://github.com/Fantety/FanShape/releases/download/v0.3.1/SHA256SUMS) · [All releases](https://github.com/Fantety/FanShape/releases)
 
-[Release notes · v0.3.1](https://github.com/Fantety/FanShape/releases/tag/v0.3.1) · [SHA-256 checksums](https://github.com/Fantety/FanShape/releases/download/v0.3.1/SHA256SUMS)
+## First model
 
-## Usage
+Extract the archive and copy the entire `fanshape/` folder into your agent’s skills directory. Open a writable project and ask:
 
-### Skill
+> Use FanShape to widen the example mounting plate from 120 to 160 mm. Keep all four hole centers 12 mm from the adjacent edges. Save a new `.iforge` file, export STEP and PNG, then measure the hole spacing in the STEP file.
 
-1. Extract the Skill archive and copy the entire `fanshape/` folder into your agent's skills directory.
-2. Ask the agent to use `fanshape` and specify the part dimensions and output format. Each edit reads a file and saves a new one. When updating, replace the complete folder, not just `SKILL.md`, so the guide, examples and executable stay in sync.
+The [plate](examples/plate.iforge) should measure **160 × 80 × 10 mm**, with hole centers **136 mm** apart horizontally and **56 mm** apart vertically.
 
-For a source-only install, copy [the entire skill directory](skills/fanshape/SKILL.md) with its resources and supply a trusted absolute path to a FanShape 0.3.x CLI with its runtime (`FANSHAPE_CLI`). This variant does not contain binaries. Check `--version` and `doctor --json` first.
+<details>
+<summary>Run the same example with the bundled CLI</summary>
 
-The skill combines [shared engineering guidance](skills/fanshape/references/engineering/index.md) with [design domains](skills/fanshape/references/domains/index.md) as needed. Ask about the actual problem, for example: “Review this robot controller housing for plug access, cable movement and lid removal.” The agent can combine FRC robotics and enclosure design without loading both for an unrelated part. See [adding a domain](docs/SkillDomains.md) for the authoring template and acceptance checks.
-
-### CLI
-
-Run these commands from the root of the extracted portable package. In Windows PowerShell, replace `./fanshape` with `.\fanshape.exe`.
+Run in a fresh directory containing the extracted `fanshape/` folder (Bash or PowerShell 7.3+).
 
 ```sh
-./fanshape doctor --json
-./fanshape spec
-./fanshape eval examples/plate.iforge --set width=160 --save plate.iforge --out plate.step --out plate.png
+./fanshape/bin/fanshape doctor --json
+./fanshape/bin/fanshape eval fanshape/assets/examples/plate.iforge --set width=160 --save wide.iforge --out wide.step --out wide.png
+./fanshape/bin/fanshape inspect wide.step --query '{"kind":"features","type":"pattern"}' --json
 ```
 
-`doctor` checks the runtime. `spec` lists available topics. `eval` changes the plate width from 120 mm to 160 mm and saves the updated source, a STEP model, and a PNG preview.
+Read `features[0].pitch` along the pattern’s `u` and `v` directions, not necessarily X then Y.
 
-### MCP
+</details>
 
-Add the following to your MCP client configuration. Set `command` to the absolute path of the executable in the portable package root. On Windows, use `fanshape.exe`.
+## Skill guides
 
-```json
-{
-  "mcpServers": {
-    "fanshape": {
-      "command": "/absolute/path/to/fanshape",
-      "args": ["mcp"]
-    }
-  }
-}
-```
+The [Skill](skills/fanshape/SKILL.md) loads guides by task. [Build from source](docs/Build.md#构建) for the new guide structure and verification features below. They are not in v0.3.1.
 
-## Documentation
+| Guide | What to do |
+|---|---|
+| [Core](skills/fanshape/references/core/modeling.md) | [Model from photos or drawings](skills/fanshape/references/core/reconstruction.md), [edit a design](skills/fanshape/references/core/editing.md) and [verify exported files](skills/fanshape/references/core/delivery.md). |
+| [Engineering](skills/fanshape/references/engineering/index.md) | Review tolerances, fasteners, assembly access, motion and [manufacturing constraints](skills/fanshape/references/engineering/manufacturing/index.md). |
+| [Domains](skills/fanshape/references/domains/index.md) | [Enclosures](skills/fanshape/references/domains/enclosures/index.md): [plug clearance](skills/fanshape/references/domains/enclosures/port-study.md). [FRC robotics](skills/fanshape/references/domains/frc-robotics/index.md): [intake roller spacing](skills/fanshape/references/domains/frc-robotics/gap-study.md). |
 
-[Examples](examples/) · [Design and verification](docs/Design.md) · [ForgeScript syntax](docs/ForgeScript.md) · [CLI and MCP](docs/Agent.md) · [Build and release](docs/Build.md) (guides in Chinese)
+Use [`trial`](docs/Agent.md#批量参数试算) to compare parameter sets without saving and [`acceptance`](docs/Agent.md#一次性工程验收) to check contact and clearance. Protect files with `--no-overwrite`, then [check for material differences and misplaced interfaces](docs/Agent.md#按需对照材料与接口) in STEP/BREP exports.
 
-FanShape: [MIT](LICENSE) · OCCT 8.0.2: [LGPL 2.1 + Open CASCADE Exception](licenses/README.md)
+[CLI reference](docs/Agent.md) · [ForgeScript](docs/ForgeScript.md) · [Build and release](docs/Build.md) · [MIT](LICENSE) · [OCCT license](licenses/README.md)

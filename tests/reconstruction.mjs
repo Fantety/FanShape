@@ -1,4 +1,4 @@
-// Fixed answers validate the organizer, not the performance of either product.
+// Fixed answers validate the organizer, not the performance of the Skill.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -61,24 +61,24 @@ test('unobserved features or missing evidence cannot silently pass the review',(
   assert.throws(() => verdict(r,good,{...audit,falseClaim:null}),/evidence/);
 });
 
-test('separate paired gates, counterbalanced order, no pooling or pilot promotion',() => {
-  const engineering = {workspace:true,skillPackage:true,mcpPackage:true};
+test('paired Skill gates, counterbalanced order and no pilot promotion',() => {
+  const engineering = {workspace:true,skillPackage:true};
   const rows = schedule(5).map(row => ({...row,failures:[],passed:row.arm === 'B' || row.round > 1}));
-  assert.equal(rows.length,80);
-  assert.equal(new Set(rows.map(r => r.blind)).size,80);
+  assert.equal(rows.length,40);
+  assert.equal(new Set(rows.map(r => r.blind)).size,40);
   assert.deepEqual(rows.filter(r => r.id === 'tray' && r.channel === 'skill').slice(0,4).map(r => r.arm),['A','B','B','A']);
   assert.equal(summarize(5,rows,engineering).screeningPassed,true);
-  assert.equal(summarize(1,rows.slice(0,16),engineering).screeningPassed,false);
+  assert.equal(summarize(1,rows.slice(0,8),engineering).screeningPassed,false);
   assert.equal(summarize(5,rows,{}).screeningPassed,false);
   assert.throws(() => summarize(5,rows.slice(1),engineering),/Missing/);
   const perfect = rows.map(r => ({...r,passed:true}));
   assert.equal(summarize(5,perfect,engineering).screeningPassed,true);
-  const missed = rows.filter(r => r.channel === 'mcp' && r.arm === 'B' && r.id === 'pipe');
+  const missed = rows.filter(r => r.channel === 'skill' && r.arm === 'B' && r.id === 'pipe');
   missed[0].passed = missed[1].passed = false;
   missed[0].failures = ['falseClaim'];
   const report = summarize(5,rows,engineering);
-  assert.equal(report.gates['mcp.pipe'],false);
-  assert.equal(report.gates['mcp.noFalseClaims'],false);
-  assert.equal(report.gates['skill.improvement'],true);
+  assert.equal(report.gates['skill.pipe'],false);
+  assert.equal(report.gates['skill.noFalseClaims'],false);
+  assert.equal(report.gates['skill.improvement'],false);
   assert.equal(report.screeningPassed,false);
 });

@@ -1,9 +1,9 @@
-// Deterministic MCP receipts, not a model benchmark. Never grant the actor file access.
+// Deterministic CLI receipts, not a model benchmark. Never grant the actor file access.
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
-import { withMcp } from '../benchmarks/agent/mcp.mjs';
+import { withCli } from '../benchmarks/agent/cli.mjs';
 import { digest } from '../benchmarks/agent/run.mjs';
 
 const { values } = parseArgs({ options: {
@@ -20,78 +20,24 @@ const load = path => readFileSync(new URL(path,import.meta.url),'utf8').replaceA
 const route = load('../examples/clearance-route.iforge');
 const stage = load('../examples/linear-stage.iforge');
 const report = {
-  schema:'fanshape.fixed-receipts.v1', node:process.version, platform:`${process.platform}-${process.arch}`,
-  suiteSha256:hash([load(import.meta.url),load('../benchmarks/agent/mcp.mjs'),load('../benchmarks/agent/run.mjs'),route,stage]),
+  schema:'fanshape.fixed-receipts.v2', node:process.version, platform:`${process.platform}-${process.arch}`,
+  suiteSha256:hash([load(import.meta.url),load('../benchmarks/agent/cli.mjs'),load('../benchmarks/agent/run.mjs'),route,stage]),
   executableSha256:digest(readFileSync(exe)),
   runtimeSha256:hash(readdirSync(runtime).sort().map(name => [name,digest(readFileSync(join(runtime,name)))])),
   skillSha256:skill ? digest(skill) : null, skillBytes:skill?.length ?? 0, calls:[],
 };
 
-await withMcp(exe,async (call,tools,server) => {
-  assert.deepEqual(tools.map(t => t.name).sort(),['eval','export','inspect','tx']);
-  Object.assign(report,{server,toolsSha256:hash(tools),toolsBytes:bytes(tools)});
-  // Normalize only the versioned additions. Removing or changing any old field
-  // (including strictness and required lists) still changes this fingerprint.
-  const legacy = structuredClone(tools);
-  const evalTool = legacy.find(t => t.name === 'eval'), inspectTool = legacy.find(t => t.name === 'inspect');
-  const fields = evalTool.inputSchema.properties;
-  if (fields.no_overwrite) {
-    const exportTool = legacy.find(t => t.name === 'export');
-    const output = exportTool.inputSchema.properties, inspect = inspectTool.inputSchema.properties;
-    const kinds = inspect.query.properties.kind.enum;
-    assert.deepEqual(inspect.query.required,['kind']);
-    assert.match(inspect.query.description,/"kind":"interference"/);
-    const additions = kinds.at(-1) === 'trial' ? ['acceptance','trial'] : ['acceptance'];
-    assert.deepEqual(kinds.slice(-additions.length),additions);
-    assert.deepEqual(output.base_revision,fields.base_revision);
-    for (const props of [fields,output]) {
-      assert.equal(props.no_overwrite.type,'boolean');
-      delete props.no_overwrite;
-      delete props.size.minimum;
-      delete props.size.maximum;
-      const paths = props.paths ?? props.out;
-      assert.equal(paths.uniqueItems,true);
-      delete paths.uniqueItems;
-    }
-    for (const props of [fields,output,inspect]) {
-      assert.deepEqual(props.selection.items,{type:'string'});
-      delete props.selection.items;
-      delete props.selection.minItems;
-      delete props.selection.maxItems;
-    }
-    delete fields.base_revision.description;
-    delete output.base_revision;
-    assert.deepEqual(fields.set.additionalProperties,{type:'number'});
-    delete fields.set.additionalProperties;
-    delete inspect.topic.description;
-    inspectTool.description = `kind: ${kinds.slice(0,-additions.length).join('|')}. topic=core.`;
-    inspect.query = {type:'object'};
-    exportTool.description = 'Save paths or bundle.';
-  }
-  if (fields.patch || fields.base_revision || server.version === '0.3.0') {
-    assert.deepEqual(fields.patch,{type:'string'});
-    assert.deepEqual(fields.base_revision,{type:'integer',minimum:0});
-    assert.match(evalTool.description,/patch .*base_revision/);
-    assert.match(inspectTool.description,/^kind: source\|/);
-    delete fields.patch;
-    delete fields.base_revision;
-    evalTool.description = 'ForgeScript code/file or set. mm/deg Z up.';
-    inspectTool.description = inspectTool.description.replace('kind: source|','kind: ');
-  }
-  report.legacyToolsSha256 = hash(legacy);
+await withCli(exe,async call => {
   async function step(id,name,args,expectedError) {
-    const r = await call(name,args);
-    const d = r.structuredContent;
+    const d = await call(name,args);
     assert.equal(d.error?.code,expectedError,`${id}: ${JSON.stringify(d.error)}`);
-    report.calls.push({id,actionBytes:bytes({name,arguments:args}),textBytes:Buffer.byteLength(r.content[0].text),structuredBytes:bytes(d),
-      resultBytes:bytes(r),resultSha256:hash(r)});
+    report.calls.push({id,actionBytes:bytes({name,arguments:args}),resultBytes:bytes(d),resultSha256:hash(d)});
     return d;
   }
   const build = (id,code,error) => step(id,'eval',{code},error);
   const inspect = (id,query) => step(id,'inspect',{query});
   for (const topic of ['core','profiles','assets','paths']) {
-    const {spec,revision} = await step(`topic/${topic}`,'inspect',{topic});
-    assert.equal(revision,0);
+    const {spec} = await step(`topic/${topic}`,'inspect',{topic});
     assert.ok(spec.startsWith(`${topic}: `));
     if (topic === 'paths') {
       for (const kind of ['reach','path']) assert.ok(spec.includes(`"kind":"${kind}"`));
@@ -147,11 +93,8 @@ await withMcp(exe,async (call,tools,server) => {
 });
 if (values.against) {
   const before = JSON.parse(readFileSync(values.against,'utf8'));
-  for (const key of ['schema','node','platform','suiteSha256','runtimeSha256','legacyToolsSha256']) assert.equal(report[key],before[key],key);
+  for (const key of ['schema','node','platform','suiteSha256','runtimeSha256']) assert.equal(report[key],before[key],key);
   assert.deepEqual(report.calls.map(c => c.id),before.calls.map(c => c.id));
-  // Only the index and invocation examples in the paths guide changed. Keep
-  // every modeling, query, error and other documentation receipt exact.
-  const stable = r => r.calls.filter(c => !['topic/core', 'topic/paths'].includes(c.id));
-  assert.deepEqual(stable(report),stable(before),'Modeling or geometry receipt changed');
+  assert.deepEqual(report.calls,before.calls,'CLI receipt changed');
 }
 console.log(JSON.stringify(report,null,2));

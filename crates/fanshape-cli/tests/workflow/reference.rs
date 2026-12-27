@@ -1,7 +1,7 @@
 use super::*;
 use fanshape_kernel::Op;
 
-fn reference(m: &mut Mcp, file: &str) -> Json {
+fn reference(m: &mut TestSession, file: &str) -> Json {
     let result = m.call("inspect", json!({"file":file,"query":{"kind":"reference"}}));
     assert_eq!(result["aggregate_verified"], false, "{result}");
     result
@@ -29,7 +29,7 @@ fn mixed_occurrences_keep_errors_local_and_cannot_escape_into_the_design() {
     let mixed = k.make(&Op::Compound, &[&pair, &good, &good], 0).unwrap();
     k.write(&mixed, &root.join("mixed.brep"), Format::Brep)
         .unwrap();
-    let mut m = Mcp::new(root);
+    let mut m = TestSession::new(root);
     let strict = m.call("inspect", json!({"file":"mixed.brep"}));
     assert_eq!(strict["error"]["code"], "E_ASSET", "{strict}");
     let r = reference(&mut m, "mixed.brep");
@@ -104,7 +104,7 @@ fn paged_reference_has_independent_resource_limits() {
         .unwrap();
     k.write(&group, &root.join("large.brep"), Format::Brep)
         .unwrap();
-    let mut m = Mcp::new(root);
+    let mut m = TestSession::new(root);
     assert!(m.call("inspect", json!({"file":"large.brep"}))["error"].is_object());
     let page=m.call("inspect",json!({"file":"large.brep","query":{"kind":"reference","verify":false,"offset":254,"limit":2}}));
     assert_eq!(page["total"], 257, "{page}");
@@ -159,21 +159,21 @@ fn paged_reference_has_independent_resource_limits() {
 fn compare_pinned_files_and_world_instances_without_committing() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
-    let mut writer = Mcp::new(root);
+    let mut writer = TestSession::new(root);
     let src = "part block=box(10,4,6);instance installed=place(block,at=(20,0,0));mate fixed=ground(installed)";
     let r = writer.call(
         "eval",
         json!({"code":src,"out":["origin.step","copy.brep"]}),
     );
     assert_eq!(r["valid"], true, "{r}");
-    let mut m = Mcp::new(root);
+    let mut m = TestSession::new(root);
     let step = reference(&mut m, "origin.step");
     let brep = reference(&mut m, "copy.brep");
     assert_eq!(step["members"][0]["name"], "installed", "{step}");
     assert_eq!(step["members"][0]["location"][0][3], 20.);
-    let a = json!({"id":"A","file":"origin.step","member":1,"sha256":step["asset"]["sha256"]});
+    let a = json!({"id":"A","file":root.join("origin.step"),"member":1,"sha256":step["asset"]["sha256"]});
     // Map the file-space center (not the local origin) and turn 90 degrees.
-    let b = json!({"id":"B","file":"copy.brep","member":1,"sha256":brep["asset"]["sha256"],
+    let b = json!({"id":"B","file":root.join("copy.brep"),"member":1,"sha256":brep["asset"]["sha256"],
         "from":{"origin":[20,0,0]},"to":{"origin":[30,0,0],"u":[0,1,0],"v":[-1,0,0]}});
     let q = json!({"kind":"compare","objects":[a,b],"clearance":2});
     let file_only = m.call("inspect", json!({"query":q}));
@@ -243,7 +243,7 @@ fn compare_pinned_files_and_world_instances_without_committing() {
 #[test]
 fn compare_contact_clearance_and_invalid_requests() {
     let dir = tempfile::tempdir().unwrap();
-    let mut m = Mcp::new(dir.path());
+    let mut m = TestSession::new(dir.path());
     m.call("eval", json!({"code":"part block=box(2,4,6)"}));
     let a = json!({"id":"a","part":"block"});
     let b = json!({"id":"b","part":"block","to":{"origin":[2,0,0]}});

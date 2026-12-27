@@ -454,15 +454,7 @@ pub(super) fn lookup(name: &str) -> Option<&'static Operation> {
 mod topics;
 
 pub fn spec(topic: &str) -> Option<String> {
-    render_spec(topic, topics::Interface::Mcp)
-}
-
-pub fn cli_spec(topic: &str) -> Option<String> {
-    render_spec(topic, topics::Interface::Cli)
-}
-
-fn render_spec(topic: &str, interface: topics::Interface) -> Option<String> {
-    let mut text = topics::guide(topic, interface)?;
+    let mut text = topics::guide(topic)?;
     let operations = OPS.iter().filter(|op| op.topic == topic);
     // Keep the trailing machine-readable signatures and their field order unchanged.
     for op in operations.clone() {

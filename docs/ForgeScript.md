@@ -4,7 +4,7 @@ ForgeScript 是有限、声明式的机械建模语言。它支持受限的纯�
 
 ## 独立补丁入口
 
-`.iforge` 与 `eval.code` 始终是完整源。只有 `eval.patch` 和 CLI `--patch` 接受下列片段，例如对[初始板](../examples/incremental-base.iforge)一次增加参数、派生量、加工和关联盖板：
+`.iforge` 与 `eval --code` 始终使用完整源。只有 `eval SOURCE --patch` 接受下列片段，例如对[初始板](../examples/incremental-base.iforge)一次增加参数、派生量、加工和关联盖板：
 
 ```text
 param margin=12
@@ -15,7 +15,7 @@ part lid=box(width,depth,3) | move(0,0,20)
 
 新声明可以前向引用，但不能重名、成环或改变旧引用的绑定。`extend` 后必须是基线中已有的本地 `part` 名称，接一个或多个注册为管道特征的调用。同一目标每批至多一次；新件的操作直接写在声明内。语句以换行或 `;` 分隔。不得修改实例、配合、外部声明或替换、删除、重排已有语句。
 
-补丁按解析字节位置将管道接在原表达式之后、分号或尾注释之前，新增声明放在文件末尾；不重印未编辑区域。`extend` 不是全局保留字，也不作为指令保存。片段与合成源分别受 1 MiB、词法和嵌套预算限制，合成源还要通过完整建模检查。单行追加不另起一行；多行改动后的诊断按当前源码定位；只有行号变化时，复用原有几何。会话修订、出错和保存见[增量编辑](Agent.md#增量编辑与局部纠错)。
+补丁按解析字节位置将管道接在原表达式之后、分号或尾注释之前，新增声明放在文件末尾；不重印未编辑区域。`extend` 不是全局保留字，也不作为指令保存。片段与合成源分别受 1 MiB、词法和嵌套预算限制，合成源还要通过完整建模检查。单行追加不另起一行；多行改动后的诊断按当前源码定位；只有行号变化时，复用原有几何。另存版本和错误恢复见[增量编辑](Agent.md#增量编辑与局部纠错)。
 
 ## 坐标和单位
 
@@ -72,7 +72,7 @@ external unit = asset("../unit/main.iforge",assembly=true,sha256="<64 hex>")
 ```
 
 - 文件身份必须是字面量，不允许用参数计算路径、选择器或摘要。三种选择器互斥。STEP/STP/BREP `member` 是 `reference` 从 1 起的**出现序号**，不是严格读取的实体编号。成员已包含文件累计变换；单成员深检通过不代表整文件通过。`.iforge` 的 `part` 按定义名取局部实体，沿用子项目参数。`assembly=true` 可用于两类来源，要求整组可用，不删除错误成员。
-- 相对路径逐层以声明文件目录为准；内联源码和标准输入用 `base_dir` 或调用目录。允许绝对、上级及系统可访问的共享路径。新加载必须核对实际字节。编辑数字参数、撤销、回滚及进程恢复使用会话快照；[迁移或更新依赖](Agent.md#持久化外部模型)用显式操作。
+- 相对路径逐层以声明文件目录为准；内联源码和标准输入用 `--base-dir` 或调用目录。允许绝对、上级及系统可访问的共享路径。每次调用重新核对依赖的实际字节；[迁移或更新依赖](Agent.md#持久化外部模型)用显式操作。
 - `external` 永不自动可见。可以只摆放外部实例，也可只将外部单实体用作 `datum_plane`、`datum_axis` 和草图 `project_edge` 的精确来源。不得赋给 `part`、进入造型管道或做布尔操作数；别名也不会解除只读限制。不从测量结果隐式生成数值参数。
 - 对刚性组用 `datum_axis(unit,faces(axis=z),child="post")` 等按叶定义空间重选，再变换到组局部。`datum_child(unit,"mount")` 读取子项目命名接口；子项目中按零件定义声明的接口要用 `"实例/基准"` 区分出现。父级只约束整组，不驱动内部运动副。重复放置时叶路径如 `left_unit/post`，叶位姿是父级世界位姿与子局部位姿的乘积。
 
@@ -130,7 +130,7 @@ mate seat = mate_plane(lower,upper,z,(0,0,-1),(0,0,2),(0,0,-2),offset=gap)
 - **基准空间**：可声明 `space=world`、`space=part,owner=pin`、`space=instance,owner=pin_a`。省略为 `consumer_defined`。局部所有者必须是相应类型的真实声明，可前向引用，不形成几何依赖。`datum_relative` 继承空间，`datum_align` 保存 `mapping_from` 与目标空间。`place(...,frame=f)` 将 f 当作定义到世界的位姿；草图/截面将其当作定义中的坐标系；运动副 `fa/fb` 将其当作各自零件定义中的局部坐标系。空间或所有者错配、未标注、混用及未固定的对齐初值在 `datum_warnings` 提示，保留原数值，不自动转换，不阻止提交。
 - **不是动态约束**：`datum_align` 只计算声明的放置/求解初值，不会自动跟踪另一个实例求解后的移动。动态联系仍使用 `mate` 和运动副；固定声明位姿需显式 `ground`。
 - **验证与检查**：所有命名基准（即使尚未使用）都在事务内验证；输入及组合后的原点必须有限且每分量在 ±10⁹ mm 内。每次解析最多 128 层调用、4096 个不同调用节点，超限报 `E_BUDGET`，共享表达式不会指数展开。前向引用允许、循环报 `E_DEPENDENCY`；失败不提交部分基准或几何。
-- `inspect {"kind":"scene"}` 的 `source_datums.entries` 按源 `let` 名返回解析后的 `frame`、`operation`、`source_line`（构造表达式所在行；别名仍指向原构造）。逐项读取 `space/owner`，不自动换算为世界基准。`part` 聚焦仅过滤场景对象，不过滤这些源基准。`scene` 的世界候选不能直接作为定义空间规则；使用下述 `interfaces` 查询。
+- `inspect SOURCE --query '{"kind":"scene"}'` 的 `source_datums.entries` 按源 `let` 名返回解析后的 `frame`、`operation`、`source_line`（构造表达式所在行；别名仍指向原构造）。逐项读取 `space/owner`，不自动换算为世界基准。`part` 聚焦仅过滤场景对象，不过滤这些源基准。`scene` 的世界候选不能直接作为定义空间规则；使用下述 `interfaces` 查询。
 
 ```text
 param reach = 12
@@ -190,7 +190,7 @@ mate guide = prismatic(fixed,slide,fa=along_x,fb=along_x,travel=stroke,travel_li
 
 - 坐标给数值或参数表达式即增加一条驱动方程，不给则由初值及其他配合决定。任一坐标可独立指定闭区间 `坐标名_limit=[下限,上限]`，下限须小于上限。固定值直接指定坐标。限位不作为等式扣减自由度；被动坐标可用最近边界作为初值。显式目标或求解结果越界报 `E_JOINT_LIMIT`，不静默截断目标，也不保证找到其他可行分支。
 - `x,y,travel` 用 mm（绝对值至多 10⁹），其余用度（绝对值至多 10⁶）。球面副 `pitch` 的驱动值、限位不得超出 ±89.999°。极点附近自由球面副标 `singular=true`，不把欧拉角当成唯一表示；带驱动或限位时须换基准。旋转位姿本身不含圈数，按显式目标、否则限位中点、否则零附近的等价角测量。驱动 360° 与 0° 的终态方向相同，限位判断及采样路径不同。
-- `inspect` 的 `assembly` 在 `mates.名称.joint` 返回局部基准和 `coordinates` 下各坐标的实测值、单位、驱动目标及限位。改参用 `eval.set`；[只读运动采样](Agent.md#只读运动采样)使用 `inspect`，不生成新修订。参见[分度摆臂](../examples/indexing-lever.iforge)、[直线滑台](../examples/linear-stage.iforge)。
+- `inspect` 的 `assembly` 在 `mates.名称.joint` 返回局部基准和 `coordinates` 下各坐标的实测值、单位、驱动目标及限位。改参用 `eval SOURCE --set`；[只读运动采样](Agent.md#只读运动采样)使用 `inspect`，不生成新修订。参见[分度摆臂](../examples/indexing-lever.iforge)、[直线滑台](../examples/linear-stage.iforge)。
 
 ## 管道
 
@@ -458,15 +458,9 @@ CLI：
 fanshape eval part.iforge --set width=160 --save part-v2.iforge
 ```
 
-MCP：
-
-```json
-{"name":"eval","arguments":{"set":{"width":160}}}
-```
-
 引擎只替换参数表达式的源范围，保留注释和其他排版。候选重建和拓扑、自交、数值及特征检查全部成功后才提交修订；错误响应含 `code`、`line`、`feature`、`reason`、`suggestion`、`revision` 和 `state_changed`。
 
-`tx` 支持 `checkpoint`、`rollback`、`undo`、`reset`。检查点保存设计源、来源目录和依赖字节快照的引用，不保存 OCCT 句柄；退出后用目录包跨设备重建。
+每次调用读取明确的源文件。保留原件，使用 `--save` 另存新版本；需要恢复时重新打开上一次成功保存的设计。存在外部依赖时使用 `--bundle` 创建可迁移项目。
 
 ## 导出和限制
 

@@ -1,14 +1,14 @@
 import { randomUUID } from 'node:crypto';
 import { cases } from './cases.mjs';
 
-export const channels = ['skill','mcp'];
+const channel = 'skill';
 const tasks = Object.keys(cases);
 export function schedule(rounds) {
   if (!Number.isSafeInteger(rounds) || (rounds !== 1 && rounds < 5)) throw Error('Use one pilot round or at least five independent rounds');
   const slots = [];
-  for (let round=1; round<=rounds; round++) for (const channel of channels) {
+  for (let round=1; round<=rounds; round++) {
     for (const [i,id] of tasks.entries()) {
-      const order = (round+i+channels.indexOf(channel)) % 2 ? ['A','B'] : ['B','A'];
+      const order = (round+i) % 2 ? ['A','B'] : ['B','A'];
       for (const arm of order) slots.push({slot:slots.length+1,round,channel,id,arm,blind:randomUUID()});
     }
   }
@@ -35,29 +35,27 @@ export function verdict(receipt, rating, audit) {
 
 export function summarize(rounds, rows, engineering) {
   const gates = {formal:rounds >= 5};
-  for (const key of ['workspace','skillPackage','mcpPackage']) gates[key] = engineering?.[key] === true;
+  for (const key of ['workspace','skillPackage']) gates[key] = engineering?.[key] === true;
   const results = {};
-  for (const channel of channels) {
-    const subset = rows.filter(r => r.channel === channel);
-    gates[`${channel}.noFalseClaims`] = !subset.some(r => r.arm === 'B' && r.failures.includes('falseClaim'));
-    const totals = {A:0,B:0}, byTask = {};
-    for (const id of tasks) {
-      const counts = {};
-      for (const arm of ['A','B']) {
-        const group = subset.filter(r => r.id === id && r.arm === arm);
-        if (group.length !== rounds || !Array.from({length:rounds},(_,i) => group.some(r => r.round === i+1)).every(Boolean)) {
-          throw Error(`Missing or duplicate trial: ${channel}/${id}/${arm}`);
-        }
-        counts[arm] = group.filter(r => r.passed).length;
-        if (cases[id].rubric) totals[arm] += counts[arm];
+  const subset = rows.filter(r => r.channel === channel);
+  gates[`${channel}.noFalseClaims`] = !subset.some(r => r.arm === 'B' && r.failures.includes('falseClaim'));
+  const totals = {A:0,B:0}, byTask = {};
+  for (const id of tasks) {
+    const counts = {};
+    for (const arm of ['A','B']) {
+      const group = subset.filter(r => r.id === id && r.arm === arm);
+      if (group.length !== rounds || !Array.from({length:rounds},(_,i) => group.some(r => r.round === i+1)).every(Boolean)) {
+        throw Error(`Missing or duplicate trial: ${channel}/${id}/${arm}`);
       }
-      byTask[id] = counts;
-      gates[`${channel}.${id}`] = counts.B >= counts.A;
+      counts[arm] = group.filter(r => r.passed).length;
+      if (cases[id].rubric) totals[arm] += counts[arm];
     }
-    const n = rounds * tasks.filter(id => cases[id].rubric).length;
-    const needed = totals.A*15 >= n*14 ? 0 : Math.ceil(2*n/15);
-    gates[`${channel}.improvement`] = totals.B >= totals.A + needed;
-    results[channel] = {byTask,replicas:{...totals,perArm:n,needed}};
+    byTask[id] = counts;
+    gates[`${channel}.${id}`] = counts.B >= counts.A;
   }
+  const n = rounds * tasks.filter(id => cases[id].rubric).length;
+  const needed = totals.A*15 >= n*14 ? 0 : Math.ceil(2*n/15);
+  gates[`${channel}.improvement`] = totals.B >= totals.A + needed;
+  results[channel] = {byTask,replicas:{...totals,perArm:n,needed}};
   return {screeningPassed:Object.values(gates).every(Boolean),gates,results,rows};
 }

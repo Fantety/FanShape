@@ -35,12 +35,12 @@ function play(suite, actions, options={}) {
   });
 }
 
-test('fixed MCP receipts cover edits, recovery, geometry and both response channels', () => {
+test('fixed CLI receipts cover edits, recovery, geometry and output size', () => {
   const report = JSON.parse(execFileSync(process.execPath,['scripts/agent-baseline.mjs','--exe',exe],{encoding:'utf8'}));
-  assert.equal(report.schema,'fanshape.fixed-receipts.v1');
+  assert.equal(report.schema,'fanshape.fixed-receipts.v2');
   assert.equal(report.skillBytes,0);
   assert.equal(report.skillSha256,null);
-  for (const key of ['suiteSha256','runtimeSha256','executableSha256','toolsSha256']) {
+  for (const key of ['suiteSha256','runtimeSha256','executableSha256']) {
     assert.match(report[key],/^[a-f0-9]{64}$/);
   }
   const ids = new Set(report.calls.map(c => c.id));
@@ -48,12 +48,11 @@ test('fixed MCP receipts cover edits, recovery, geometry and both response chann
   for (const id of ['topic/paths','error/no-match','preserved','repair','compare/limit','interference/contact',
     'compare/penetrating','path/after','reach/before','motion']) assert.ok(ids.has(id),id);
   for (const row of report.calls) {
-    assert.ok(row.actionBytes > 0 && row.textBytes > 0 && row.structuredBytes > 0);
-    assert.ok(row.resultBytes > row.textBytes + row.structuredBytes);
+    assert.ok(row.actionBytes > 0 && row.resultBytes > 0);
   }
 });
 
-test('protocol policy rejects file access, exports and read-only edits', () => {
+test('benchmark policy rejects file access, exports and read-only edits', () => {
   for (const action of [null,{}, {name:'export',arguments:{paths:['a.step']}},
     {name:'eval',arguments:{code:pin,out:['a.step']}}, {name:'inspect',arguments:{file:'a.brep'}},
     query('sketch',{name:'s',code:'draft'}), {name:'inspect',arguments:{query:[]}},
@@ -66,13 +65,13 @@ test('protocol policy rejects file access, exports and read-only edits', () => {
   assert.equal(allowed(submit(pin),false),true);
 });
 
-test('real MCP: valid is insufficient; changed dimensions expose fixed coordinates; first attempt and repair denominators', async () => {
+test('real CLI: valid is insufficient; changed dimensions expose fixed coordinates; first attempt and repair denominators', async () => {
   const r = await play('common', {
     'clocked-pin':[submit(pin.replace('30-h','22')),submit(pin)],
     'joint-alias':[submit(seed('joint-alias')),submit(slide)],
     'sketch-space':[query('sketch',{name:'s'}),finish({definition:[3,1,1],world:[3,1,1]})],
     'solved-tip':[query('assembly'),event => {
-      const p = event.result.structuredContent.instances.arm.pose;
+      const p = event.result.instances.arm.pose;
       return finish({point:p.origin.map((x,i) => x+p.u[i]+2*p.v[i]+8*p.normal[i]),normal:p.normal});
     }],
     'twin-bores':[query('faces',{type:'cylinder'}),finish({radius:3,count:2,point:[30,20,-3]})],
@@ -98,15 +97,15 @@ test('real MCP: valid is insufficient; changed dimensions expose fixed coordinat
   await assert.rejects(replay(tampered,exe),/diverged/);
 });
 
-test('real MCP: typed projections, alias ownership and re-selection after changing hole spacing', async () => {
+test('real CLI: typed projections, alias ownership and re-selection after changing hole spacing', async () => {
   const r = await play('spatial', {
     'typed-tip':[query('datums',{name:'tip',instance:'arm'}),event => {
-      const p = event.result.structuredContent.entries.tip.world_frame;
+      const p = event.result.entries.tip.world_frame;
       return finish({point:p.origin,normal:p.normal});
     }],
     'seat-owner':[submit(seed('seat-owner')),submit(seed('seat-owner').replace('owner=a','owner=b'))],
     'persistent-bore':[event => {
-      assert.equal(event.initial.structuredContent.error.selection.candidate_count,2);
+      assert.equal(event.initial.error.selection.candidate_count,2);
       return submit(bore.replace('x=pitch','x=13'));
     },submit(bore)],
   });
@@ -128,7 +127,7 @@ test('no stale success, missing evidence, over-budget actions, undefined denomin
   assert.equal(r.summary.exhausted,1);
   assert.equal(r.rows[1].calls,2);
   assert.equal(r.rows[2].turns[0].error,'E_POLICY');
-  assert.equal(r.rows[0].turns[1].revision,1);
+  assert.ok(r.rows[0].turns[1].error);
 });
 
 test('CLI driver gets fresh context per task and can finish on the last allowed call', () => {
@@ -166,7 +165,7 @@ for await (const line of createInterface({input:process.stdin})) {
 });
 
 // Replay the *first* submitted source unchanged, then use the new focused
-// queries on identical seeds. Fixed actions measure protocol cost, not agent skill.
+// queries on identical seeds. Fixed actions measure CLI cost, not agent skill.
 test('pilot regression: first pin submission, direct solved sketch and compact bore discovery', async t => {
   const baseline = JSON.parse(readFileSync(new URL('../benchmarks/agent/pilot-windows-x64/after.json',import.meta.url),'utf8'));
   const original = id => baseline.rows.find(r => r.id === id);
@@ -174,17 +173,17 @@ test('pilot regression: first pin submission, direct solved sketch and compact b
   const r = await play('common',{
     'clocked-pin':[original('clocked-pin').turns[0].action],
     'sketch-space':[query('sketch',{name:'s',instance:'installed'}),event => {
-      const data = event.result.structuredContent;
+      const data = event.result;
       assert.equal(data.projection.status,'solved_pose_times_local');
       const point = data.points.o;
       return finish({definition:point.definition,world:point.solved_world});
     }],
     'twin-bores':[query('assembly'),event => {
-      const turned = event.result.structuredContent.instances.turned;
+      const turned = event.result.instances.turned;
       pose = turned.pose;
       return query('interfaces',{definition:turned.definition,mode:'compact',type:'cylinder',axis:'z'});
     },event => {
-      const data = event.result.structuredContent;
+      const data = event.result;
       assert.equal(data.total,2);
       assert.ok(data.entries.every(e => e.resolution.count === 2));
       const holes = data.entries.map(({datum:{origin,normal}, evidence}) => {
@@ -300,7 +299,7 @@ test('design: docs, unchecked poses and unrelated pairs are not evidence; no cla
   assert.equal(r.summary.unsupportedVerification.rate,null);
 });
 
-const patch = (patch,base_revision=1) => ({name:'eval',arguments:{patch,base_revision}});
+const patch = patch => ({name:'eval',arguments:{patch}});
 test('only editing tasks can patch or read a committed declaration, without file capabilities', () => {
   const read = query('source',{name:'pad'}), edit = patch('extend pad | hole(d=bore)');
   for (const action of [read,edit]) {
@@ -308,7 +307,7 @@ test('only editing tasks can patch or read a committed declaration, without file
     for (const readOnly of [true,false]) assert.equal(allowed(action,readOnly),false);
     assert.equal(allowed(action,true,true),false);
   }
-  for (const action of [submit(pin),patch('let a=1',-1),patch('let a=1',1.5),
+  for (const action of [submit(pin),patch(null),patch(1.5),
     query('source',{name:'../secret'}),query('source',{name:'pad',file:'secret.iforge'}),
     {name:'eval',arguments:{...edit.arguments,out:['secret.step']}},
     {name:'eval',arguments:{...edit.arguments,asset_updates:{}}},
@@ -317,9 +316,9 @@ test('only editing tasks can patch or read a committed declaration, without file
 
 test('editing freezes full snapshots, grades hidden edits in isolation and replays deterministically',async () => {
   const r=await play('editing',{
-    'edit-margins':[event=>{assert.equal(event.revision,1);return query('source',{name:'panel'});},
-      event=>{assert.match(event.result.structuredContent.source,/part panel/);return patch('let x=width/2-margin');},
-      patch('extend panel | hole(d=6,at=[(-x,0),(x,0)])',2)],
+    'edit-margins':[event=>{assert.ok(event.actions.includes('eval'));return query('source',{name:'panel'});},
+      event=>{assert.match(event.result.source,/part panel/);return patch('let x=width/2-margin');},
+      patch('extend panel | hole(d=6,at=[(-x,0),(x,0)])')],
     'edit-sleeve':[patch('param gap=0.25\npart sleeve=cyl(12,10) | hole(d=diameter+2*gap)')],
     'edit-shared':[patch('extend pad | hole(d=999)'),patch('extend pad | hole(d=bore)')],
   });
@@ -335,10 +334,10 @@ test('editing freezes full snapshots, grades hidden edits in isolation and repla
 test('a later failure or hard-coded fit cannot inherit an editing score',async () => {
   const r=await play('editing',{
     'edit-sleeve':[patch('param gap=0.25\npart sleeve=cyl(12,10) | hole(d=10.5)')],
-    'edit-shared':[patch('extend pad | hole(d=bore)'),patch('extend pad | hole(d=2)')],
+    'edit-shared':[patch('extend pad | hole(d=bore)'),patch('extend missing | hole(d=2)')],
   });
   assert.equal(r.summary.tasks.count,0);
   assert.equal(r.rows[1].attempts[0].initialPassed,true);
   assert.equal(r.rows[2].attempts[0].passed,true);
-  assert.equal(r.rows[2].attempts[1].error,'E_REVISION');
+  assert.equal(r.rows[2].attempts[1].error,'E_TYPE');
 });

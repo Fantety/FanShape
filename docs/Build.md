@@ -2,18 +2,19 @@
 
 ## 构建
 
-正式构建使用 Windows x64 MSVC、Linux x64 glibc、macOS arm64 或 macOS x64 原生工具链。准备 Rust stable（含 rustfmt、Clippy）、Git、CMake 3.24+、PowerShell 7.2+。Windows 还需要 Visual Studio C++ x64、`vswhere` 和 `dumpbin`；Linux 使用 GCC、Ninja、binutils，macOS 使用 Xcode 命令行工具和 Ninja。仅打 npm 包与进行安装测试时需要 Node.js 24 及 npm。
+正式构建使用 Windows x64 MSVC、Linux x64 glibc、macOS arm64 或 macOS x64 原生工具链。准备 Rust stable（含 rustfmt、Clippy）、Git、CMake 3.24+、PowerShell 7.3+。Windows 还需要 Visual Studio C++ x64、`vswhere` 和 `dumpbin`；Linux 使用 GCC、Ninja、binutils，macOS 使用 Xcode 命令行工具和 Ninja。发布清单和基准测试使用 Node.js 24，安装测试另需 npx。
 
-在仓库根目录打开 `pwsh`，运行：
+在仓库根目录打开 `pwsh`。以下命令准备依赖、构建完整 Skill，并对解压后的内容执行验收：
 
 ```powershell
 $env:FANSHAPE_OCCT_DIR = Join-Path $PWD 'target/occt-source-sdk'
 ./scripts/build-occt.ps1
 $target = ((rustc -vV) -match '^host: ') -replace '^host: ',''
 cargo fetch --locked --target $target
-cargo build --locked --offline
-./target/debug/fanshape doctor --json
+./scripts/package.ps1
 ```
+
+将 `target/dist/skills/fanshape/` 整个目录复制到 Agent 的技能目录。更新时整目录替换，避免新指南搭配旧程序。只需要调试 CLI 时，将最后一步换成 `cargo build --locked --offline`，再执行 `./target/debug/fanshape doctor --json`。
 
 `scripts/occt-source.json` 固定上游提交和源码包 SHA-256。`scripts/occt-config.cmake` 只构建建模、交换和 XCAF 所需的共享库及传递依赖，不启动图形界面。`./scripts/build-occt.ps1 -SourceOnly` 生成对应源码归档；`-Archive <归档路径>` 可离线准备 SDK。更新版本或构建参数后重新准备 SDK。不要把不同平台或不同构建配置的 SDK 混用。
 
@@ -43,11 +44,11 @@ cargo build --locked --offline
 
 提交前检查单实体、重复引用、游离拓扑、边使用次数、壳闭合、B-Rep 有效性、自交和测量一致性。机械加工另检查入口、刀具残留、盲切底面与沉孔台肩。相互分离的切削实例最多每 32 个合并处理，重叠风险较高时按顺序计算。每个零件最多展开 4096 个几何表达式，另有 32768 个成本单位，包含原生操作、输入数量、阵列实例和拓扑规模。
 
-CLI 和 MCP 共用 `Session`。主进程保存源文件和修订，在同一可执行程序的隐藏子进程内运行建模。双方通过 Windows 本地命名管道或 Unix socket pair 传递长度前缀 JSON 帧，不占用 MCP 标准输出。Windows Job Object 限制私有提交内存，Linux 的 `RLIMIT_AS` 限制虚拟地址空间，macOS 每 50 ms 检测 Worker 常驻内存并在超限时退出（不是硬性分配上限）。默认 2048 MiB。用 `FANSHAPE_MEMORY_MB` 指定 128 至 65536 MiB，超出范围使用默认值。无法建立限制时返回 `E_KERNEL`。每次请求默认限时 60 秒，可用环境变量 `FANSHAPE_TIMEOUT_MS` 调整。子进程异常或超时会触发恢复，重放最后提交的源。失败请求交由调用方处理。进程隔离用于故障恢复，文件访问仍使用当前系统账户。
+每次 CLI 调用创建独立的 `Session`。主进程保存源文件和修订，在同一可执行程序的隐藏子进程内运行建模。双方通过 Windows 本地命名管道或 Unix socket pair 传递长度前缀 JSON 帧，不占用 CLI 标准输出。Windows Job Object 限制私有提交内存，Linux 的 `RLIMIT_AS` 限制虚拟地址空间，macOS 每 50 ms 检测 Worker 常驻内存并在超限时退出（不是硬性分配上限）。默认 2048 MiB。用 `FANSHAPE_MEMORY_MB` 指定 128 至 65536 MiB，超出范围使用默认值。无法建立限制时返回 `E_KERNEL`。每次请求默认限时 60 秒，可用环境变量 `FANSHAPE_TIMEOUT_MS` 调整。子进程异常或超时会触发恢复，重放最后提交的源。失败请求交由调用方处理。进程隔离用于故障恢复，文件访问仍使用当前系统账户。
 
 ## 外部资产回归
 
-`cargo test --offline -p fanshape-cli --test workflow assets::` 使用实际 CLI/MCP、OCCT、临时文件和隔离进程测试升级、失败恢复、跨项目迁移、刚性层级、运动、只读投影、BOM 和轻量布局。另跑 `reference::` 的混合拓扑样例。`tests/verify.ps1` 对解压后的两个发行包执行目录迁移、独立 STEP 回读和布局预览。锁定示例的换行由 `.gitattributes` 固定；更改 `examples/locating-unit.iforge` 后须显式重算父文件摘要。见[外部资产基准](../benchmarks/README.md#外部资产基准)。
+`cargo test --offline -p fanshape-cli --test workflow assets::` 使用实际 CLI 与引擎会话、OCCT、临时文件和隔离进程测试升级、失败恢复、跨项目迁移、刚性层级、运动、只读投影、BOM 和轻量布局。另跑 `reference::` 的混合拓扑样例。`tests/verify.ps1` 对解压后的 Skill 包执行目录迁移、独立 STEP 回读和布局预览。锁定示例的换行由 `.gitattributes` 固定；更改 `examples/locating-unit.iforge` 后须显式重算父文件摘要。见[外部资产基准](../benchmarks/README.md#外部资产基准)。
 
 ## 回归与打包
 
@@ -60,38 +61,28 @@ cargo test --locked --offline --workspace
 .\scripts\soak.ps1 -Rounds 500
 ```
 
-`crates/fanshape-occt/tests/geometry.rs` 验证解析体积、面积、尺寸、精确交换与三角化隔离。`crates/fanshape-core/tests/designs.rs` 覆盖工作面、剖切、阵列、机械特征、异常几何和缓存。`crates/fanshape-core/tests/inspection.rs` 复核邻接、拆分壁、孔组与反例，以及从 STEP 轴段尺寸生成支座。`crates/fanshape-cli/tests/workflow.rs` 启动真实进程，复核 CLI/MCP 查询、配套板设计和工具清单大小，并定向结束测试自身的 Worker 验证故障恢复。识别统计与成本基准见源码仓库 `benchmarks/README.md`。
+`crates/fanshape-occt/tests/geometry.rs` 验证解析体积、面积、尺寸、精确交换与三角化隔离。`crates/fanshape-core/tests/designs.rs` 覆盖工作面、剖切、阵列、机械特征、异常几何和缓存。`crates/fanshape-core/tests/inspection.rs` 复核邻接、拆分壁、孔组与反例，以及从 STEP 轴段尺寸生成支座。`crates/fanshape-cli/tests/workflow.rs` 启动真实进程，复核 CLI 与引擎会话查询、配套板设计和文件恢复，并定向结束测试自身的 Worker 验证故障恢复。识别统计与成本基准见源码仓库 `benchmarks/README.md`。
 
 ### 发布产物
 
-`./scripts/package.ps1` 默认 `-Package All`，也支持 `Skill` 或 `Portable`。脚本执行工作区回归、Release 编译、`doctor` 及独立解压验收。开发中用 `./scripts/package.ps1 -CheckOnly` 完成相同检查而不替换 `target/dist` 中的历史压缩包和安装目录。基准与压力测试是可选的 Windows 开发工具，不是安装依赖。
+`./scripts/package.ps1` 只构建离线 Skill 与配套源码包。脚本执行工作区回归、Release 编译、`doctor` 及独立解压验收。开发中用 `./scripts/package.ps1 -CheckOnly` 完成相同检查而不替换 `target/dist` 中的历史压缩包和安装目录。基准与压力测试是可选的 Windows 开发工具，不是安装依赖。
 
-- `target/dist/FanShape-<版本>-<平台>[-skill].zip`（Windows）或 `.tar.gz`（Unix，保留可执行权限），另有同名 `.sha256`；`target/dist/skills/fanshape` 可直接复制。
-- `FanShape-<版本>-source.zip` 是独立的项目源码快照，仅包含重建和使用所需文件。`OCCT-8.0.2-source.tar.gz` 是单独的上游归档，两者均不嵌入 Skill。
-- `manifest.json` 列出 `kind`、相对入口 `cli`、`platform`、`libraries` 和文件哈希。便携版 CLI 在根目录，Skill 位于 `bin/`。其旁 `runtime/libraries.txt` 列出 `runtime/bin/` 的共享库。Windows 自带 CRT，Linux 使用 `$ORIGIN`，macOS 使用 `@loader_path`，调整后逐个本地签名；没有 Developer ID 公证。
-- [独立性要求](AgentInterfaces.md)：打包分别解压到暂存目录，用仓库里的 `tests/verify.ps1 -Package <解压根目录>` 验收，不把验收脚本放入产品。验收通过的便携版同步保留为 `target/dist/portable`；只有它提供 npm 服务端的原生运行文件。完整包只需要系统基础运行库，Linux 不支持 musl。
+- `target/dist/FanShape-<版本>-<平台>-skill.zip`（Windows）或 `.tar.gz`（Unix，保留可执行权限），另有同名 `.sha256`；`target/dist/skills/fanshape` 可直接复制。
+- `FanShape-<版本>-source.zip` 是独立的项目源码快照，包含构建所需文件、文档和图标。`OCCT-8.0.2-source.tar.gz` 是单独的上游归档，两者均不嵌入 Skill。
+- `manifest.json` 列出 `kind`、相对入口 `cli`、`platform`、`libraries` 和文件哈希。Skill 的 CLI 位于 `bin/`。其旁 `runtime/libraries.txt` 列出 `runtime/bin/` 的共享库。Windows 自带 CRT，Linux 使用 `$ORIGIN`，macOS 使用 `@loader_path`，调整后逐个本地签名；没有 Developer ID 公证。
+- [Skill 交付要求](AgentInterfaces.md)：`tests/verify.ps1 -Package <解压后的 fanshape 目录>` 验收实际包，验收脚本不进入产品。Linux 需 glibc，不支持 musl。
 - Skill 的 `agents/`、`references/`、`assets/`、`scripts/` 来自 `skills/fanshape/`，可在不打包的情况下指定本地 CLI。仓库中的少量示例副本与 `examples/` 按字节核对；离线版还会补齐其他示例、语法和平台运行库。编辑示例时保持两处一致。更新 0.3.x 兼容范围时同步修改入口、版本检查和安装说明。
-- 运行 `./tests/skill.ps1` 检查仓库技能目录；`./tests/skill.ps1 -Directory target/dist/skills/fanshape -Bundled` 检查发行目录的路径、资源闭合和协议隔离。两者均为离线项目检查，不代替官方 `skills-ref validate <目录>`。
-- 实际运行检查：清除 SDK 和动态库环境变量，分别执行 `doctor --json`、全部样例和导出回读。Skill 额外用纯 CLI 做连续文件编辑、故障恢复、装配和批量交付；便携包单独验证标准输入输出协议、工具发现、修订保护、回滚与交付。验收结果写入 `target/acceptance/` 下独立目录。
+- 运行 `./tests/skill.ps1` 检查仓库技能目录；`./tests/skill.ps1 -Directory target/dist/skills/fanshape -Bundled` 检查发行目录的路径、资源闭合和文件工作流。两者均为离线项目检查，不代替官方 `skills-ref validate <目录>`。
+- 实际运行时清除 SDK 和动态库环境变量，检查 `doctor --json`、全部样例和导出回读、连续文件编辑、失败保护、装配和批量交付。结果写入 `target/acceptance/skill/`。
 
-### npm 与安装测试
+### 安装和发布测试
 
-`./scripts/package.ps1 -Package Portable` 通过后即可运行 `node scripts/npm.mjs` 和 `node tests/npm-smoke.mjs`。平台依赖直接携带 `bin/` 和 `licenses/`。测试通过临时项目、空 npm 缓存和本地 `.tgz` 验证离线安装、独立 MCP 启动、交互、退出及 STEP 导出，无需任何 Skill 目录。`-Package Skill` 通过后另运行 `node tests/skill-install.mjs`，使用固定版本的 Skills CLI（可能联网），分别安装仓库目录和完整发行目录，验证资源、版本、程序诊断与建模。仅 Linux 发布构建先运行 `./scripts/build-occt.ps1 -SourceOnly` 并使用 `node scripts/npm.mjs --source`，生成公共入口、对应源码和 Linux 平台包。其他平台只汇总各自的原生依赖。
-
-`node tests/release.mjs` 使用临时文件与内存中的模拟 registry 离线检查四端产物汇总、缺失或损坏的包、版本冲突、发布顺序及中断后重试。它不运行 `npm publish`，也不需要令牌。
+- `node tests/skill-install.mjs` 在两个干净项目中分别安装仓库 Skill 与完整离线 Skill，检查资源、程序解析、增量编辑与 STEP 回读。安装器通过 npx 获取；离线包日常使用不需要 Node.js。
+- `node tests/release.mjs` 离线检查四个平台的发布清单，拒绝缺件、校验失败、版本不符或残留文件。`node --test tests/agent-benchmark.mjs tests/reconstruction.mjs` 用真实 CLI 跑固定评分样例。
 
 ### GitHub Actions 发布
 
-1. PR、推送 `master` 和手动运行 **Native CI** 都会并行构建四个平台，不发布。可下载 `native-<平台>` 的 Actions artifact 验收。SDK 缓存键包含目标、编译器、OCCT 固定信息和 CMake 配置。
-2. 仅发布 GitHub 安装包时，将仓库 Actions 变量 `SKIP_NPM` 设为 `true`，无需 npm 凭据。若启用 npm，首发之前在 GitHub Actions Secrets 中配置短期、允许创建公开包和自动发布的 npm granular token `NPM_TOKEN`。勿写入仓库。确认 npm 包名可用、第三方材料和分发权限；即使 GitHub 仓库私有，npm 产物也将公开。
-3. 在工作区根 `Cargo.toml` 更新版本，同步 `Cargo.lock` 和中英文 README 下载链接。CLI、MCP、Skill 清单和 npm 包共用工作区版本。合入并验证后推送对应 `vX.Y.Z` 标签，例如 `git tag v0.2.2`、`git push origin v0.2.2`。建议通过仓库规则限制版本标签的创建与修改。只有匹配 Cargo 版本的标签能发布。
-4. `release.yml` 等待四端 CI 通过，汇总并校验所有文件。先上传 GitHub Release 草稿，比对远端资产与本地 SHA-256，完全一致才公开。之后若启用 npm，按顺序发布 `fanshape-occt-source`、四个平台包（见 `npm/platforms.json`）和 `fanshape-mcp`，由四台新 Runner 验证 `npx -y fanshape-mcp@<版本>`。npm 失败不会撤回 GitHub Release。npm 不支持跨包原子发布；发布中断时优先在原运行中选择 **Re-run failed jobs**，复用相同产物。已存在的版本必须与本地 SHA-512 integrity 一致，冲突时停止，不能覆盖或盲目重打标签。
-5. 首发成功后分别在六个 npm 包的 Trusted Publisher 中选择 GitHub Actions，设置组织或用户 `Fantety`、仓库 `FanShape`、工作流 `release.yml`、允许直接 publish，不指定 Environment。移除 GitHub Secret 并在 npm 撤销临时令牌。之后由发布任务使用 OIDC，只有公开仓库启用 provenance。详见 [npm 可信发布](https://docs.npmjs.com/trusted-publishers/)。
-
-**仅补发 GitHub Release**：如果原标签已通过全部构建但未公开安装包，在默认分支执行 `gh workflow run release.yml --ref master -f source_run=<原发布运行数字 ID>`。只接受本仓库已结束的 `release.yml` 标签推送，核对原任务、标签 SHA、默认分支历史和 Cargo 版本，使用未过期的四份原始 `native-*` artifact，不重编、不改标签、不发布 npm。已有同名资产若校验不一致会停止。
-
-**发布后暂时查不到版本**：`npm publish` 成功返回后，[npm 发布前扫描](https://github.blog/changelog/2026-07-28-npm-publish-time-malware-scanning-and-dual-use-metadata/) 可能仍未完成。脚本对每个已上传的包最多等待 20 分钟，只重试读取，不重试上传。重跑时如果目标版本暂时返回 404，但 npm 的 `latest` 仍是首发占位版本 `0.0.0-stage` 或已指向目标版本，也会等待。只有目标版本的 `dist.integrity` 与原始 `.tgz` 的 SHA-512 一致才继续。
-
-若超时，请用 `npm view <包名>@<版本> dist.integrity --registry=https://registry.npmjs.org/` 对照原构建日志；若仍只有占位版本，检查 npm 的处理状态和通知。确认原包可见且校验一致后，在原运行中选择 **Re-run failed jobs**，不要重建或移动标签。[重跑使用原标签提交](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs)，不会应用之后修改的发布脚本。
-
-通过 `npm pack fanshape-occt-source@<版本>` 可获取与平台包对应的 OCCT 源码和编译配置。FanShape 采用 MIT，OCCT 为 LGPL 2.1 加 Open CASCADE Exception；可替换 ABI 兼容的库，校验只在验收时进行。参见[第三方声明](../licenses/README.md)。
+1. 更新根目录 Cargo.toml 和 Cargo.lock 中的版本，维护中英文下载链接与发布说明。标签必须为对应的 `vX.Y.Z`。
+2. 标签推送后，四个原生构建任务分别验收 Skill。`scripts/release.mjs stage` 只选择本平台的 Skill 包；Linux 任务还提供 FanShape 源码包和与动态库匹配的原版 OCCT 源码。构建配置随 FanShape 源码分发。
+3. `collect` 复核每个平台的文件清单和摘要，核对 OCCT 源码摘要，生成总清单 SHA256SUMS。发布任务先上传草稿，核对远端资产和 SHA-256 后才公开。
+4. 标签构建已成功但尚未公开时，从默认分支手动运行 release.yml，指定原标签构建的 `source_run`。工作流先检查原始运行、提交和四端结果，再取回该次构建的文件，不用本地目录补件。

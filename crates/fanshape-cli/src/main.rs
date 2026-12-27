@@ -4,7 +4,7 @@ use fanshape_core::{
     Query, QueryScope,
     session::{Session, parse_json, text},
 };
-use fanshape_lang::{Params, cli_spec};
+use fanshape_lang::{Params, spec};
 use isolation::Isolated;
 use serde_json::{Value, json};
 use std::{
@@ -110,8 +110,6 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Serve MCP over stdio: one live design per connection, with checkpoints and undo.
-    Mcp,
     #[command(hide = true, name = "__worker")]
     Worker,
 }
@@ -315,10 +313,6 @@ fn run(cmd: Command) -> Result<Option<(Value, bool)>, String> {
             isolation::worker().map_err(|e| e.to_string())?;
             return Ok(None);
         }
-        Command::Mcp => {
-            fanshape_mcp::run(&mut session).map_err(|e| e.to_string())?;
-            return Ok(None);
-        }
         Command::Doctor { json } => {
             use fanshape_core::session::{Backend, Request};
             let report = match Isolated::default()
@@ -344,7 +338,7 @@ fn run(cmd: Command) -> Result<Option<(Value, bool)>, String> {
         Command::Spec { topic } => {
             println!(
                 "{}",
-                cli_spec(&topic).ok_or_else(|| format!(
+                spec(&topic).ok_or_else(|| format!(
                     "unknown spec topic: {topic}; run `fanshape spec` for the core index"
                 ))?
             );

@@ -15,7 +15,7 @@ function Measure-Structure([array]$Cases) {
             $formats = @('external')
         } else {
             $code = Get-Content -Raw -Encoding UTF8 -LiteralPath "$root/examples/$($case.name).iforge"
-            $null = Invoke-Tool eval @{code=$code;out=@('structure.step','structure.brep')} ''
+            $null = Invoke-Model eval @{code=$code;out=@('structure.step','structure.brep')} ''
             $formats = 'native','step','brep'
         }
         foreach ($format in $formats) {
@@ -29,7 +29,7 @@ function Measure-Structure([array]$Cases) {
             } elseif ($format -ne 'native') { $request.file = "structure.$format" }
             $rows = @()
             do {
-                $page = Invoke-Tool inspect $request ''
+                $page = Invoke-Model inspect $request ''
                 $rows += $page.relations
                 if ($page.asset) { $request.sha256 = $page.asset.sha256 }
                 $request.query.offset = $page.next_offset

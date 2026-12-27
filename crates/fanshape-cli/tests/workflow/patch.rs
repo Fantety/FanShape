@@ -99,51 +99,21 @@ fn cli_patch_starts_from_the_file_and_saves_a_complete_design() {
 }
 
 #[test]
-fn patch_mcp_discovery_feedback_and_selection_recovery() {
+fn patch_selection_failure_and_recovery() {
     let dir = tempfile::tempdir().unwrap();
-    let mut m = Mcp::new(dir.path());
-    let tools = m.rpc("tools/list", json!({}));
-    let props = &tools["tools"][0]["inputSchema"]["properties"];
-    assert_eq!(props["patch"]["type"], "string");
-    assert_eq!(props["base_revision"]["type"], "integer");
-    assert!(
-        tools["tools"][1]["inputSchema"]["properties"]["query"]["properties"]["kind"]["enum"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("source"))
-    );
+    let mut m = TestSession::new(dir.path());
     let initial = "part p=box(60,30,10) | hole(d=4,at=(-10,0)) | hole(d=6,at=(10,0))";
     m.call("eval", json!({"code":initial}));
-    let r=m.rpc("tools/call",json!({"name":"eval","arguments":{"base_revision":1,"patch":"let shaft=datum_axis(p,faces(axis=z))"}}));
-    assert_eq!(
-        r["structuredContent"]["error"]["code"], "E_SELECTION",
-        "{r}"
+    let r = m.call(
+        "eval",
+        json!({"base_revision":1,"patch":"let shaft=datum_axis(p,faces(axis=z))"}),
     );
-    let text = r["content"][0]["text"].as_str().unwrap();
-    for field in ["unchanged", "source_line", "patch_line", "candidates"] {
-        assert!(text.contains(field), "{text}");
-    }
-    let read = m.rpc(
-        "tools/call",
-        json!({"name":"inspect","arguments":{"query":{"kind":"source","name":"p"}}}),
-    );
-    assert_eq!(read["structuredContent"]["source"], initial);
-    assert!(
-        read["content"][0]["text"]
-            .as_str()
-            .unwrap()
-            .contains("rev=1 line=1")
-    );
-    let r=m.rpc("tools/call",json!({"name":"eval","arguments":{"base_revision":1,"patch":"let shaft=datum_axis(p,faces(axis=z,radius=3))\npart insert=cyl(2,6)"}}));
-    let text = r["content"][0]["text"].as_str().unwrap();
-    for field in [
-        "rev=2",
-        "added: shaft, insert",
-        "rebuilt: 1",
-        "unchanged: 1",
-    ] {
-        assert!(text.contains(field), "{text}");
-    }
+    assert_eq!(r["error"]["code"], "E_SELECTION", "{r}");
+    assert_eq!(r["state_changed"], false);
+    let read = m.call("inspect", json!({"query":{"kind":"source","name":"p"}}));
+    assert_eq!(read["source"], initial);
+    let r=m.call("eval", json!({"base_revision":1,"patch":"let shaft=datum_axis(p,faces(axis=z,radius=3))\npart insert=cyl(2,6)"}));
+    assert_eq!(r["revision"], 2, "{r}");
     let result=m.call("eval",json!({"base_revision":2,"patch":"extend insert | move(1,0,0)","out":["missing/no.step","ok.iforge"]}));
     assert_eq!(result["state_changed"], true);
     assert_eq!(result["revision"], 3);

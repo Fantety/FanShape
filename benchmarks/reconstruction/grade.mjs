@@ -1,7 +1,8 @@
 // Post-submission verifier only. Uses the same offline reference binary for both
-// products, never an actor session or a participant-supplied command or path.
+// Skill versions, never an actor session or a participant-supplied command or path.
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { withMcp } from '../agent/mcp.mjs';
+import { withCli } from '../agent/cli.mjs';
 import { digest } from '../agent/run.mjs';
 import { cases } from './cases.mjs';
 
@@ -104,7 +105,7 @@ export async function render(call, task, parts, dir) {
     if (task.cutaway && i === 1) preview.clip = {normal:[0,-1,0],offset:0};
     const path = join(dir,`view-${i+1}.png`);
     const r = await call('export',{paths:[path],size:768,preview});
-    if (r.isError || r.content[1]?.type !== 'image') throw Error(`Missing comparison view: ${JSON.stringify(r.structuredContent.error)}`);
+    if (r.error || !r.exports.includes(path) || readFileSync(path).toString('hex',0,8) !== '89504e470d0a1a0a') throw Error(`Missing comparison view: ${JSON.stringify(r.error)}`);
   }
 }
 
@@ -117,20 +118,20 @@ export async function grade(exe, id, code, dir) {
   if (/\bexternal\b/.test(code.replace(/#[^\n]*/g,''))) return {...result,failures:['external']};
   for (const stage of ['initial','trial']) {
     const value = stage === 'initial' ? task.nominal : task.trial;
-    result[stage] = await withMcp(exe,async call => {
+    result[stage] = await withCli(exe,async call => {
       const args = stage === 'initial' ? {code} : {code,set:{[task.param]:value}};
       const r = await call('eval',args);
-      if (!r.structuredContent.valid) return {checks:{build:false},error:r.structuredContent.error?.code};
+      if (!r.valid) return {checks:{build:false},error:r.error?.code};
       const inspect = async (query,part) => {
         const reply = await call('inspect',{query,part});
-        if (reply.isError) throw Error(`Verifier query failed: ${JSON.stringify(reply.structuredContent.error)}`);
-        return reply.structuredContent;
+        if (reply.error) throw Error(`Verifier query failed: ${JSON.stringify(reply.error)}`);
+        return reply;
       };
       const {parts,params} = await inspect();
       if (dir && stage === 'initial') await render(call,task,parts,dir);
       const evidence = await measure(id,value,parts,inspect);
       evidence.checks.parameter = near(params[task.param],value,1e-9);
-      evidence.checks.lint = (await call('inspect',{lint:true})).structuredContent.lint === true;
+      evidence.checks.lint = (await call('inspect',{lint:true})).lint === true;
       return {...evidence,value};
     });
     for (const [key,ok] of Object.entries(result[stage].checks)) if (ok !== true) result.failures.push(`${stage}.${key}`);

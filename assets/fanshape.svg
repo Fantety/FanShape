@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" role="img" aria-labelledby="title desc">
+  <title id="title">FanShape</title>
+  <desc id="desc">The letters F and S form two faces of a blue machined block with a counterbore on top.</desc>
+  <defs>
+    <linearGradient id="top" x1="25%" y1="0%" x2="70%" y2="100%">
+      <stop stop-color="#92fbff"/>
+      <stop offset=".5" stop-color="#40e4ff"/>
+      <stop offset="1" stop-color="#25bdff"/>
+    </linearGradient>
+    <linearGradient id="left" gradientUnits="userSpaceOnUse" x1="80" y1="128" x2="176" y2="466">
+      <stop stop-color="#15bfff"/>
+      <stop offset=".5" stop-color="#0f92ff"/>
+      <stop offset="1" stop-color="#095ff0"/>
+    </linearGradient>
+    <linearGradient id="right" gradientUnits="userSpaceOnUse" x1="460" y1="126" x2="288" y2="475">
+      <stop stop-color="#357cff"/>
+      <stop offset=".53" stop-color="#254dde"/>
+      <stop offset="1" stop-color="#232db3"/>
+    </linearGradient>
+    <linearGradient id="wall" x1="6%" y1="0%" x2="94%" y2="7%">
+      <stop stop-color="#0b1e68"/>
+      <stop offset="1" stop-color="#116ee1"/>
+    </linearGradient>
+    <linearGradient id="ledge" x1="15%" y1="0%" x2="85%" y2="22%">
+      <stop stop-color="#0f92ff"/>
+      <stop offset=".5" stop-color="#40e4ff"/>
+      <stop offset="1" stop-color="#92fbff"/>
+    </linearGradient>
+    <clipPath id="bore">
+      <ellipse cx="256" cy="132" rx="99" ry="46.5"/>
+    </clipPath>
+  </defs>
+
+  <!-- The lower stroke of the S wraps around the front edge. -->
+  <path fill="url(#left)" d="M36 132 L257 132 V290 Q243 290 230 284 L125 234
+    Q107 225.5 107 242.5 V250.5 Q107 267.5 125 276 L204.5 313.5
+    Q212 317 212 324 V364 Q212 371 204.5 367.5 L125 330 Q107 321.5 107 338.5
+    V410.5 Q107 417.5 99.5 414 L71 400.5 Q36 384 36 351 Z
+    M155 393 Q155 386 162.5 389.5 L230 422 Q243 428 257 428 V482
+    Q243 482 230 476 L173 449 Q155 440.5 155 423.5 Z"/>
+  <path fill="url(#right)" d="M256 132 H476 V175 Q476 192 458 200.5 L345 254
+    Q327 262.5 327 279.5 V287.5 Q327 304.5 345 296 L410 265 Q476 234 476 296
+    V322 Q476 384 410 415 L282 476 Q269 482 256 482 V428 Q269 428 282 422
+    L387 372 Q405 363.5 405 346.5 V338.5 Q405 321.5 387 330 L322 361
+    Q256 392 256 330 Z"/>
+
+  <path fill="url(#top)" d="M49 120 L230 34 Q256 22 282 34 L463 120 Q489 132 463 144
+    L282 230 Q256 242 230 230 L49 144 Q23 132 49 120 Z"/>
+  <path fill="#e2ffff" fill-opacity=".7" d="M36 132 Q36 137 49 143 L230 229 Q256 241 282 229
+    L463 143 Q476 137 476 132 Q476 140 463 146 L282 232 Q256 244 230 232
+    L49 146 Q36 140 36 132 Z"/>
+
+  <ellipse fill="#d5ffff" cx="256" cy="134" rx="99.5" ry="47"/>
+  <ellipse fill="url(#wall)" cx="256" cy="132" rx="99" ry="46.5"/>
+  <g clip-path="url(#bore)">
+    <ellipse fill="url(#ledge)" cx="256" cy="161" rx="99" ry="46.5"/>
+    <ellipse fill="url(#wall)" cx="256" cy="161" rx="63" ry="29.5"/>
+  </g>
+</svg>

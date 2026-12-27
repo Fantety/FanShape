@@ -4,7 +4,7 @@ import { closeSync, copyFileSync, ftruncateSync, openSync, mkdtempSync, readFile
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
-import { withMcp } from '../benchmarks/agent/mcp.mjs';
+import { withCli } from '../benchmarks/agent/cli.mjs';
 import { digest } from '../benchmarks/agent/run.mjs';
 
 const {values} = parseArgs({options:{exe:{type:'string'},skill:{type:'string'},baseline:{type:'boolean'}}});
@@ -35,16 +35,16 @@ const cases = {
   parameter: [full,{patch:null,update:src=>src.replace('w=12','w=13'),set:{w:13}}],
 };
 const report = {
-  schema:'fanshape.incremental.v1', node:process.version, platform:`${process.platform}-${process.arch}`,
+  schema:'fanshape.incremental.v2', node:process.version, platform:`${process.platform}-${process.arch}`,
   executableSha256:digest(readFileSync(exe)), runtimeSha256:hash(readdirSync(runtime).sort().map(n=>[n,digest(readFileSync(join(runtime,n)))])),
   skillSha256:values.skill ? digest(readFileSync(values.skill)) : null,
-  suiteSha256:hash([load(import.meta.url),load('../benchmarks/agent/mcp.mjs'),example('locating-unit'),cases]), cases:{},
+  suiteSha256:hash([load(import.meta.url),load('../benchmarks/agent/cli.mjs'),example('locating-unit'),cases]), cases:{},
 };
 const dir = mkdtempSync(join(tmpdir(),'fanshape-edits-'));
 const file = join(dir,'base.iforge'), linked=join(dir,'locating-unit.iforge');
 const modes = values.baseline ? ['code','file'] : ['code','file','patch'];
 // Local edits preserve the common prefix. A length-changing insertion also
-// moves the suffix; include that real file I/O, but not in MCP traffic.
+// moves the suffix; include that real file I/O, but not in CLI traffic.
 function editFile(before,after) {
   const a=Buffer.from(before), b=Buffer.from(after);
   let start=0,end=b.length;
@@ -63,10 +63,9 @@ function editFile(before,after) {
 }
 // Measure profile separately, so enabling timings cannot inflate the traffic comparison.
 async function replay(id,mode,[initial,...steps],profile) {
-  return withMcp(exe,async(call,tools,server)=>{
-    report.toolsSha256=hash(tools); report.server=server;
+  return withCli(exe,async call=>{
     const rows=[];
-    let source='',rev=0, disk='';
+    let source='', disk='';
     for (const step of [{update:()=>initial},...steps]) {
       const start=performance.now();
       let args, written=0;
@@ -74,25 +73,24 @@ async function replay(id,mode,[initial,...steps],profile) {
       if(step.set && (!step.update || mode==='set')) args={set:step.set};
       else if(mode==='file') {
         written=editFile(disk,next);
-        disk=next; args={file};
-      } else if(mode==='patch' && rev) args={patch:step.patch,base_revision:rev};
-      else args=id==='linked'?{code:next,base_dir:dir}:{code:next};
+        disk=next; args={file:'base.iforge'};
+      } else if(mode==='patch' && source) args={patch:step.patch};
+      else args={code:next};
       if(profile) args.profile=true;
-      const result=await call('eval',args), d=result.structuredContent;
+      const d=await call('eval',args);
       assert.equal(d.error?.code,step.error,`${id}/${mode}: ${JSON.stringify(d.error)}`);
-      if(!d.error){source=next;rev++;assert.equal(d.valid,true);}
-      const row={revision:d.revision,actionBytes:bytes({name:'eval',arguments:args}),resultBytes:bytes(result),
+      if(!d.error){source=next;assert.equal(d.valid,true);}
+      const row={revision:d.revision,actionBytes:bytes({name:'eval',arguments:args}),resultBytes:bytes(d),
         diskBytes:written,elapsedMs:performance.now()-start,rebuilt:d.rebuilt?.length ?? Object.keys(d.reused_features??{}).length,
-        reused:Object.values(d.reused_features??{}).reduce((n,v)=>n+v,0),failure:Number(result.isError),validation:Object.keys(d.validation??{}).length};
+        reused:Object.values(d.reused_features??{}).reduce((n,v)=>n+v,0),failure:Number(!!d.error),validation:Object.keys(d.validation??{}).length};
       if(profile && !d.error) {row.buildMs=d.profile.build_ms;assert.ok(Number.isFinite(row.buildMs));}
       rows.push(row);
     }
     // The final oracle is not a design turn. Keep its traffic separately visible.
-    const evidence=await call('inspect',{});
-    const check=evidence.structuredContent;
+    const check=await call('inspect',{});
     assert.ok(check.parts && !check.error);
-    return {rows,model:hash([check.parts,check.params]),oracleBytes:bytes(evidence)+bytes({name:'inspect',arguments:{}})};
-  });
+    return {rows,model:hash([check.parts,check.params]),oracleBytes:bytes(check)+bytes({name:'inspect',arguments:{}})};
+  },dir);
 }
 try {
   copyFileSync(new URL('../examples/locating-unit.iforge',import.meta.url),linked);
@@ -113,8 +111,7 @@ try {
 }
 const {growth,inline}=report.cases;
 const before=growth.code.totals;
-assert.equal(before.rebuilt,20);
-if(process.platform==='win32' && process.arch==='x64') assert.deepEqual([before.actionBytes,before.resultBytes],[8255,76662]);
+assert.equal(before.rebuilt,210); // 1 + 2 + ... + 20 definitions across independent builds.
 if(!values.baseline){
   const after=growth.patch.totals;
   assert.ok(after.actionBytes<=before.actionBytes*0.30);
@@ -125,10 +122,11 @@ if(!values.baseline){
   const {assembly,repair,multiline}=report.cases;
   assert.equal(assembly.patch.rows[1].rebuilt,1);
   assert.equal(assembly.patch.rows[1].validation,2);
-  assert.equal(assembly.patch.rows[2].rebuilt,0);
+  assert.equal(assembly.patch.rows[2].rebuilt,2); // --set rebuilds from disk.
   assert.equal(repair.patch.totals.failure,1);
   assert.equal(multiline.patch.model,inline.patch.model);
-  for(const mode of ['code','file','patch']) assert.equal(multiline[mode].rows.at(-1).rebuilt,1);
+  for(const mode of ['code','file']) assert.equal(multiline[mode].rows.at(-1).rebuilt,20);
+  assert.equal(multiline.patch.rows.at(-1).rebuilt,1);
   assert.equal(multiline.patch.rows.at(-1).validation,1);
   report.growthSavings={request:1-after.actionBytes/before.actionBytes,
     combined:1-(after.actionBytes+after.resultBytes)/(before.actionBytes+before.resultBytes)};

@@ -1,4 +1,4 @@
-// Real installer, isolated projects. No protocol connection or global skill installation.
+// Real installer, isolated projects. No global skill installation.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';

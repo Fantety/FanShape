@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Resolve imports recursively, not by copying the SDK. Materialize SONAMEs as
-# regular files: npm tarballs do not preserve symbolic links.
+# regular files: Skill installers may not preserve symbolic links.
 set -euo pipefail
 sdk=$1
 runtime=$2

@@ -8,7 +8,6 @@ license.workspace=true
 fanshape-occt.workspace=true
 fanshape-core.workspace=true
 fanshape-lang.workspace=true
-fanshape-mcp.workspace=true
 serde.workspace=true
 serde_json.workspace=true
 clap={version="4",features=["derive"]}

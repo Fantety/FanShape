@@ -19,7 +19,7 @@ Example: the definition of diametral clearance belongs in engineering. A roller 
 3. Organize pages by the decision at hand. Give the minimum inputs, at least two viable options where a choice matters, the reason to switch, a failure that nominal geometry misses and evidence that distinguishes the options. Avoid a page for every heading if multiple decisions share the same geometry and test.
 4. Link shared methods where needed. Keep examples illustrative, name assumptions, state units and conventions, distinguish physical requirements from estimates, and label unchecked cases. Identify the model revision, season or source of nontransferable values. Keep external source URLs and authorship notes in a separate `docs/` index, never as runtime prerequisites. Keep diagrams local with English titles, descriptions and labels.
 5. Put small editable interface studies in `skills/fanshape/assets/studies/`, separate from the manufacturing gallery. Link each from its worked example. Use independent parameters for actual variations, not a gauge that automatically resizes its own opening. Use only supported operations and queries. A check should be able to fail for a physically meaningful reason.
-6. Keep the products independent. The portable executable and MCP use their own help and sessions; they do not load the skill or these documents. Changes to actual modeling semantics require separate engine, language, documentation and both-interface tests. Adding advice alone does not add a CLI command, a protocol topic or a physical solver.
+6. Keep the Skill self-contained. Use the local CLI, explicit files and bundled resources. Changes to modeling semantics require engine, language, documentation, CLI and packaged Skill tests. Advice alone does not add a command or a solver.
 
 ## Copyable domain index template
 
@@ -63,8 +63,8 @@ Worked counterexample: <nominal pass, adverse case and what changes the choice>.
 ## Acceptance before publishing
 
 - Run `pwsh -NoProfile -File tests/skill.ps1` for source closure, registered domains and reachability. A circular set of valid links without a route from the entry is a failure. The package template recursively includes Markdown, SVG and ForgeScript under the skill resource directories. Keep the source archive inventory current when adding formats or maintainer docs.
-- Add a direct replay in the skill branch of `tests/verify.ps1` for a new executable study. Parse only the intended query; do not execute arbitrary Markdown. Check the physical measurement and a negative outcome, not just an exit code. Existing examples: [connector](../skills/fanshape/references/domains/enclosures/port-study.md) and [roller gap](../skills/fanshape/references/domains/frc-robotics/gap-study.md).
-- Run `pwsh -NoProfile -File scripts/package.ps1 -CheckOnly` with the native SDK available. This runs workspace tests, builds offline, extracts and validates both products separately, and checks the source archive without replacing published artifacts.
+- Add a direct replay in `tests/verify.ps1` for a new executable study. Parse only the intended query; do not execute arbitrary Markdown. Check the physical measurement and a negative outcome, not just an exit code. Existing examples: [connector](../skills/fanshape/references/domains/enclosures/port-study.md) and [roller gap](../skills/fanshape/references/domains/frc-robotics/gap-study.md).
+- Run `pwsh -NoProfile -File scripts/package.ps1 -CheckOnly` with the native SDK available. This runs workspace tests, builds offline, extracts and validates the offline Skill, and checks the source archive without replacing published artifacts.
 - Review decisions with realistic requests. The table below is a behavioral rubric, not a claim that a link checker evaluates an agent's reasoning.
 
 | Request | Expected behavior | Reject |

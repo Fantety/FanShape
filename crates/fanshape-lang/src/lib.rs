@@ -10,7 +10,7 @@ pub use parser::patch::{Edit, PatchMap, apply_patch, source_declaration};
 mod registry;
 mod schedule;
 use parser::{Def, Expr, Kind};
-pub use registry::{cli_spec, spec};
+pub use registry::spec;
 pub use schedule::{Declaration, Reference, SourceGraph};
 use serde::{Deserialize, Serialize};
 use std::{

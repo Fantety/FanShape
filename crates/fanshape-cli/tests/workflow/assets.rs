@@ -1,10 +1,10 @@
 use super::*;
-fn ok(m: &mut Mcp, op: &str, args: Json) -> Json {
+fn ok(m: &mut TestSession, op: &str, args: Json) -> Json {
     let r = m.call(op, args);
     assert!(r.get("error").is_none(), "{op}: {r}");
     r
 }
-fn cad(m: &mut Mcp, path: &str, source: &str) -> String {
+fn cad(m: &mut TestSession, path: &str, source: &str) -> String {
     ok(m, "eval", json!({"code":source,"out":[path]}));
     let page = ok(
         m,
@@ -24,7 +24,7 @@ fn reference(path: &str, digest: &str) -> String {
 fn pinned_assembly_survives_refresh_relocation_undo_and_process_loss() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
-    let mut m = Mcp::new(dir);
+    let mut m = TestSession::new(dir);
     let v1 = cad(&mut m, "零件 A.step", "part p=cyl(3,8)");
     let v2 = cad(&mut m, "v2.step", "part p=cyl(3,12)");
     let v3 = cad(&mut m, "bad.step", "part p=box(8,8,8)");
@@ -123,7 +123,7 @@ mate gap=mate_distance(a,b,separation)"#;
     remove_fixture(dir.join("moved.step"));
     let edit = ok(&mut m, "eval", json!({"set":{"separation":25}}));
     assert_eq!(edit["rebuilt"], json!([]));
-    stop_test_worker(&m);
+    m.stop.set(true);
     let lost = m.call("inspect", json!({}));
     assert_eq!(lost["error"]["code"], "E_KERNEL");
     let recovered = ok(&mut m, "inspect", json!({}));
@@ -140,7 +140,7 @@ mate gap=mate_distance(a,b,separation)"#;
 #[test]
 fn projected_design_and_cached_layout_are_not_geometry_substitutes() {
     let dir = tempfile::tempdir().unwrap();
-    let mut m = Mcp::new(dir.path());
+    let mut m = TestSession::new(dir.path());
     let h = cad(&mut m, "pin.brep", "part p=cyl(3,8)");
     let code = reference("pin.brep", &h)
         + r#"param gap=5
@@ -224,7 +224,7 @@ mate fit=mate_frame(shaft,end,fa=mount,fb=local)"#;
 #[test]
 fn external_motion_and_whole_cad_assembly_roundtrip() {
     let dir = tempfile::tempdir().unwrap();
-    let mut m = Mcp::new(dir.path());
+    let mut m = TestSession::new(dir.path());
     let h = cad(&mut m, "guide.step", "part p=box(10,10,1)");
     let code = reference("guide.step", &h)
         + "part body=box(1,2,3);instance base=place(pin);instance slider=place(body);mate anchor=ground(base);mate joint=prismatic(base,slider,travel=3,travel_limit=[0,10])";
@@ -304,7 +304,7 @@ fn number(v: &Json) -> f64 {
 fn project_parts_and_nested_rigid_groups_follow_parent_poses_and_package() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
-    let mut m = Mcp::new(root);
+    let mut m = TestSession::new(root);
     fs::create_dir(root.join("module")).unwrap();
     let h = cad(&mut m, "module/pin.brep", "part p=cyl(1,4)");
     let child = reference("pin.brep", &h)
@@ -394,7 +394,7 @@ mate hold=ground(right)"#,
     fs::rename(root.join("module"), root.join("removed")).unwrap();
     fs::rename(root.join("packed"), root.join("offline")).unwrap();
     drop(m);
-    let mut m = Mcp::new(root);
+    let mut m = TestSession::new(root);
     let restored = ok(&mut m, "eval", json!({"file":"offline/main.iforge"}));
     assert_eq!(restored["parts"], built["parts"]);
 }
@@ -403,7 +403,7 @@ mate hold=ground(right)"#,
 fn shared_identity_budgets_and_conflicting_refreshes() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
-    let mut m = Mcp::new(root);
+    let mut m = TestSession::new(root);
     let h = cad(&mut m, "pin.stp", "part p=box(2,2,3)");
     let h2 = cad(&mut m, "next.step", "part p=box(2,2,4)");
     let src = reference("pin.stp", &h);
@@ -456,7 +456,7 @@ fn shared_identity_budgets_and_conflicting_refreshes() {
 #[test]
 fn paired_static_frames_constrain_independent_coordinates() {
     let dir = tempfile::tempdir().unwrap();
-    let mut m = Mcp::new(dir.path());
+    let mut m = TestSession::new(dir.path());
     let prefix = "part body=box(1,2,3);instance a=place(body);instance b=place(body,at=(3,0,4),axis=z,angle=48);let f=datum((0,0,0));mate g=ground(a);mate test=";
     for (op, extra, dof) in [
         ("point", "", 3),
@@ -498,7 +498,7 @@ fn paired_static_frames_constrain_independent_coordinates() {
 #[test]
 fn explicit_member_remapping_survives_reorder_and_invalidates_local_interface() {
     let tmp = tempfile::tempdir().unwrap();
-    let mut m = Mcp::new(tmp.path());
+    let mut m = TestSession::new(tmp.path());
     let old = cad(&mut m, "old.step", "part a=cyl(3,7);part b=box(2,3,4)");
     let new = cad(&mut m, "new.step", "part a=box(2,3,4);part b=cyl(3,8)");
     let src = reference("old.step", &old)
@@ -534,7 +534,7 @@ fn explicit_member_remapping_survives_reorder_and_invalidates_local_interface() 
 #[test]
 fn two_levels_of_rotated_projects_preserve_leaf_pose_in_step_and_motion() {
     let dir = tempfile::tempdir().unwrap();
-    let mut m = Mcp::new(dir.path());
+    let mut m = TestSession::new(dir.path());
     let root = dir.path();
     let mut import = |file: &str, content: &str| {
         fs::write(root.join(file), content).unwrap();
