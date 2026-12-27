@@ -14,8 +14,8 @@
 </p>
 
 <p align="center">
-  <a href="docs/images/enclosure-assembled.png"><img src="docs/images/enclosure-assembled.png" width="52%" alt="Electronics enclosure with the lid and connector openings"></a>
-  <a href="docs/images/enclosure-interior.png"><img src="docs/images/enclosure-interior.png" width="44%" alt="Inside the enclosure: board, heat sinks and connectors"></a>
+  <a href="docs/images/enclosure-assembled.png"><img src="docs/images/enclosure-assembled.png" width="48%" alt="Electronics enclosure with the lid and connector openings"></a>
+  <a href="docs/images/enclosure-interior.png"><img src="docs/images/enclosure-interior.png" width="48%" alt="Inside the enclosure: board, heat sinks and connectors"></a>
 </p>
 
 ## Downloads
@@ -51,7 +51,7 @@ Read `features[0].pitch` along the pattern’s `u` and `v` directions, not neces
 
 ## Skill guides
 
-The [Skill](skills/fanshape/SKILL.md) loads guides by task. [Build from source](docs/Build.md#构建) for the new guide structure and verification features below. They are not in v0.3.1.
+The [Skill](skills/fanshape/SKILL.md) loads guides by task. For features not yet in v0.3.1, copy the entire `skills/fanshape/` directory after the [four-platform CI sync](docs/Build.md#仓库-skill-同步), or [build from source](docs/Build.md#构建). Keep the matching `bin/<platform>/` runtime and executable permissions intact.
 
 | Guide | What to do |
 |---|---|

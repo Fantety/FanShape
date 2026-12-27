@@ -18,7 +18,8 @@ Use the local FanShape CLI. Work in a writable project, not inside the installat
 
 Resolve paths relative to **this SKILL.md**, not the project directory.
 
-- Full offline installation: use `bin/fanshape` (`bin/fanshape.exe` on Windows). Check `manifest.json` at the skill root: its `cli` must match that relative path, and the executable version must match the manifest. A missing binary, manifest or runtime in a bundled installation means the installation needs repair; do not mix installations.
+- Repository or catalog installation (`bin/` without a root manifest): select `bin/<platform>/` for `windows-x64`, `linux-x64` (glibc), `macos-arm64` (Apple Silicon) or `macos-x64` (Intel). Use `fanshape` (`fanshape.exe` on Windows) and `manifest.json` in that directory. Keep the adjacent `runtime/` intact.
+- Full offline installation (root `manifest.json`): use `bin/fanshape` (`bin/fanshape.exe` on Windows). In either bundled layout the manifest's `cli` is relative to its own directory. Check platform, path and version. If the matching program, manifest or libraries are missing, repair the installation; do not mix installations.
 - Source-only installation (no `bin/` or manifest): use the user's trusted absolute CLI path, e.g. `FANSHAPE_CLI`. If unavailable, ask for a FanShape 0.3.x executable with its runtime or the full offline skill for this platform. Do not install software or run a same-named program from the project.
 - In the commands below `fanshape` means that resolved executable. In PowerShell use `& $cli` with its full path. Check `--version` (0.3.x) and `doctor --json` before modeling in a new installation. Stop on mismatches or a failed probe. PowerShell users can do the lookup and checks with [Resolve-FanShape.ps1](scripts/Resolve-FanShape.ps1), which returns the absolute path. Other shells can do the checks directly.
 

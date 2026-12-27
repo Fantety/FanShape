@@ -2,3 +2,4 @@
 *.cjs text eol=lf
 *.mjs text eol=lf
 examples/locating-unit.iforge text eol=lf
+skills/fanshape/bin/** -text

@@ -11,6 +11,9 @@
 /artifacts/
 /runtime/
 
+# Generated and force-added only by the multi-platform Skill sync job.
+/skills/fanshape/bin/
+
 # Local OCCT SDK installations (the default target/occt is ignored above)
 /occt/
 /.occt/

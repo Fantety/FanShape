@@ -1,0 +1,65 @@
+name: Build and sync Skill binaries
+on:
+  push:
+    branches: [master]
+    paths-ignore: ['skills/fanshape/bin/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    uses: ./.github/workflows/ci.yml
+
+  sync:
+    needs: build
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: true
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/skills/fanshape/bin/
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: native-*
+          path: target/artifacts
+          digest-mismatch: error
+      - name: Assemble the four verified Skill runtimes
+        run: |
+          set -euo pipefail
+          version=$(cargo metadata --no-deps --locked --offline --format-version 1 | jq -er '.packages[] | select(.name == "fanshape-cli") | .version')
+          node scripts/release.mjs skill-bin "$version"
+          # Replace the entire skipped subtree, including removed libraries and ignored DLLs.
+          git rm -rq --cached --sparse --ignore-unmatch -- skills/fanshape/bin
+          mv target/skill-bin skills/fanshape/bin
+          pwsh -NoProfile -File tests/skill.ps1
+          git add --sparse --force -- skills/fanshape/bin
+      - name: Commit only the generated bin directory if the branch is still current
+        run: |
+          set -euo pipefail
+          current=$(git ls-remote --exit-code origin "$GITHUB_REF" | cut -f1)
+          if [[ "$current" != "$GITHUB_SHA" ]]; then
+            echo 'Branch moved; skipping outdated binaries.'
+            exit 0
+          fi
+          if git diff --cached --quiet --no-renames; then
+            echo 'Skill binaries are unchanged.'
+            exit 0
+          fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m "chore(skill): sync native runtimes for ${GITHUB_SHA:0:12}"
+          git push origin "HEAD:$GITHUB_REF"

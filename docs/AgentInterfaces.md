@@ -5,7 +5,8 @@ Skill 是唯一的 Agent 接入方式。本地 CLI 提供建模、检查和导�
 ## 安装与更新
 
 - **离线包**：从[下载页](../README.zh-CN.md#下载)选择平台，解压后复制整个 `fanshape/` 到 Agent 的技能目录。更新时整目录替换。用 `manifest.json` 的 `cli` 定位程序，检查 `--version` 和 `doctor --json`。
-- **仓库版**：[从源码打包](Build.md#构建)可获得与当前指南配套的 CLI。单独复制 `skills/fanshape/` 不含二进制，需用 `FANSHAPE_CLI` 指向可信的兼容程序绝对路径。缺少运行库、版本不符或命令不支持时停止，不混用安装目录。
+- **仓库版或聚合平台**：抓取完成[四平台同步](Build.md#仓库-skill-同步)的 `skills/fanshape/` 整个目录，保留可执行权限。根据系统和架构选 `bin/<平台>/manifest.json`，从同目录运行 `cli`。PowerShell 可用 `scripts/Resolve-FanShape.ps1` 自动选择并检查。运行库缺失、平台或版本不符时停止，不混用安装目录。
+- **纯源码版**：仅在没有 `bin/` 和根清单时，才用 `FANSHAPE_CLI` 指向可信的兼容程序绝对路径，或[从源码打包](Build.md#构建)。
 
 ## 按任务查阅
 

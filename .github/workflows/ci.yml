@@ -1,9 +1,7 @@
 name: Native CI
 on:
   pull_request:
-  push:
-    branches: [master]
-  workflow_dispatch:
+  workflow_dispatch: # Build only. Use skill-bin.yml to also update the repository.
   workflow_call:
 
 permissions:
@@ -32,6 +30,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # Never download or test against the previous four runtimes.
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/skills/fanshape/bin/
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
@@ -85,7 +88,7 @@ jobs:
           $skill = 'target/dist/skills/fanshape'
           $manifest = Get-Content -Encoding UTF8 -Raw "$skill/manifest.json" | ConvertFrom-Json
           node scripts/agent-incremental.mjs --exe "$skill/$($manifest.cli)" > target/incremental.json
-      - name: Verify source and offline skill installations in separate clean projects
+      - name: Verify source, repository and offline Skill installations in clean projects
         run: node tests/skill-install.mjs
       - name: Prepare matching OCCT sources for redistribution
         if: matrix.platform == 'linux-x64'

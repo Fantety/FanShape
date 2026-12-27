@@ -9,10 +9,25 @@ $exe = if ($windows) { 'fanshape.exe' } else { 'fanshape' }
 $manifest = Join-Path $root 'manifest.json'
 $bundled = (Test-Path -LiteralPath $manifest) -or (Test-Path -LiteralPath "$root/bin")
 if ($bundled) {
-    if (!(Test-Path -LiteralPath $manifest -PathType Leaf)) { throw 'Incomplete FanShape installation: missing manifest.json' }
+    $base = $root
+    $kind = 'skill'
+    $relative = "bin/$exe"
+    if (!(Test-Path -LiteralPath $manifest)) {
+        # Repository installs have a self-contained runtime per OS and CPU.
+        $os = if ($windows) { 'windows' } elseif ($IsMacOS) { 'macos' } elseif ($IsLinux) { 'linux' } else { throw 'Unsupported FanShape OS' }
+        $arch = [Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString().ToLowerInvariant()
+        $platform = "$os-$arch"
+        $base = Join-Path $root "bin/$platform"
+        $manifest = Join-Path $base 'manifest.json'
+        $kind = 'runtime'
+        $relative = $exe
+    }
+    if (!(Test-Path -LiteralPath $manifest -PathType Leaf)) { throw "Missing FanShape manifest: $manifest" }
     $info = Get-Content -Encoding UTF8 -Raw -LiteralPath $manifest | ConvertFrom-Json
-    if ($info.kind -cne 'skill' -or $info.cli -cne "bin/$exe") { throw 'Wrong platform or invalid FanShape runtime manifest' }
-    $path = Join-Path $root "bin/$exe"
+    if ($info.kind -cne $kind -or $info.cli -cne $relative -or ($kind -eq 'runtime' -and $info.platform -cne $platform)) {
+        throw 'Wrong platform or invalid FanShape runtime manifest'
+    }
+    $path = Join-Path $base $relative
     if ($Cli -and $Cli -ne $path) { throw 'Use the CLI from this installation' }
 } else {
     $path = if ($Cli) { $Cli } else { $env:FANSHAPE_CLI }

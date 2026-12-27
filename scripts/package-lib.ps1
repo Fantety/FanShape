@@ -161,6 +161,7 @@ function New-VerifiedArchive($Stage, $Folder, $Name, $Root) {
 
 function Test-SourceZip($Root, $Archive, $Destination) {
     [IO.Compression.ZipFile]::ExtractToDirectory($Archive, $Destination)
+    if (Test-Path -LiteralPath "$Destination/skills/fanshape/bin") { throw 'Generated Skill runtimes must not be in source.zip' }
     foreach ($path in 'LICENSE','README.md','README.zh-CN.md','assets/fanshape.svg','Cargo.lock','scripts/build-occt.ps1','scripts/occt-config.cmake','scripts/runtime-unix.sh','scripts/package.ps1','scripts/package-lib.ps1','scripts/setup-occt.ps1','scripts/agent-incremental.mjs','crates/fanshape-lang/src/parser/patch.rs','crates/fanshape-core/src/session/delta.rs','tests/verify.ps1','tests/skill.ps1','docs/AgentInterfaces.md','docs/SkillDomains.md','docs/FRCDesign.md','docs/EnclosureDesign.md','native/occt-bridge/CMakeLists.txt','skills/fanshape/SKILL.md') {
         if (!(Test-Path -LiteralPath "$Destination/$path" -PathType Leaf)) { throw "Missing source file: $path" }
     }
@@ -168,7 +169,7 @@ function Test-SourceZip($Root, $Archive, $Destination) {
     # Cargo metadata does not notice a missing module, include or fixture. Check tracked project
     # files when building from Git, but keep the source bundle rebuildable without a checkout.
     if ((Test-Path -LiteralPath "$Root/.git") -and (Get-Command git -ErrorAction SilentlyContinue)) {
-        $tracked = git -C $Root -c core.quotepath=false ls-files -- .github/workflows crates native scripts tests benchmarks docs examples grammar licenses skills/fanshape assets
+        $tracked = git -C $Root -c core.quotepath=false ls-files -- .github/workflows crates native scripts tests benchmarks docs examples grammar licenses skills/fanshape assets ':(exclude)skills/fanshape/bin/**'
         if ($LASTEXITCODE) { throw 'Cannot check the source inventory' }
         foreach ($path in $tracked) {
             if ((Test-Path -LiteralPath "$Root/$path" -PathType Leaf) -and !(Test-Path -LiteralPath "$Destination/$path" -PathType Leaf)) {

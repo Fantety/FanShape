@@ -71,14 +71,25 @@ cargo test --locked --offline --workspace
 - `FanShape-<版本>-source.zip` 是独立的项目源码快照，包含构建所需文件、文档和图标。`OCCT-8.0.2-source.tar.gz` 是单独的上游归档，两者均不嵌入 Skill。
 - `manifest.json` 列出 `kind`、相对入口 `cli`、`platform`、`libraries` 和文件哈希。Skill 的 CLI 位于 `bin/`。其旁 `runtime/libraries.txt` 列出 `runtime/bin/` 的共享库。Windows 自带 CRT，Linux 使用 `$ORIGIN`，macOS 使用 `@loader_path`，调整后逐个本地签名；没有 Developer ID 公证。
 - [Skill 交付要求](AgentInterfaces.md)：`tests/verify.ps1 -Package <解压后的 fanshape 目录>` 验收实际包，验收脚本不进入产品。Linux 需 glibc，不支持 musl。
-- Skill 的 `agents/`、`references/`、`assets/`、`scripts/` 来自 `skills/fanshape/`，可在不打包的情况下指定本地 CLI。仓库中的少量示例副本与 `examples/` 按字节核对；离线版还会补齐其他示例、语法和平台运行库。编辑示例时保持两处一致。更新 0.3.x 兼容范围时同步修改入口、版本检查和安装说明。
+- Skill 的 `agents/`、`references/`、`assets/`、`scripts/` 来自 `skills/fanshape/`。源码包不含仓库生成的 `bin/`，可指定本地 CLI。仓库中的少量示例副本与 `examples/` 按字节核对；离线版还会补齐其他示例、语法和当前平台运行库。编辑示例时保持两处一致。更新 0.3.x 兼容范围时同步修改入口、版本检查和安装说明。
 - 运行 `./tests/skill.ps1` 检查仓库技能目录；`./tests/skill.ps1 -Directory target/dist/skills/fanshape -Bundled` 检查发行目录的路径、资源闭合和文件工作流。两者均为离线项目检查，不代替官方 `skills-ref validate <目录>`。
 - 实际运行时清除 SDK 和动态库环境变量，检查 `doctor --json`、全部样例和导出回读、连续文件编辑、失败保护、装配和批量交付。结果写入 `target/acceptance/skill/`。
 
 ### 安装和发布测试
 
-- `node tests/skill-install.mjs` 在两个干净项目中分别安装仓库 Skill 与完整离线 Skill，检查资源、程序解析、增量编辑与 STEP 回读。安装器通过 npx 获取；离线包日常使用不需要 Node.js。
-- `node tests/release.mjs` 离线检查四个平台的发布清单，拒绝缺件、校验失败、版本不符或残留文件。`node --test tests/agent-benchmark.mjs tests/reconstruction.mjs` 用真实 CLI 跑固定评分样例。
+- `node tests/skill-install.mjs` 在三个干净项目中分别安装纯源码版、带当前平台运行库的仓库版和完整离线版，检查资源、程序解析、增量编辑与 STEP 回读。安装器通过 npx 获取；日常使用 Skill 不需要 Node.js。
+- `node tests/release.mjs` 用四平台模拟归档离线检查发布清单和仓库运行库布局，拒绝缺件、校验失败、版本不符或残留文件。需要 `tar`，Unix 另需 `zip` 和 `unzip`。`node --test tests/agent-benchmark.mjs tests/reconstruction.mjs` 用真实 CLI 跑固定评分样例。
+
+### 仓库 Skill 同步
+
+推送到 `master` 或手动运行 **Build and sync Skill binaries**（`skill-bin.yml`）会调用 `ci.yml` 的四平台构建。仅默认分支上的 `sync` 任务有写权限。它复用本次运行的 `native-*` 产物，用 `node scripts/release.mjs skill-bin <版本>` 核对摘要，提取程序、运行库和许可证，在 `skills/fanshape/bin/` 下按平台生成独立目录：
+
+- `windows-x64/fanshape.exe`
+- `linux-x64/fanshape`（glibc）
+- `macos-arm64/fanshape`（Apple Silicon）
+- `macos-x64/fanshape`（Intel）
+
+每个平台的 `manifest.json` 以所在目录为基准。四端全部通过后一次提交，删除不再需要的文件。分支已前进或文件未变化时跳过。聚合平台应抓取同步完成的提交并保留 Unix 执行位。PR、手动运行 **Native CI** 和标签发布不会写回。仓库规则须允许 `github-actions[bot]` 用 `GITHUB_TOKEN` 推送默认分支；若被拒绝，调整规则后在默认分支重跑。不要手动提交本地构建产物。
 
 ### GitHub Actions 发布
 

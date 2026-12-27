@@ -1,11 +1,11 @@
-# Offline checks for FanShape's specific source and bundled skill layouts. The
+# Offline checks for FanShape's source, repository and bundled skill layouts. The
 # reference validator is run separately; this also checks local resource closure.
 param([string]$Directory = "$PSScriptRoot/../skills/fanshape", [switch]$Bundled)
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath $Directory).Path
 if ((Split-Path $root -Leaf) -cne 'fanshape') { throw 'Skill directory must be named fanshape' }
-$allowed = @('SKILL.md','agents','scripts','references','assets')
-if ($Bundled) { $allowed += 'manifest.json','LICENSE','licenses','bin' }
+$allowed = @('SKILL.md','agents','scripts','references','assets','bin')
+if ($Bundled) { $allowed += 'manifest.json','LICENSE','licenses' }
 foreach ($entry in Get-ChildItem -Force -LiteralPath $root) {
     if ($entry.Name -cnotin $allowed) { throw "Unexpected skill root entry: $($entry.Name)" }
 }
@@ -15,6 +15,19 @@ if ($Bundled) {
     $exe = if ([IO.Path]::DirectorySeparatorChar -eq '\') { 'fanshape.exe' } else { 'fanshape' }
     foreach ($file in 'manifest.json','LICENSE',"bin/$exe",'bin/runtime/libraries.txt','references/ForgeScript.ebnf') {
         if ($file -cnotin $paths) { throw "Missing offline component: $file" }
+    }
+} elseif (Test-Path -LiteralPath "$root/bin") {
+    $platforms = @('linux-x64','macos-arm64','macos-x64','windows-x64')
+    $actual = @(Get-ChildItem -LiteralPath "$root/bin" -Force -Name | Sort-Object)
+    if (($actual -join ',') -cne ($platforms -join ',')) { throw "Unexpected repository runtime set: $actual" }
+    foreach ($platform in $platforms) {
+        $exe = if ($platform -eq 'windows-x64') { 'fanshape.exe' } else { 'fanshape' }
+        $prefix = "bin/$platform"
+        $info = Get-Content -LiteralPath "$root/$prefix/manifest.json" -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ($info.kind -cne 'runtime' -or $info.platform -cne $platform -or $info.cli -cne $exe) { throw "Invalid manifest: $platform" }
+        foreach ($file in $exe,'runtime/libraries.txt','LICENSE','licenses/cargo.json') {
+            if ("$prefix/$file" -cnotin $paths) { throw "Missing repository component: $prefix/$file" }
+        }
     }
 }
 foreach ($file in 'SKILL.md','agents/openai.yaml','references/core/editing.md','references/core/modeling.md','references/core/delivery.md',

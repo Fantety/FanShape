@@ -14,8 +14,8 @@
 </p>
 
 <p align="center">
-  <a href="docs/images/enclosure-assembled.png"><img src="docs/images/enclosure-assembled.png" width="52%" alt="电子设备机壳的上盖与接口开孔"></a>
-  <a href="docs/images/enclosure-interior.png"><img src="docs/images/enclosure-interior.png" width="44%" alt="机壳内部的电路板、散热片与连接器"></a>
+  <a href="docs/images/enclosure-assembled.png"><img src="docs/images/enclosure-assembled.png" width="48%" alt="电子设备机壳的上盖与接口开孔"></a>
+  <a href="docs/images/enclosure-interior.png"><img src="docs/images/enclosure-interior.png" width="48%" alt="机壳内部的电路板、散热片与连接器"></a>
 </p>
 
 ## 下载
@@ -51,7 +51,7 @@
 
 ## Skill 指南
 
-[Skill](skills/fanshape/SKILL.md) 按任务查阅资料。下方的三层指南与新增验证功能尚未包含在 v0.3.1 中，请[从源码构建完整 Skill](docs/Build.md#构建)。
+[Skill](skills/fanshape/SKILL.md) 按任务查阅资料。下方的三层指南与新增验证功能尚未包含在 v0.3.1 中。可在 [CI 同步四平台程序](docs/Build.md#仓库-skill-同步)后复制整个 `skills/fanshape/`，保留 `bin/<平台>/` 运行库和可执行权限，或[从源码构建完整 Skill](docs/Build.md#构建)。
 
 | 层级 | 适用任务 |
 |---|---|
