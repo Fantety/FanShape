@@ -26,6 +26,8 @@
 
 [SHA-256 校验清单](https://github.com/Fantety/FanShape/releases/download/v0.3.1/SHA256SUMS) · [全部版本](https://github.com/Fantety/FanShape/releases)
 
+当前源码中的 CLI 会检查 GitHub 正式版并提醒 Agent，不会自动安装。断网不影响建模；如需完全禁用检查，设置 `FANSHAPE_NO_UPDATE_CHECK=1`。详见[版本提醒](docs/Agent.md#版本提醒)。
+
 ## 第一个模型
 
 解压后，将整个 `fanshape/` 文件夹复制到 Agent 的技能目录。打开一个可写的项目目录，告诉 Agent：

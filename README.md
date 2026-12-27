@@ -26,6 +26,8 @@ The **v0.3.1 offline Skill** includes the CLI, native runtime and examples. No C
 
 [SHA-256 checksums](https://github.com/Fantety/FanShape/releases/download/v0.3.1/SHA256SUMS) · [All releases](https://github.com/Fantety/FanShape/releases)
 
+The CLI built from this source checks GitHub for newer stable releases and notifies the agent. It never installs updates automatically. Modeling works offline; set `FANSHAPE_NO_UPDATE_CHECK=1` to disable the check entirely.
+
 ## First model
 
 Extract the archive and copy the entire `fanshape/` folder into your agent’s skills directory. Open a writable project and ask:

@@ -11,7 +11,11 @@ use std::{
     path::Path,
     process::{Command, Stdio},
 };
-const EXE: &str = env!("CARGO_BIN_EXE_fanshape");
+fn cli_command() -> Command {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_fanshape"));
+    cmd.env("FANSHAPE_NO_UPDATE_CHECK", "1");
+    cmd
+}
 #[path = "workflow/assets.rs"]
 mod assets;
 #[path = "workflow/export.rs"]
@@ -107,7 +111,7 @@ const MODELING: &str = include_str!("../../../skills/fanshape/references/core/mo
 fn discover_cli_guides_before_loading_a_design() {
     let dir = tempfile::tempdir().unwrap();
     let cli = |args: &[&str]| {
-        let out = Command::new(EXE)
+        let out = cli_command()
             .current_dir(dir.path())
             .args(args)
             .output()
@@ -160,11 +164,7 @@ fn skill_cli(cwd: &Path, args: &[&str]) -> Json {
         args.first(),
         Some(&"eval" | &"inspect" | &"lint" | &"export")
     ));
-    let out = Command::new(EXE)
-        .current_dir(cwd)
-        .args(args)
-        .output()
-        .unwrap();
+    let out = cli_command().current_dir(cwd).args(args).output().unwrap();
     assert!(out.status.success(), "{args:?}: {out:?}");
     serde_json::from_slice(&out.stdout).unwrap()
 }
@@ -338,7 +338,7 @@ fn trial_is_a_read_only_design_query_in_cli_and_session() {
         dir.path(),
         &["inspect", "model.iforge", "--query", &query, "--json"],
     ));
-    let output = Command::new(EXE)
+    let output = cli_command()
         .current_dir(dir.path())
         .args(["inspect", "model.iforge", "--query", &query])
         .output()
@@ -541,7 +541,7 @@ fn cli_stdin_unicode_and_exit_codes() {
     let d = tempfile::tempdir().unwrap();
     let root = d.path().join("设计 文件");
     fs::create_dir(&root).unwrap();
-    let mut p = Command::new(EXE)
+    let mut p = cli_command()
         .current_dir(&root)
         .args([
             "eval",
@@ -578,7 +578,7 @@ fn cli_stdin_unicode_and_exit_codes() {
         (vec!["eval", "源.iforge", "--out", "a.xyz"], 5),
         (vec!["lint", "源.iforge"], 0),
     ] {
-        let r = Command::new(EXE)
+        let r = cli_command()
             .current_dir(&root)
             .args(&args)
             .arg("--json")
@@ -592,7 +592,7 @@ fn cli_stdin_unicode_and_exit_codes() {
         );
         assert!(serde_json::from_slice::<Json>(&r.stdout).is_ok());
     }
-    let r = Command::new(EXE)
+    let r = cli_command()
         .env("FANSHAPE_TIMEOUT_MS", "0")
         .args(["doctor", "--json"])
         .output()
@@ -601,10 +601,7 @@ fn cli_stdin_unicode_and_exit_codes() {
 }
 #[test]
 fn portable_probe_checks_exchange() {
-    let out = Command::new(EXE)
-        .args(["doctor", "--json"])
-        .output()
-        .unwrap();
+    let out = cli_command().args(["doctor", "--json"]).output().unwrap();
     let r: Json = serde_json::from_slice(&out.stdout).unwrap();
     assert!(out.status.success(), "{r}");
     assert_eq!(r["roundtrip"], json!(["step", "brep"]));
@@ -616,11 +613,7 @@ fn argument_errors_are_machine_readable() {
         vec!["eval", "file.iforge", "--code", "part test=box(1,1,1)"],
         vec!["inspect", "file.iforge", "--query", "{bad"],
     ] {
-        let r = Command::new(EXE)
-            .args(&args)
-            .arg("--json")
-            .output()
-            .unwrap();
+        let r = cli_command().args(&args).arg("--json").output().unwrap();
         assert_eq!(r.status.code(), Some(2));
         let v: Json = serde_json::from_slice(&r.stdout).unwrap();
         assert_eq!(v["error"]["code"], "E_TYPE");
@@ -731,7 +724,7 @@ fn arc_travel_and_rigid_bore_rebuild_and_roundtrip() {
     assert_eq!(m.call("inspect", q.clone()), solved);
     m.call("tx", json!({"action":"undo"}));
     assert_eq!(m.call("inspect", q.clone())["points"], first["points"]);
-    let cli = Command::new(EXE)
+    let cli = cli_command()
         .current_dir(dir.path())
         .args([
             "inspect",
@@ -759,7 +752,7 @@ fn sketch_inspection_and_recovery_are_revision_local() {
         .replace("dy(a,f,height),", "");
     let path = dir.path().join("draft.iforge");
     fs::write(&path, &draft).unwrap();
-    let cli = Command::new(EXE)
+    let cli = cli_command()
         .arg("inspect")
         .arg(&path)
         .args(["--query", r#"{"kind":"sketch","name":"outline"}"#, "--json"])
@@ -855,7 +848,7 @@ fn read_only_cad_snapshots_and_face_queries_survive_worker_replay() {
         assert_eq!(data["count"], 1, "{data}");
         let sha = data["asset"]["sha256"].as_str().unwrap();
         assert_eq!(sha.len(), 64);
-        let cli = Command::new(EXE)
+        let cli = cli_command()
             .current_dir(root)
             .args([
                 "inspect",
@@ -1011,7 +1004,7 @@ fn read_flange_design_mating_plate_and_recover_without_the_external_file() {
             graph["adjacency"][0]["neighbors"].as_array().unwrap().len(),
             2
         );
-        let cli = Command::new(EXE)
+        let cli = cli_command()
             .current_dir(root)
             .args([
                 "inspect",
@@ -1169,7 +1162,7 @@ fn shells_and_lofted_passages_survive_exchange_and_failed_edits() {
             }
         }
     }
-    let cli = Command::new(EXE)
+    let cli = cli_command()
         .current_dir(root)
         .args(["lint", "adapter.iforge", "--json"])
         .output()
@@ -1285,7 +1278,7 @@ fn assembly_edits_export_and_replay_preserve_only_committed_occurrences() {
         5
     );
     assert_eq!(m.call("inspect", query)["params"]["lift"], 0.);
-    let cli = Command::new(EXE)
+    let cli = cli_command()
         .current_dir(dir.path())
         .args([
             "inspect",
@@ -1335,7 +1328,7 @@ fn read_machined_insert_and_size_an_independent_guide() {
             .unwrap()
             .clone();
         assert_eq!(slot["evidence"]["contour"].as_array().unwrap().len(), 4);
-        let cli=Command::new(EXE).current_dir(root).args(["inspect",path,"--query",r#"{"kind":"features","type":"slot","subtype":"obround","unique":true,"detail":true}"#,"--json"]).output().unwrap();
+        let cli=cli_command().current_dir(root).args(["inspect",path,"--query",r#"{"kind":"features","type":"slot","subtype":"obround","unique":true,"detail":true}"#,"--json"]).output().unwrap();
         assert!(cli.status.success());
         let report: Json = serde_json::from_slice(&cli.stdout).unwrap();
         assert_eq!(report["features"][0], slot);
@@ -1633,7 +1626,7 @@ fn motion_is_read_only_across_sessions_worker_replay_and_cli() {
         5
     );
     assert_eq!(m.call("inspect", json!({}))["params"]["swing"], 26.);
-    let cli = Command::new(EXE)
+    let cli = cli_command()
         .current_dir(dir.path())
         .args([
             "inspect",
@@ -1707,7 +1700,7 @@ fn variable_sweep_survives_exchange_rejected_edits_and_rollback() {
                 .any(|cap| (cap["centroid"][2].as_f64().unwrap() - 36.).abs() < 0.001)
         );
     }
-    let cli = Command::new(EXE)
+    let cli = cli_command()
         .current_dir(root)
         .args(["lint", "tube.iforge", "--json"])
         .output()
@@ -2032,7 +2025,7 @@ fn agent_scene_candidates_are_executable_across_cli_and_worker_replay() {
         json!({"file":"scene.step","query":{"kind":"scene"}}),
     );
     assert!(external.get("error").is_some());
-    let cli = Command::new(EXE)
+    let cli = cli_command()
         .current_dir(dir.path())
         .args([
             "inspect",
@@ -2084,7 +2077,7 @@ fn named_relative_datums_survive_save_reload_cli_and_worker_replay() {
         original["source_datums"]["entries"]["placement"]["operation"],
         "datum_align"
     );
-    let cli = Command::new(EXE)
+    let cli = cli_command()
         .current_dir(dir.path())
         .args([
             "inspect",
@@ -2182,7 +2175,7 @@ fn datum_graph_warnings_and_projection_are_visible_across_cli_and_session() {
     let code = "param reach=9;part p=box(2,3,4);let f=datum((reach,0,0),space=part,owner=p);instance a=place(p,frame=f);mate fix=ground(a)";
     let r = m.call("eval", json!({"code":code,"out":["d.iforge"]}));
     assert!(r.get("error").is_none());
-    let cli = Command::new(EXE)
+    let cli = cli_command()
         .current_dir(dir.path())
         .args(["eval", "d.iforge"])
         .output()
@@ -2195,7 +2188,7 @@ fn datum_graph_warnings_and_projection_are_visible_across_cli_and_session() {
     ] {
         let data = m.call("inspect", json!({"query":q}));
         assert!(data["schema"].is_string(), "{data}");
-        let cli = Command::new(EXE)
+        let cli = cli_command()
             .current_dir(dir.path())
             .args(["inspect", "d.iforge", "--query", &q.to_string(), "--json"])
             .output()
@@ -2231,7 +2224,7 @@ fn bound_interfaces_are_reselected_across_cli_and_session_and_worker_recovery() 
     for query in [&candidates, &frames] {
         let r = m.call("inspect", json!({"query":query}));
         assert!(r.get("error").is_none(), "{r}");
-        let cli = Command::new(EXE)
+        let cli = cli_command()
             .current_dir(dir.path())
             .args([
                 "inspect",
@@ -2298,7 +2291,7 @@ mate lock=ground(installed)";
         let receipt = m.call("inspect", json!({"query":q}));
         let data = &receipt;
         assert_eq!(data["revision"], 1);
-        let cli = Command::new(EXE)
+        let cli = cli_command()
             .current_dir(dir.path())
             .args([
                 "inspect",
@@ -2326,7 +2319,7 @@ mate lock=ground(installed)";
     assert_eq!(error["argument"]["parameter"], "u");
     assert_eq!(data["state_changed"], false);
     fs::write(dir.path().join("bad.iforge"), bad).unwrap();
-    let cli = Command::new(EXE)
+    let cli = cli_command()
         .current_dir(dir.path())
         .args(["eval", "bad.iforge", "--json"])
         .output()

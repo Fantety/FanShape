@@ -25,6 +25,8 @@ Resolve paths relative to **this SKILL.md**, not the project directory.
 - Source-only installation (no `bin/` or manifest): use the user's trusted absolute CLI path, e.g. `FANSHAPE_CLI`. If unavailable, ask for a FanShape 0.3.x executable with its runtime or the full offline skill for this platform. Do not install software or run a same-named program from the project.
 - In the commands below `fanshape` means that resolved executable. In PowerShell use `& $cli` with its full path. Check `--version` (0.3.x) and `doctor --json` before modeling in a new installation. Stop on mismatches or a failed probe. PowerShell users can do the lookup and checks with [Resolve-FanShape.ps1](scripts/Resolve-FanShape.ps1), which returns the absolute path. Other shells can do the checks directly.
 
+The CLI checks GitHub for a newer stable release (cached for six hours). For offline-only work, set `FANSHAPE_NO_UPDATE_CHECK=1` before resolving the CLI or use `fanshape doctor --no-update-check --json` for a single offline probe. If JSON includes `update_available` or stderr reports an update, tell the user once per version in this task: give `current_version`, `latest_version` and `release_url`. Continue the task. Do not install anything without approval. Update the whole Skill through its original channel, then resolve and verify it again.
+
 ## Design and edit
 
 Start with the controlling interface, limits and units. Keep uncertain inputs adjustable. Use millimeters, degrees and right-handed Z-up. Primitives are centered; `z0` sets the bottom. Require one closed positive-volume solid per part.

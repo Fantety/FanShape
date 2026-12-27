@@ -37,7 +37,7 @@ pub enum Change {
     Remove(String),
 }
 
-fn home() -> Result<PathBuf> {
+pub fn home() -> Result<PathBuf> {
     let env = |key| {
         env::var_os(key)
             .filter(|v| !v.is_empty())

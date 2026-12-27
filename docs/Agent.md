@@ -2,6 +2,19 @@
 
 安装和目录结构见 [Skill 交付要求](AgentInterfaces.md)。本文记录当前源码的命令；已安装版本的可用选项以 `fanshape --help` 和各子命令帮助为准。
 
+## 版本提醒
+
+普通 CLI 命令会并行查询 [GitHub 最新正式发布](https://github.com/Fantety/FanShape/releases/latest)，按 SemVer 与本地 CLI 比较，不发送模型、命令参数或零件库信息。`--version`、帮助和内部 Worker 不查询。检查不下载或安装软件，不改变建模结果和退出码。
+
+```sh
+fanshape doctor --json
+fanshape doctor --no-update-check --json
+```
+
+仅有新版时，第一条命令的 JSON 才含顶层 `update_available` 对象，内含 `current_version`、`latest_version`、`release_url` 和 `message`；文本模式写入 stderr。Agent 对同一任务中的同一版本只提醒一次，继续当前任务。经用户同意后按[安装与更新](AgentInterfaces.md#安装与更新)整套更新并复查版本和 `doctor`。第二条命令既不联网也不读取更新缓存。要求全程离线时，在运行任何辅助脚本前设置 `FANSHAPE_NO_UPDATE_CHECK=1`。
+
+[用户配置目录](#本地零件库)中的 `update-check.json` 仅缓存时间戳和远端版本，成功后 6 小时内复用；请求超时（2 秒）、限流、响应无效等失败会静默跳过，30 分钟后再试。缓存不可用时不阻止正常工作。没有提醒不代表已经联网确认是最新版。
+
 ## 从任务找到功能
 
 **无需载入模型。** 运行 `fanshape spec` 查看索引，再用 `fanshape spec --topic NAME` 查操作签名和示例。以下命令以仓库根目录为起点；离线 Skill 将 `fanshape` 换成包内 `bin/` 下的程序路径，`examples/` 换成 `assets/examples/`。在可写的项目目录中另存输出，不要修改安装目录。

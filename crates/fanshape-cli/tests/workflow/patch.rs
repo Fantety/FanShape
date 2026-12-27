@@ -9,7 +9,7 @@ fn cli_patch_starts_from_the_file_and_saves_a_complete_design() {
     let root = dir.path();
     fs::write(root.join("base.iforge"), BASE).unwrap();
     let cli = |args: &[&str], success: bool| {
-        let out = Command::new(EXE)
+        let out = cli_command()
             .current_dir(root)
             .args(args)
             .arg("--json")

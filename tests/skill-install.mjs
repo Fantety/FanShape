@@ -11,7 +11,7 @@ import { stageRuntime } from '../scripts/skill-bin.mjs';
 const root = fileURLToPath(new URL('../', import.meta.url));
 const win = process.platform === 'win32';
 const work = mkdtempSync(join(tmpdir(), 'fanshape skill '));
-const env = { ...process.env, npm_config_cache: join(work, 'cache'), DISABLE_TELEMETRY: '1' };
+const env = { ...process.env, npm_config_cache: join(work, 'cache'), DISABLE_TELEMETRY: '1', FANSHAPE_NO_UPDATE_CHECK: '1' };
 for (const key of ['FANSHAPE_OCCT_DIR', 'FANSHAPE_CLI', 'CASROOT', 'LD_LIBRARY_PATH', 'DYLD_LIBRARY_PATH']) delete env[key];
 function run(cwd, program, args, success = true) {
   if (win && program === 'npx') {

@@ -175,7 +175,7 @@ fn assembly_readback_checks_world_positions_and_preserves_history() {
     assert_eq!(m.call("inspect", scene.clone())["verified"], true);
     m.call("tx", json!({"action":"rollback","tag":"saved"}));
     assert_eq!(m.call("inspect", single)["verified"], true);
-    let cli = Command::new(EXE)
+    let cli = cli_command()
         .current_dir(dir.path())
         .args([
             "inspect",
@@ -229,7 +229,7 @@ fn moving_symmetric_features_preserves_summaries_not_interface_evidence() {
             report["provenance"],
             json!({"status":"stale_revision","last_export_revision":1,"digest_match":true})
         );
-        let cli = Command::new(EXE)
+        let cli = cli_command()
             .current_dir(root)
             .args(["inspect", file, "--against", "new.iforge"])
             .output()
@@ -277,7 +277,7 @@ fn moving_symmetric_features_preserves_summaries_not_interface_evidence() {
                 < 1e-6
         );
         let query = json!({"kind":"export","interfaces":interfaces}).to_string();
-        let cli = Command::new(EXE)
+        let cli = cli_command()
             .current_dir(root)
             .args([
                 "inspect",
@@ -315,7 +315,7 @@ fn cli_rejects_ambiguous_input_and_protects_each_file_at_publication() {
     )
     .unwrap();
     let run = |args: &[&str], code| {
-        let out = Command::new(EXE)
+        let out = cli_command()
             .current_dir(root)
             .args(args)
             .arg("--json")

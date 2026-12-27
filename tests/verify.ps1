@@ -109,7 +109,7 @@ function Test-PartialDelivery($Receipt) {
 $oldEnvironment = @{}
 Push-Location -LiteralPath $work
 try {
-    foreach ($key in 'PATH','FANSHAPE_CLI','LD_LIBRARY_PATH','DYLD_LIBRARY_PATH','DYLD_FALLBACK_LIBRARY_PATH','FANSHAPE_OCCT_DIR','FANSHAPE_TIMEOUT_MS','FANSHAPE_MEMORY_MB','CASROOT','CSF_STEPDefaults','CSF_XSMessage','CSF_UnitsLexicon','CSF_UnitsDefinition','PYTHONHOME','PYTHONPATH') {
+    foreach ($key in 'PATH','FANSHAPE_CLI','FANSHAPE_NO_UPDATE_CHECK','LD_LIBRARY_PATH','DYLD_LIBRARY_PATH','DYLD_FALLBACK_LIBRARY_PATH','FANSHAPE_OCCT_DIR','FANSHAPE_TIMEOUT_MS','FANSHAPE_MEMORY_MB','CASROOT','CSF_STEPDefaults','CSF_XSMessage','CSF_UnitsLexicon','CSF_UnitsDefinition','PYTHONHOME','PYTHONPATH') {
         $oldEnvironment[$key] = [Environment]::GetEnvironmentVariable($key)
         [Environment]::SetEnvironmentVariable($key, $null)
     }
@@ -118,6 +118,17 @@ try {
     $env:PATH = if ($windows) { "$env:SystemRoot\System32;$env:SystemRoot" } else { '/usr/bin:/bin' }
     $version = & $exe --version
     if ($LASTEXITCODE -or $version -ne "fanshape $($manifest.version)") { throw "Unexpected CLI version: $version" }
+    # Exercise the actual release notice offline with a fresh user cache, not a modified Skill.
+    $null = New-Item -ItemType Directory -Path $env:FANSHAPE_HOME
+    $cached = @{checked_at=[DateTimeOffset]::UtcNow.ToUnixTimeSeconds(); latest_version='999.0.0'}
+    [IO.File]::WriteAllText((Join-Path $env:FANSHAPE_HOME 'update-check.json'), ($cached | ConvertTo-Json -Compress))
+    $notice = (Invoke-ForgeCheck @('doctor')).update_available
+    if ($notice.current_version -cne $manifest.version -or $notice.latest_version -cne $cached.latest_version -or
+        $notice.release_url -cne 'https://github.com/Fantety/FanShape/releases/latest' -or !$notice.message) {
+        throw 'Missing or invalid release notice'
+    }
+    if ((Invoke-ForgeCheck @('library','list','--no-update-check')).update_available) { throw 'Offline option ignored' }
+    $env:FANSHAPE_NO_UPDATE_CHECK = '1'
     $spec = & $exe spec
     if ($LASTEXITCODE -or !$spec) { throw 'Missing ForgeScript spec' }
     $topics = @($spec | ForEach-Object { if ($_ -cmatch '^([a-z]+): ') { $Matches[1] } })
@@ -141,7 +152,7 @@ try {
     if ($designGuide -notmatch 'topic=reconstruction' -or $replicaGuide -notmatch 'LOD 3' -or
         $replicaGuide -notmatch '--preview' -or $replicaGuide -notmatch '--save trial.iforge') { throw 'Missing reconstruction guide' }
     $probe = Invoke-ForgeCheck @('doctor')
-    if ($probe.platform -cne $manifest.platform -or !$probe.ok -or !$probe.isolated -or $probe.roundtrip.Count -ne 2) { throw 'Missing STEP/BREP readback' }
+    if ($probe.update_available -or $probe.platform -cne $manifest.platform -or !$probe.ok -or !$probe.isolated -or $probe.roundtrip.Count -ne 2) { throw 'Missing STEP/BREP readback' }
     # Replay the parts exercise in separate processes, never using the developer profile.
     $null = New-Item -ItemType Directory -Path 'demo-library','fresh-project'
     $null = Invoke-ForgeCheck @('eval','--code','part pin=cyl(3,12)','--out','demo-library/pin.step','--no-overwrite')

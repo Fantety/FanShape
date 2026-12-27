@@ -5,7 +5,7 @@ mod search;
 mod store;
 
 pub use search::Filter;
-pub use store::{Change, Store};
+pub use store::{Change, Store, home as user_home};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};

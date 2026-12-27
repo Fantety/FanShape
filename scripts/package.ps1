@@ -34,7 +34,7 @@ try {
     if ($LASTEXITCODE) { throw 'Regression tests failed' }
     cargo build --locked --release --offline --target-dir $metadata.target_directory
     if ($LASTEXITCODE) { throw 'Release build failed' }
-    & "$release/$exe" doctor --json
+    & "$release/$exe" doctor --no-update-check --json
     if ($LASTEXITCODE) { throw 'Doctor failed' }
 
     $dist = (New-Item -ItemType Directory -Force -Path "$root/target/dist").FullName

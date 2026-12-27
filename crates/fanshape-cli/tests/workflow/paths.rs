@@ -147,7 +147,7 @@ fn pinned_file_motion_needs_no_model_and_never_imports_geometry() {
     let r = m.call("inspect", json!({"query":q}));
     assert_eq!(r["revision"], 0, "{r}");
     assert_eq!(r["first_issue"]["index"], 1, "{r}");
-    let out = Command::new(EXE)
+    let out = cli_command()
         .current_dir(dir.path())
         .args(["inspect", "--query", &q.to_string(), "--json"])
         .output()

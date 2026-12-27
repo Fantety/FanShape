@@ -59,6 +59,7 @@ cargo fmt --all -- --check
 cargo clippy --locked --offline --workspace --all-targets -- -D warnings
 cargo test --locked --offline --workspace
 .\scripts\package.ps1
+$env:FANSHAPE_NO_UPDATE_CHECK = '1'  # 避免版本查询和提醒干扰基准计时与输出字节数
 .\scripts\benchmark.ps1 -Samples 7
 .\scripts\soak.ps1 -Rounds 500
 ```

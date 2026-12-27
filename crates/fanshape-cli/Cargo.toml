@@ -11,6 +11,8 @@ fanshape-lang.workspace=true
 fanshape-parts.workspace=true
 serde.workspace=true
 serde_json.workspace=true
+semver = { version = "1", features = ["serde"] }
+ureq = { version = "3.6", default-features = false, features = ["rustls"] }
 tempfile = "3"
 clap={version="4",features=["derive"]}
 

@@ -42,6 +42,8 @@ export function channel(exe, args) {
 // saved .iforge file. Never overwrite a previous candidate, even on failed edits.
 export async function withCli(exe, callback, work) {
   const cwd = work ?? mkdtempSync(join(tmpdir(), 'fanshape-model-'));
+  // Keep network latency and release notices out of timings and response byte counts.
+  const env = { ...process.env, FANSHAPE_NO_UPDATE_CHECK: '1' };
   const snapshots = [];
   let current;
   function call(name, args) {
@@ -68,7 +70,7 @@ export async function withCli(exe, callback, work) {
       if (preview) argv.push('--preview',JSON.stringify(preview));
     } else throw Error(`Unexpected benchmark action: ${name}`);
     if (argv[0] !== 'spec') argv.push('--json');
-    const r = spawnSync(exe,argv,{cwd,input:code,windowsHide:true,encoding:'utf8',timeout:130000,maxBuffer:16*1024*1024});
+    const r = spawnSync(exe,argv,{cwd,env,input:code,windowsHide:true,encoding:'utf8',timeout:130000,maxBuffer:16*1024*1024});
     if (r.error) throw r.error;
     if (argv[0] === 'spec') return r.status === 0 ? {spec:r.stdout.trimEnd()} : {error:{code:'E_TYPE',reason:r.stderr.trim()}};
     if (!r.stdout) throw Error(`${name} exited ${r.status}: ${r.stderr}`);

@@ -150,7 +150,7 @@ fn cli_and_session_match_for_fixed_camera_keyframes() {
         json!({"set":{"lift":6},"out":["b.png"],"size":240,"preview":preview}),
     );
     assert_eq!(b["assembly"]["changed_instances"], json!(["pin_b"]));
-    let output = Command::new(EXE)
+    let output = cli_command()
         .current_dir(dir.path())
         .args([
             "export",
@@ -177,7 +177,7 @@ fn obj_rejects_late_errors_without_publishing_partial_files() {
     let file = root.path().join("parts.fscene");
     let dest = root.path().join("converted");
     let run = || {
-        Command::new(EXE)
+        cli_command()
             .arg("obj")
             .arg(&file)
             .arg(&dest)

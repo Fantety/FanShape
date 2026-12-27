@@ -124,7 +124,7 @@ fn output_timings_follow_per_file_write_results_not_commit_status() {
     );
     for cmd in ["eval", "export"] {
         let run = |args: &[&str]| {
-            Command::new(EXE)
+            cli_command()
                 .current_dir(dir.path())
                 .args([cmd, "p.iforge", "--out", "cli.stl", "--profile"])
                 .args(args)
@@ -166,7 +166,7 @@ fn file_budget_overrides_fields_and_summary_keeps_checks_and_profile() {
     let root = tempfile::tempdir().unwrap();
     let run = |policy: &str, src: &str| {
         fs::write(root.path().join("policy.json"), policy).unwrap();
-        let result = Command::new(EXE)
+        let result = cli_command()
             .current_dir(root.path())
             .env("FANSHAPE_TIMEOUT_MS", "60000")
             .env("FANSHAPE_MEMORY_MB", "128")

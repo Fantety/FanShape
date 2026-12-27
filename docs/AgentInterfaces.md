@@ -8,6 +8,8 @@ Skill 是唯一的 Agent 接入方式。本地 CLI 提供建模、检查和导�
 - **仓库版或聚合平台**：抓取完成[四平台同步](Build.md#仓库-skill-同步)的 `skills/fanshape/` 整个目录，保留可执行权限。根据系统和架构选 `bin/<平台>/manifest.json`，从同目录运行 `cli`。PowerShell 可用 `scripts/Resolve-FanShape.ps1` 自动选择并检查。运行库缺失、平台或版本不符时停止，不混用安装目录。
 - **纯源码版**：仅在没有 `bin/` 和根清单时，才用 `FANSHAPE_CLI` 指向可信的兼容程序绝对路径，或[从源码打包](Build.md#构建)。
 
+CLI 发现更新时通过 JSON 的 `update_available` 或文本模式的 stderr 提醒 Agent。先告知版本和发布页，未经同意不安装。要求离线时，在解析程序路径前设置 `FANSHAPE_NO_UPDATE_CHECK=1`。见[版本提醒](Agent.md#版本提醒)。
+
 ## 按任务查阅
 
 从 [SKILL.md](../skills/fanshape/SKILL.md) 开始。简单改参只需[核心操作](../skills/fanshape/references/core/editing.md)。涉及公差、紧固或制造时查[工程方法](../skills/fanshape/references/engineering/index.md)；涉及具体产品时再查[领域指南](../skills/fanshape/references/domains/index.md)。维护者可参考[分层与扩展规则](SkillDomains.md)。

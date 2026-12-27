@@ -45,4 +45,9 @@ $report = & $path doctor --json | ConvertFrom-Json
 if ($LASTEXITCODE -or !$report.ok -or !$report.isolated -or ($bundled -and $report.platform -cne $info.platform)) {
     throw 'FanShape runtime check failed. Restore the matching installation and its libraries.'
 }
+if ($report.update_available) {
+    # Keep the success stream reserved for the resolved path.
+    $notice = $report.update_available
+    [Console]::Error.WriteLine("FanShape update available: $($notice.current_version) -> $($notice.latest_version). $($notice.message) $($notice.release_url)")
+}
 $path

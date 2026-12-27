@@ -191,7 +191,7 @@ fn compare_pinned_files_and_world_instances_without_committing() {
         file_only["objects"][1]["keepout_bbox"][0],
         json!([26., -7., -5.])
     );
-    let cli = Command::new(EXE)
+    let cli = cli_command()
         .current_dir(root)
         .args(["inspect", "--query", &q.to_string(), "--json"])
         .output()

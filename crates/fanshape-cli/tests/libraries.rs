@@ -7,6 +7,7 @@ fn run(home: &Path, cwd: &Path, args: &[&str], success: bool) -> Value {
     let output = Command::new(env!("CARGO_BIN_EXE_fanshape"))
         .current_dir(cwd)
         .env("FANSHAPE_HOME", home)
+        .env("FANSHAPE_NO_UPDATE_CHECK", "1")
         .args(args)
         .arg("--json")
         .output()

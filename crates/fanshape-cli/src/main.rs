@@ -1,6 +1,7 @@
 mod isolation;
 mod obj;
 mod parts;
+mod update;
 use clap::{Parser, Subcommand};
 use fanshape_core::{
     Query, QueryScope,
@@ -24,6 +25,9 @@ struct Cli {
     /// Optional JSON resource policy (memory_mb and/or timeout_ms), overriding the environment.
     #[arg(long, global = true)]
     budget: Option<PathBuf>,
+    /// Skip the cached GitHub release check (also FANSHAPE_NO_UPDATE_CHECK=1).
+    #[arg(long, global = true)]
+    no_update_check: bool,
     #[command(subcommand)]
     command: Command,
 }
@@ -590,7 +594,22 @@ fn main() -> ExitCode {
         Ok(b) => b,
         Err(e) => return input_error(e),
     };
-    let (mut result, json) = match budget.scoped(|| run(cli.command)) {
+    let check = if cli.no_update_check || matches!(cli.command, Command::Worker) {
+        None
+    } else {
+        update::start()
+    };
+    let mut output = budget.scoped(|| run(cli.command));
+    if let Some(notice) = check.and_then(|thread| thread.join().ok().flatten()) {
+        match &mut output {
+            Ok(Some((result, true))) if result.is_object() => {
+                result["update_available"] = json!(notice);
+            }
+            Ok(_) => notice.print(),
+            Err(_) => (),
+        }
+    }
+    let (mut result, json) = match output {
         Ok(None) => return ExitCode::SUCCESS,
         Ok(Some(pair)) => pair,
         Err(e) => return input_error(e),
