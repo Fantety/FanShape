@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="578" viewBox="0 0 1200 578" role="img" aria-labelledby="title desc" xml:lang="zh-CN">
+  <title id="title">级联升降：相对行程相同，世界位移不同</title>
+  <desc id="desc">定长绳从基座 B 向上绕过首级 S 的转向轮，再向下接滑架 C。S 升高一份，左边绳段变长一份，右边绳段缩短一份，C 相对基座升高两份。</desc>
+  <style>
+    text {font:19px 'Microsoft YaHei','Noto Sans CJK SC','PingFang SC',sans-serif;fill:#19344d}
+    .h {font-size:29px;font-weight:bold} .k {font-size:21px;font-weight:bold}
+    .n {font-size:17px;fill:#52677d} .mid {text-anchor:middle} .rev {fill:white;font-weight:bold}
+    .s {fill:#00796f} .c {fill:#6a4da1} .b {fill:#465a70}
+    .line {stroke:#ac5307;stroke-width:5;fill:none;stroke-linejoin:round}
+    .guide {stroke-width:1.7;stroke:#93a3b0;stroke-dasharray:6 5}
+  </style>
+  <rect width="1200" height="578" fill="#fff"/>
+  <text x="35" y="48" class="h">级联升降：先分清相对行程和世界位移</text>
+  <text x="35" y="83" class="n">单条上行绳路的几何示意。固定端与滑架均在移动转向轮下方，绳长和包角不变。</text>
+  <path d="M34 103H1166M34 515H1166M738 125V494" stroke="#ced8df" stroke-width="2"/>
+  <text x="52" y="138" class="k">初始位置</text>
+  <text x="395" y="138" class="k">升起后</text>
+  <path d="M200 259H443M293 391H686" class="guide"/>
+  <g class="b">
+    <rect x="52" y="450" width="270" height="30" rx="3"/><rect x="123" y="430" width="44" height="24"/>
+    <rect x="396" y="450" width="270" height="30" rx="3"/><rect x="467" y="430" width="44" height="24"/>
+  </g>
+  <text x="186" y="472" class="rev mid">B　固定基座</text><text x="531" y="472" class="rev mid">B　固定基座</text>
+  <path d="M92 420V259H180M436 360V199H524" stroke="#00796f" stroke-width="20" fill="none"/>
+  <circle cx="180" cy="259" r="34" class="s"/><circle cx="524" cy="199" r="34" class="s"/>
+  <text x="180" y="266" class="mid rev">S</text><text x="524" y="206" class="mid rev">S</text>
+  <path d="M145 430V259A35 35 0 0 1 215 259V391 M489 430V199A35 35 0 0 1 559 199V271" class="line"/>
+  <rect x="202" y="370" width="113" height="42" rx="5" class="c"/>
+  <rect x="546" y="250" width="113" height="42" rx="5" class="c"/>
+  <text x="258" y="398" class="mid rev">C　滑架</text><text x="602" y="278" class="mid rev">C　滑架</text>
+  <text x="177" y="205" class="mid n">随首级移动的轮</text>
+  <text x="100" y="444" class="mid n">绳端</text>
+  <path d="M404 259V210" fill="none" stroke="#00796f" stroke-width="3"/><path d="M404 199L397 214H411Z" class="s"/>
+  <text x="346" y="237" class="k s">+ h</text>
+  <path d="M686 391V282" fill="none" stroke="#6a4da1" stroke-width="3"/><path d="M686 271L679 286H693Z" class="c"/>
+  <text x="618" y="341" class="k c">+ 2h</text>
+  <text x="770" y="148" class="k">同一段绳，两侧长度此消彼长</text>
+  <path d="M772 185H820" class="line"/><text x="838" y="192">上行绳路</text>
+  <text x="770" y="238" class="s k">首级 S 相对基座 B：+ h</text>
+  <text x="770" y="271" class="n">固定端到转向轮的直线段变长 h。</text>
+  <text x="770" y="322" class="c k">滑架 C 相对首级 S：+ h</text>
+  <text x="770" y="355" class="n">转向轮到滑架的直线段必须缩短 h。</text>
+  <text x="770" y="406" class="k">滑架 C 相对基座 B：+ 2h</text>
+  <text x="770" y="439" class="n">两个移动副的相对行程相加，</text>
+  <text x="770" y="468" class="n">不是把各级的世界位移相加。</text>
+  <text x="35" y="552" class="n">FanShape  /  FRC　　此图省略首级驱动、导向与回程。若改换固定端、转向点或绕法，须重新列绳长关系。</text>
+</svg>

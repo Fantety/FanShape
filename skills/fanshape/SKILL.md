@@ -1,6 +1,6 @@
 ---
 name: fanshape
-description: Create, edit and verify local parametric mechanical parts and assemblies with FanShape ForgeScript (.iforge). Use for reconstructing objects from photos, dimensioned drawings or product screenshots, machining, constrained sketches, fit and motion checks, STEP/STP/BREP inspection, or CAD, mesh and preview delivery.
+description: Create, edit and verify local parametric mechanical parts and assemblies with FanShape ForgeScript (.iforge). Use for FRC robot mechanism design and review, reconstructing objects from photos, dimensioned drawings or product screenshots, machining, constrained sketches, fit and motion checks, STEP/STP/BREP inspection, or CAD, mesh and preview delivery.
 ---
 
 # FanShape
@@ -17,6 +17,7 @@ Resolve paths relative to **this SKILL.md**, not the project directory.
 
 ## Choose the task
 
+- For FIRST Robotics Competition (FRC) mechanisms, start with the [FRC design guide](references/frc/index.md) and read only the relevant topics. Before selecting hardware, check for a user-provided or project-local `FRC_Parts_Library`; it is optional and stays external.
 - Recreating a physical object from images? Follow [reconstruction](references/reconstruction.md) before modeling. Default to evidence-backed visible detail (LOD 3) unless the requested use calls for simplification. [Compare views](references/visual-review.md), correct differences and recheck the result.
 - For connections, fit or coupled parameters, [verify design intent](references/quality.md). Use `inspect` with `kind=trial` to compare parameter sets before saving. For a simple original part, check the stated dimensions and build without a reconstruction checklist.
 
