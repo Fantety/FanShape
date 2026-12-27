@@ -383,6 +383,8 @@ void dispatch(Reply *res, Operation op, const Shape *const *input, size_t n,
       data.insert(data.end(), {0., double(id)});
   } else if (op == Operation::mesh)
     data = mesh(shape(0).body, v(0));
+  else if (op == Operation::mesh_sample)
+    data = meshSample(shape(0).body, args);
   else if (op == Operation::equivalent)
     data = equivalent(shape(0).body, args, policy);
   else if (op == Operation::thickness)

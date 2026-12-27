@@ -181,6 +181,9 @@ mate fit=mate_frame(shaft,end,fa=mount,fb=local)"#;
         json!({"file":"design.iforge","set":{"gap":9},"cache":"lod","mode":"layout","out":["layout.png"]}),
     );
     assert_eq!(layout["verified"], false);
+    assert_eq!(layout["mesh_quality"][0]["target_mm"], 0.5);
+    assert_eq!(layout["mesh_quality"][0]["attempts"], 0);
+    assert_eq!(layout["mesh_quality"][0]["fallback_corners"], 0);
     let before = fs::read(dir.path().join("layout.png")).unwrap();
     let protected = m.call("eval",json!({"file":"design.iforge","cache":"lod","mode":"layout","out":["layout.png"],"no_overwrite":true}));
     assert_eq!(protected["error"]["code"], "E_LAYOUT");
@@ -195,6 +198,21 @@ mate fit=mate_frame(shaft,end,fa=mount,fb=local)"#;
         "E_ASSET_CHANGED"
     );
     remove_fixture(dir.path().join("pin.brep"));
+    let normal_path = dir.path().join("lod/0.normals.json");
+    let normals = fs::read(&normal_path).unwrap();
+    fs::write(&normal_path, "[]").unwrap();
+    let bad = m.call(
+        "eval",
+        json!({"file":"design.iforge","cache":"lod","mode":"layout","out":["corrupt.png"]}),
+    );
+    assert_eq!(bad["error"]["code"], "E_LAYOUT");
+    assert!(
+        bad["error"]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("normal checksum")
+    );
+    fs::write(&normal_path, normals).unwrap();
     fs::write(dir.path().join("lod/0.preview.json"), "[]").unwrap();
     assert_eq!(
         m.call(
@@ -262,6 +280,12 @@ fn external_motion_and_whole_cad_assembly_roundtrip() {
     let scene: Json =
         serde_json::from_slice(&fs::read(dir.path().join("tree.fscene")).unwrap()).unwrap();
     assert_eq!(scene["schema"], "fanshape.render_scene.v2");
+    for object in scene["objects"].as_array().unwrap() {
+        assert_eq!(
+            object["normals"].as_array().unwrap().len(),
+            object["triangles"].as_array().unwrap().len()
+        );
+    }
     assert_eq!(scene["groups_to_world"]["second"]["origin"][0], 50.);
     let subset = json!(["first", "first/member_1", "second/member_1"]);
     for kind in ["bom", "scene"] {

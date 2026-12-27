@@ -7,6 +7,8 @@ mod datum;
 mod diagnostic;
 mod external;
 mod layout;
+mod mesh;
+pub use mesh::MeshQuality;
 mod numeric;
 mod presentation;
 pub use presentation::Preview;
@@ -567,7 +569,12 @@ impl<K: Kernel> Engine<K> {
     }
 
     pub fn export(&self, path: &Path, part: Option<&str>, view: &str, size: usize) -> Result<Json> {
-        self.export_timed(path, (part, &[]), view, size, None, None)
+        let quality = self.export_timed(path, (part, &[]), view, size, None, None)?;
+        let mut result = json!({"path":path,"format":session::ext(path)});
+        if let Some(quality) = quality {
+            result["mesh_quality"] = json!(quality);
+        }
+        Ok(result)
     }
     fn export_timed(
         &self,
@@ -577,15 +584,11 @@ impl<K: Kernel> Engine<K> {
         size: usize,
         preview: Option<&Preview>,
         mesh_ms: Option<&mut f64>,
-    ) -> Result<Json> {
+    ) -> Result<Option<MeshQuality>> {
         let (part, selection) = filter;
         let names = self.selection(part, selection)?;
-        let ext = path
-            .extension()
-            .and_then(|x| x.to_str())
-            .unwrap_or("")
-            .to_ascii_lowercase();
-        if matches!(ext.as_str(), "png" | "fscene")
+        let ext = session::ext(path);
+        if matches!(ext.as_str(), "png" | "fscene" | "stl")
             || (matches!(ext.as_str(), "step" | "stp")
                 && (self.parts.len() > 1 || self.assembly.is_some()))
         {
@@ -604,16 +607,27 @@ impl<K: Kernel> Engine<K> {
                 return Err(invalid("no active parts"));
             }
             if ext == "png" {
-                self.render_png(
-                    path,
-                    items,
-                    view,
-                    size,
-                    preview.unwrap_or(&Preview::default()),
-                    mesh_ms,
-                )?;
+                return self
+                    .render_png(
+                        path,
+                        items,
+                        view,
+                        size,
+                        preview.unwrap_or(&Preview::default()),
+                        mesh_ms,
+                    )
+                    .map(Some);
             } else if ext == "fscene" {
-                self.write_scene(path, &items, part, mesh_ms)?;
+                return self.write_scene(path, &items, mesh_ms).map(Some);
+            } else if ext == "stl" {
+                let timer = Timer::start(mesh_ms.is_some());
+                let (meshes, quality) = self.meshes(&items, mesh::MeshTarget::Stl)?;
+                if let Some(ms) = mesh_ms {
+                    *ms = timer.ms();
+                }
+                fanshape_render::stl_parts(path, &meshes)
+                    .map_err(|e| Error::new("E_EXPORT", e.to_string()))?;
+                return Ok(Some(quality));
             } else {
                 if items.iter().any(|p| p.name.contains('/')) {
                     self.kernel
@@ -623,7 +637,7 @@ impl<K: Kernel> Engine<K> {
                 }
                 .map_err(|e| Error::new("E_EXPORT", e.message))?;
             }
-            return Ok(json!({"path":path,"format":ext}));
+            return Ok(None);
         }
         let shape = if names.len() == 1 {
             self.selected(Some(&names[0]))?
@@ -645,18 +659,6 @@ impl<K: Kernel> Engine<K> {
                 .kernel
                 .write(&shape, path, Format::Brep)
                 .map_err(|e| Error::new("E_EXPORT", e.message))?,
-            "stl" => {
-                let timer = Timer::start(mesh_ms.is_some());
-                let mesh = self
-                    .kernel
-                    .mesh(&shape, MESH_TOL)
-                    .map_err(|e| Error::new("E_EXPORT", e.message))?;
-                if let Some(ms) = mesh_ms {
-                    *ms = timer.ms();
-                }
-                fanshape_render::stl(path, &mesh)
-                    .map_err(|e| Error::new("E_EXPORT", e.to_string()))?;
-            }
             _ => {
                 return Err(Error::new(
                     "E_EXPORT",
@@ -664,6 +666,6 @@ impl<K: Kernel> Engine<K> {
                 ));
             }
         }
-        Ok(json!({"path": path, "format": ext}))
+        Ok(None)
     }
 }

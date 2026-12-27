@@ -154,7 +154,7 @@ fn export_error(e: impl ToString) -> Error {
 // not erase an earlier cache/bundle error, nor roll back the design.
 struct FileOutcome<'a> {
     path: &'a Path,
-    result: Result<Option<f64>>,
+    result: Result<ExportReport>,
     elapsed_ms: Option<f64>,
 }
 #[derive(Default)]
@@ -184,6 +184,7 @@ impl Delivery<'_> {
         let mut exported = vec![];
         let mut failures = vec![];
         let mut timings = vec![];
+        let mut quality = vec![];
         for FileOutcome {
             path,
             result,
@@ -191,19 +192,29 @@ impl Delivery<'_> {
         } in self.files
         {
             if let Some(total) = elapsed_ms {
-                let mesh = result.as_ref().ok().copied().flatten();
+                let mesh = result.as_ref().ok().and_then(|r| r.mesh_ms);
                 timings.push(
                     json!({"path":path,"written":result.is_ok(),"elapsed_ms":total,
                     "triangulation_ms":mesh,"export_ms":mesh.map(|ms|(total-ms).max(0.))}),
                 );
             }
             match result {
-                Ok(_) => exported.push(path),
+                Ok(report) => {
+                    if let Some(q) = report.quality {
+                        let mut row = json!(q);
+                        row["path"] = json!(path);
+                        quality.push(row);
+                    }
+                    exported.push(path);
+                }
                 Err(e) => failures.push(json!({"path":path,"error":e})),
             }
         }
         if !timings.is_empty() {
             reply["profile"]["outputs"] = json!(timings);
+        }
+        if !quality.is_empty() {
+            reply["mesh_quality"] = Json::Array(quality);
         }
         reply["exports"] = json!(exported);
         if !failures.is_empty() {
@@ -284,7 +295,7 @@ impl<B: Backend> Session<B> {
             files,
         }
     }
-    fn write(&mut self, path: &Path, a: &Options) -> Result<Option<f64>> {
+    fn write(&mut self, path: &Path, a: &Options) -> Result<ExportReport> {
         let cur = &self.current.as_ref().ok_or_else(no_design)?.snapshot;
         let extension = ext(path);
         if extension == "iforge" && !cur.input.rules.radii.is_empty() {
@@ -309,7 +320,10 @@ impl<B: Backend> Session<B> {
             .into_temp_path();
         let mesh = if extension == "iforge" {
             fs::write(&tmp, cur.rebase(parent)?).map_err(export_error)?;
-            a.profile.then_some(0.)
+            ExportReport {
+                mesh_ms: a.profile.then_some(0.),
+                quality: None,
+            }
         } else {
             self.backend
                 .request(Request::Export {

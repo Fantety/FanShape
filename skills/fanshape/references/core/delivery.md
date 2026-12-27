@@ -12,7 +12,17 @@ Use fresh output paths in existing directories. `export SOURCE --out part.step -
 
 - STEP/BREP: `inspect part.step --against SOURCE --json` checks solid counts, size, position and volume. Require `verified`, `verification_scope=summary` and `checks.summary_match` (legacy `source_match`). Read `unchecked`. Matching summaries can hide relocated holes, slots or cavities. Use the additional checks below as needed and pin `asset.sha256` with `--sha256` on follow-ups. A new invocation does not know which edit produced the bytes.
 - Binary STL: `inspect part.stl --query '{"kind":"export"}' --json`. Check status, triangles, normals and `mesh_class`. For `multiple_components` inspect separate solids; for `edge_defects` review boundary, nonmanifold and orientation counts. A `single_closed_component` is not manufacturing certification. `warning`, `failed` and `unchecked` are not verified results.
-- PNG is a preview. Keep center, span, direction and size fixed across comparisons. A `.fscene` already has world-space triangles: do not reapply transforms or use the triangles as exact geometry.
+- PNG is a preview. Keep center, span, direction and size fixed across comparisons. A `.fscene` already has world-space triangles and optional unit `normals[i][j]` at `triangles[i][j]`: do not reapply transforms, weld normals across creases or use the triangles as exact geometry. Use flat shading if absent. STL always stores facet normals.
+
+### Curved surfaces
+
+Run from the Skill root with fresh paths, using the resolved CLI and the [spring example](../../assets/examples/function-spring.iforge):
+
+```powershell
+fanshape export assets/examples/function-spring.iforge --out spring.png --out spring.stl --out spring.fscene --view iso --size 768 --no-overwrite --json
+```
+
+Check `mesh_quality[]` by output `path`. Formal meshes target 0.05 mm per object in up to three passes, without changing exact CAD. Read `estimated_mm` (sampled maximum, not a certified bound; `null` if unknown), `met_target`, `triangles`, `attempts` (maximum across objects), `fallback_corners` and `warnings`. Refinement stops at the scene budget; a usable mesh may be delivered with warnings. Check STL topology separately. Layout uses cached 0.5 mm previews (`attempts=0`); older caches use flat shading. Review `cache.warnings` at preparation. A real tangent break in the design will remain even with smooth shading; check path tangency separately from sweep section easing.
 
 ## Compare material and critical interfaces
 
@@ -30,4 +40,4 @@ fanshape inspect old.step --against changed.iforge --query '{"kind":"export","ma
 
 Only when a full review set is requested, run [Publish-Design.ps1](../../scripts/Publish-Design.ps1) with `-Source` paths, a **new** `-Destination`, the resolved absolute `-Cli` path and optional `-EnvelopeMm 110,100,100`. Read each `checks.json`, including STEP, STL and world-axis envelope status. This is not a fit or manufacturing certificate.
 
-[Convert-SceneToObj.ps1](../../scripts/Convert-SceneToObj.ps1) takes `-Scene` and a **new** `-Destination`. It writes OBJ/MTL groups, triangles and colors without constraints. Interpret them in mm, Z-up.
+[Convert-SceneToObj.ps1](../../scripts/Convert-SceneToObj.ps1) takes `-Scene` (up to 32 MiB) and a **new** `-Destination`. It writes OBJ/MTL groups, triangles, optional corner normals (`vn`) and colors without constraints. Interpret them in mm, Z-up.

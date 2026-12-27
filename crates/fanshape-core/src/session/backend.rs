@@ -59,9 +59,14 @@ pub enum Response {
         pairs: super::PairReadings,
     },
     Cleared,
-    Exported(Option<f64>),
+    Exported(ExportReport),
     // Read-only presentation payloads are never used to recover model state.
     Report(Json),
+}
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ExportReport {
+    pub mesh_ms: Option<f64>,
+    pub quality: Option<crate::MeshQuality>,
 }
 impl BuildReport {
     pub(super) fn verified_asset(&self, name: &str, expected: &str) -> bool {
@@ -196,7 +201,7 @@ impl Response {
             _ => Err(Self::mismatch()),
         }
     }
-    pub(super) fn exported(self) -> Result<Option<f64>> {
+    pub(super) fn exported(self) -> Result<ExportReport> {
         match self {
             Self::Exported(ms) => Ok(ms),
             _ => Err(Self::mismatch()),
@@ -257,8 +262,18 @@ impl Request {
                     && r["capabilities"]["exact"] == false
             }
             (Self::Clear, Response::Cleared) => true,
-            (Self::Export { profile, .. }, Response::Exported(ms)) => {
-                *profile == ms.is_some() && ms.is_none_or(|x| x.is_finite() && x >= 0.)
+            (Self::Export { profile, path, .. }, Response::Exported(report)) => {
+                *profile == report.mesh_ms.is_some()
+                    && report.mesh_ms.is_none_or(|x| x.is_finite() && x >= 0.)
+                    && report.quality.is_some()
+                        == matches!(super::ext(path).as_str(), "stl" | "png" | "fscene")
+                    && report.quality.as_ref().is_none_or(|q| {
+                        q.triangles > 0
+                            && (1..=3).contains(&q.attempts)
+                            && q.target_mm == crate::MESH_TOL
+                            && q.estimated_mm.is_none_or(|d| d.is_finite() && d >= 0.)
+                            && q.met_target == q.estimated_mm.is_some_and(|d| d <= q.target_mm)
+                    })
             }
             (
                 Self::Prepare { .. }
@@ -324,7 +339,7 @@ impl<K: Kernel> Backend for Engine<K> {
                 profile,
             } => {
                 let mut mesh = profile.then_some(0.);
-                self.export_timed(
+                let quality = self.export_timed(
                     &path,
                     (part.as_deref(), &selection),
                     &view,
@@ -332,7 +347,10 @@ impl<K: Kernel> Backend for Engine<K> {
                     preview.as_deref(),
                     mesh.as_mut(),
                 )?;
-                Ok(Response::Exported(mesh))
+                Ok(Response::Exported(ExportReport {
+                    mesh_ms: mesh,
+                    quality,
+                }))
             }
         }
     }

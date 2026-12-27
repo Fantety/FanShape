@@ -1,6 +1,7 @@
 //! Safe geometry operations. The ABI and handle lifetimes live in `bridge`.
 mod bridge;
 mod cargo_layout;
+mod mesh;
 mod reference;
 mod topology;
 use bridge::Operation;
@@ -578,6 +579,17 @@ impl Kernel for OcctKernel {
             .iter()
             .map(|d| [point(d), point(&d[3..]), point(&d[6..])])
             .collect())
+    }
+    fn mesh_sample(&self, s: &Shape, settings: MeshSettings) -> Result<MeshSample> {
+        let args = [
+            settings.deflection,
+            settings.boundary_angle,
+            settings.interior_angle,
+            settings.triangle_limit as f64,
+            f64::from(settings.shading),
+        ];
+        let data = self.data(Operation::MeshSample, &[s], &args)?;
+        mesh::decode(&data, settings)
     }
     fn write(&self, s: &Shape, path: &Path, format: Format) -> Result<()> {
         self.call(

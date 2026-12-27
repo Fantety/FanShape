@@ -4,6 +4,90 @@ use std::f64::consts::PI;
 fn close(a: f64, b: f64) {
     assert!((a - b).abs() <= b.abs() * 1e-6 + 1e-10, "{a} != {b}")
 }
+
+#[test]
+fn surface_normals_follow_winding_bores_rigid_poses_and_poles() -> Result<()> {
+    use geometry::{cross, dot, norm, sub};
+    let k = OcctKernel::new()?;
+    let settings = MeshSettings {
+        deflection: 0.05,
+        boundary_angle: 14.,
+        interior_angle: 18.,
+        triangle_limit: 100_000,
+        shading: true,
+    };
+    let outer = k.make(&Op::Cylinder(10., 8.), &[], 0)?;
+    let bore = k.make(&Op::Cylinder(4., 10.), &[], 0)?;
+    let ring = k.make(&Op::Boolean(Boolean::Cut), &[&outer, &bore], 0)?;
+    let mirrored = k.make(&Op::Mirror([0., 0., 1.]), &[&ring], 0)?;
+    let origin = [17., -3., 6.];
+    // Local Z now points along world X. No translation belongs in a normal.
+    let placed = k.make(
+        &Op::Place {
+            origin,
+            u: [0., 1., 0.],
+            v: [0., 0., 1.],
+        },
+        &[&mirrored],
+        0,
+    )?;
+    let ball = k.make(&Op::Sphere(6.), &[], 0)?;
+    for (shape, sphere) in [(&placed, false), (&ball, true)] {
+        let before = k.analyze(shape, true)?;
+        let sample = k.mesh_sample(shape, settings)?;
+        assert_eq!(sample.triangles.len(), sample.normals.len());
+        assert!(sample.estimated_mm.unwrap() > 0.);
+        assert_eq!(sample.fallback_corners, 0);
+        let mut surfaces = [0; 3];
+        for (tri, ns) in sample.triangles.iter().zip(&sample.normals) {
+            let flat = cross(sub(tri[1], tri[0]), sub(tri[2], tri[0]));
+            for (&p, &n) in tri.iter().zip(ns) {
+                let n = n.map(f64::from);
+                close(norm(n), 1.);
+                assert!(dot(n, flat) > 0.);
+                let [x, y, z] = sub(p, origin);
+                let expected = if sphere {
+                    p.map(|v| v / 6.)
+                } else if flat[0].abs() > 0.99 * norm(flat) {
+                    surfaces[0] += 1;
+                    [x.signum(), 0., 0.]
+                } else if y.hypot(z) < 7. {
+                    surfaces[1] += 1;
+                    [0., -y / 4., -z / 4.]
+                } else {
+                    surfaces[2] += 1;
+                    [0., y / 10., z / 10.]
+                };
+                assert!(
+                    norm(sub(n, expected)) < 1e-5,
+                    "{p:?}: {n:?} vs {expected:?}"
+                );
+            }
+        }
+        assert!(sphere || surfaces.iter().all(|&n| n > 0));
+        let plain = k.mesh_sample(
+            shape,
+            MeshSettings {
+                shading: false,
+                ..settings
+            },
+        )?;
+        assert_eq!(plain.triangles, sample.triangles);
+        assert!(plain.normals.is_empty());
+        let too_big = k
+            .mesh_sample(
+                shape,
+                MeshSettings {
+                    triangle_limit: 1,
+                    ..settings
+                },
+            )
+            .unwrap_err();
+        assert_eq!(too_big.kind, KernelErrorKind::Budget);
+        assert_eq!(before, k.analyze(shape, true)?);
+    }
+    Ok(())
+}
 #[test]
 fn machining_and_exchange() -> Result<()> {
     let k = OcctKernel::new()?;

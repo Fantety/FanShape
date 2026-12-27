@@ -16,6 +16,7 @@ get_filename_component(LIB "${KERNEL}" DIRECTORY)
 add_library(forge_occt SHARED
   src/bridge.cpp
   src/operations.cpp
+  src/mesh.cpp
   src/inspection.cpp
   src/reference.cpp
   src/topology.cpp

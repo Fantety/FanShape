@@ -1,8 +1,9 @@
 //! Display overrides apply to independent PNG meshes only. The renderer handoff
 //! uses unmodified world triangles, including when both are written together.
-use crate::{Engine, Kernel, MESH_TOL, Timer};
+use crate::mesh::MeshTarget;
+use crate::{Engine, Kernel, MESH_TOL, MeshQuality, Timer};
 use fanshape_kernel::{
-    Point3 as P, ShapeSummary, StyledShape, Triangle,
+    CornerNormals, MeshSample, Point3 as P, ShapeSummary, StyledShape, Triangle,
     geometry::{Frame, along, cross, norm, unit},
 };
 use fanshape_lang::{Error, Result, invalid};
@@ -138,18 +139,14 @@ impl<K: Kernel> Engine<K> {
         size: usize,
         preview: &Preview,
         mesh_ms: Option<&mut f64>,
-    ) -> Result<()> {
+    ) -> Result<MeshQuality> {
         preview.validate(view)?;
         if preview.explode.is_some_and(|v| !(0.0..=1e9).contains(&v)) {
             return Err(invalid("explode must be a nonnegative distance in mm"));
         }
         preview.select(&mut items)?;
         let timer = Timer::start(mesh_ms.is_some());
-        let mut meshes = items
-            .iter()
-            .map(|p| self.kernel.mesh(p.shape, MESH_TOL))
-            .collect::<fanshape_kernel::Result<Vec<_>>>()
-            .map_err(|e| error(e.message))?;
+        let (mut meshes, quality) = self.meshes(&items, MeshTarget::Png)?;
         if let Some(ms) = mesh_ms {
             *ms = timer.ms();
         }
@@ -157,33 +154,37 @@ impl<K: Kernel> Engine<K> {
             .iter()
             .map(|p| (p.name, p.rgb, self.parts[p.name].solid.summary().centroid))
             .collect::<Vec<_>>();
-        preview.draw(path, &labels, &mut meshes, view, size)
+        preview.displace(&labels, &mut meshes);
+        preview.draw(path, &labels, &meshes, view, size)?;
+        Ok(quality)
     }
 }
 impl Preview {
-    pub(crate) fn draw(
-        &self,
-        path: &Path,
-        items: &[(&str, [u8; 3], P)],
-        meshes: &mut [Vec<Triangle>],
-        view: &str,
-        size: usize,
-    ) -> Result<()> {
-        let preview = self;
-        let offsets = preview.displacements(items.iter().map(|p| (p.0, p.2)));
+    pub(crate) fn displace(&self, items: &[(&str, [u8; 3], P)], meshes: &mut [MeshSample]) {
+        let offsets = self.displacements(items.iter().map(|p| (p.0, p.2)));
         for (mesh, p) in meshes.iter_mut().zip(items) {
             if let Some(&delta) = offsets.get(p.0) {
-                for point in mesh.iter_mut().flatten() {
+                for point in mesh.triangles.iter_mut().flatten() {
                     *point = along(*point, delta, 1.);
                 }
             }
         }
+    }
+    pub(crate) fn draw(
+        &self,
+        path: &Path,
+        items: &[(&str, [u8; 3], P)],
+        meshes: &[MeshSample],
+        view: &str,
+        size: usize,
+    ) -> Result<()> {
+        let preview = self;
         let layers = meshes
             .iter()
             .zip(items)
             .map(|(mesh, p)| {
                 (
-                    mesh.as_slice(),
+                    mesh.triangles.as_slice(),
                     preview
                         .colors
                         .iter()
@@ -195,6 +196,7 @@ impl Preview {
             })
             .collect::<Vec<_>>();
         let display = Display {
+            normals: meshes.iter().map(|m| m.normals.as_slice()).collect(),
             camera: preview.camera()?,
             framing: preview.center.zip(preview.span),
             clip: preview
@@ -215,9 +217,8 @@ impl<K: Kernel> Engine<K> {
         &self,
         path: &Path,
         items: &[StyledShape<'_, K::Shape>],
-        _part: Option<&str>,
-        mut mesh_ms: Option<&mut f64>,
-    ) -> Result<()> {
+        mesh_ms: Option<&mut f64>,
+    ) -> Result<MeshQuality> {
         #[derive(Serialize)]
         struct Object<'a> {
             name: &'a str,
@@ -228,6 +229,8 @@ impl<K: Kernel> Engine<K> {
             color_rgb: [u8; 3],
             summary: &'a ShapeSummary,
             triangles: &'a [Triangle],
+            #[serde(skip_serializing_if = "<[CornerNormals]>::is_empty")]
+            normals: &'a [CornerNormals],
         }
         let nested = items.iter().any(|p| p.name.contains('/'));
         let version = if nested { 2 } else { 1 };
@@ -239,6 +242,11 @@ impl<K: Kernel> Engine<K> {
                     .any(|p| crate::assets::matches(p.name, e.as_str().unwrap()))))
                 .collect::<Vec<_>>()
         );
+        let timer = Timer::start(mesh_ms.is_some());
+        let (meshes, quality) = self.meshes(items, MeshTarget::Scene)?;
+        if let Some(ms) = mesh_ms {
+            *ms = timer.ms();
+        }
         let mut writer = BufWriter::new(File::create(path).map_err(error)?);
         write!(writer,"{{\"schema\":\"fanshape.render_scene.v{version}\",\"units\":\"mm\",\"handedness\":\"right\",\"up\":\"z\",\"geometry_space\":\"world\",\"mesh_tolerance_mm\":{MESH_TOL},\"relationships\":{relationships},").map_err(error)?;
         if nested {
@@ -248,24 +256,7 @@ impl<K: Kernel> Engine<K> {
         }
         write!(writer, "\"objects\":[").map_err(error)?;
         // Serialize one occurrence at a time; no full scene JSON tree or mesh IPC.
-        let mut count = 0;
-        for (i, p) in items.iter().enumerate() {
-            let timer = Timer::start(mesh_ms.is_some());
-            let triangles = self
-                .kernel
-                .mesh(p.shape, MESH_TOL)
-                .map_err(|e| error(e.message))?;
-            if let Some(ms) = mesh_ms.as_deref_mut() {
-                *ms += timer.ms();
-            }
-            count += triangles.len();
-            if count > 1_000_000 {
-                return Err(Error::new("E_BUDGET", "scene limit: 1000000 triangles"));
-            }
-            if triangles.is_empty() || triangles.iter().flatten().flatten().any(|v| !v.is_finite())
-            {
-                return Err(error("invalid scene mesh"));
-            }
+        for (i, (p, mesh)) in items.iter().zip(meshes).enumerate() {
             let leaf = &self.leaves[p.name];
             let object = Object {
                 name: p.name,
@@ -278,7 +269,8 @@ impl<K: Kernel> Engine<K> {
                 object_to_world: leaf.pose,
                 color_rgb: p.rgb,
                 summary: self.parts[p.name].solid.summary(),
-                triangles: &triangles,
+                triangles: &mesh.triangles,
+                normals: &mesh.normals,
             };
             if i > 0 {
                 writer.write_all(b",").map_err(error)?;
@@ -286,7 +278,8 @@ impl<K: Kernel> Engine<K> {
             serde_json::to_writer(&mut writer, &object).map_err(error)?;
         }
         writer.write_all(b"]}\n").map_err(error)?;
-        writer.flush().map_err(error)
+        writer.flush().map_err(error)?;
+        Ok(quality)
     }
 }
 

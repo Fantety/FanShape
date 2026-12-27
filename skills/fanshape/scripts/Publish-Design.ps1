@@ -46,11 +46,14 @@ foreach ($file in $inputs) {
             if ($step.summary.size[$axis] -gt $EnvelopeMm[$axis]) { $fit = 'exceeds' }
         }
     }
-    $report = [ordered]@{source=$file; step=$step; stl=$stl; envelope_mm=$EnvelopeMm; world_size_check=$fit}
+    $report = [ordered]@{source=$file; step=$step; stl=$stl; mesh_quality=$build.mesh_quality; envelope_mm=$EnvelopeMm; world_size_check=$fit}
     $report | ConvertTo-Json -Depth 30 | Set-Content -LiteralPath "$folder/checks.json" -Encoding UTF8
     @('# Design review', '', '![Orthographic views](model.png)', '',
         "- STEP vs [editable source](model.iforge): $($step.verification_scope) check $($step.status); local geometry and interface positions unchecked.",
         "- Binary STL: $($stl.status) ($($stl.mesh_class))",
+        $(foreach ($mesh in $build.mesh_quality) {
+            foreach ($warning in $mesh.warnings) { "- Mesh warning ($([IO.Path]::GetFileName($mesh.path))): $warning" }
+        })
         "- World-axis size (mm): $($step.summary.size -join ' x ')",
         "- Requested envelope (mm): $($EnvelopeMm -join ' x ') ($fit)", '',
         'See [checks and limitations](checks.json). No process or physical-performance certification.') |

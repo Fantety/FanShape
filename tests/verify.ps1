@@ -166,6 +166,12 @@ try {
         $base = $example.BaseName
         $result = Invoke-ForgeCheck @('eval',$example.FullName,'--out',"$base.step",'--out',"$base.brep",'--out',"$base.stl",'--out',"$base.png",'--out',"$base.iforge")
         if (!$result.valid -or $result.exports.Count -ne 5) { throw "Export failed for $base" }
+        if ($result.mesh_quality.Count -ne 2 -or $result.mesh_quality[0].path -ne $result.exports[2] -or
+            $result.mesh_quality[1].path -ne $result.exports[3]) { throw "Missing mesh quality: $base" }
+        foreach ($q in $result.mesh_quality) {
+            if ($q.target_mm -ne 0.05 -or $q.triangles -lt 1 -or $q.attempts -notin 1,2,3 -or
+                (!$q.met_target -and !$q.warnings.Count)) { throw "Invalid mesh quality: $base" }
+        }
         if ($base -eq 'guided-rotor') {
             if ($result.assembly.instances -ne 8 -or $result.assembly.definitions.Count -ne 3 -or
                 [math]::Abs($result.parts.vane_a.volume/$result.parts.vane_f.volume-1) -gt 1e-6 -or
@@ -202,6 +208,7 @@ try {
             $exchangeChecks++
         }
         $mesh = Invoke-ForgeCheck @('inspect',"$base.stl",'--query',$meshQuery)
+        if ($mesh.triangles -ne $result.mesh_quality[0].triangles) { throw "STL triangle count mismatch: $base" }
         if ($mesh.asset.format -ne 'stl' -or $mesh.verification_scope -ne 'mesh' -or !$mesh.checks.triangle_data -or !$mesh.checks.finite_coordinates -or
             !$mesh.checks.nondegenerate -or !$mesh.checks.normals) { throw "Invalid mesh data: $base $($mesh.reason)" }
         if ($mesh.orientation_conflicts -ne 0) { throw "New STL winding defect: $base" }
@@ -380,10 +387,24 @@ try {
         $batch[0].world_size_check -ne 'exceeds' -or $batch[1].world_size_check -ne 'within' -or
         !(Test-Path -LiteralPath "$batchRoot/design-002/Review.md")) { throw 'Batch delivery mismatch' }
     & "$Package/scripts/Convert-SceneToObj.ps1" -Scene 'handoff.fscene' -Destination "$batchRoot/obj"
-    $faces = @(Get-Content -Encoding UTF8 -LiteralPath "$batchRoot/obj/scene.obj" | Where-Object { $_ -like 'f *' })
+    $obj = Get-Content -Encoding UTF8 -LiteralPath "$batchRoot/obj/scene.obj"
+    $faces = @($obj | Where-Object { $_ -like 'f *' })
     $colors = @(Get-Content -Encoding UTF8 -LiteralPath "$batchRoot/obj/scene.mtl" | Where-Object { $_ -like 'Kd *' })
     if ($faces.Count -ne ($handoff.objects | ForEach-Object { $_.triangles.Count } | Measure-Object -Sum).Sum -or
+        @($obj | Where-Object { $_ -like 'vn *' }).Count -ne 3*$faces.Count -or
+        @($faces | Where-Object { $_ -cne 'f -3//-3 -2//-2 -1//-1' }).Count -or
         $colors.Count -ne $handoff.objects.Count) { throw 'Renderer adapter mismatch' }
+    $legacy = '{"schema":"fanshape.render_scene.v1","units":"mm","geometry_space":"world","up":"z","handedness":"right","objects":[{"name":"old","color_rgb":[128,1,0],"triangles":[[[0,0,0],[1,0,0],[0,1,0]]]}]}'
+    $legacy | Set-Content -Encoding UTF8 -LiteralPath old.fscene
+    & "$Package/scripts/Convert-SceneToObj.ps1" -Scene old.fscene -Destination "$batchRoot/legacy"
+    if ((Get-Content -Encoding UTF8 -LiteralPath "$batchRoot/legacy/scene.obj")[-1] -cne 'f -3 -2 -1') { throw 'Legacy OBJ mismatch' }
+    foreach ($bad in '[]','null','[[[0,0,0],[0,0,1],[0,0,1]]]','[[[0,0,1]]]') {
+        $legacy.Replace('"triangles":', ('"normals":' + $bad + ',"triangles":')) | Set-Content -Encoding UTF8 -LiteralPath bad.fscene
+        $rejected = $false
+        try { & "$Package/scripts/Convert-SceneToObj.ps1" -Scene bad.fscene -Destination "$batchRoot/bad-$([guid]::NewGuid())" }
+        catch { $rejected = $true }
+        if (!$rejected) { throw 'Malformed normals were accepted' }
+    }
     Write-Host "PASS skill: $($manifest.files.Count) checksums, CLI only, $($examples.Count) examples, recovery, assembly, OBJ/MTL and batch delivery. Output $work"
 } finally {
     foreach ($key in $oldEnvironment.Keys) { [Environment]::SetEnvironmentVariable($key, $oldEnvironment[$key]) }

@@ -28,6 +28,7 @@ struct Shape {
   std::shared_ptr<const Catalog> catalog;
 };
 using Data = std::vector<double>;
+Data meshSample(const TopoDS_Shape &, const Data &);
 TopoDS_Edge splineEdge(const Data &, size_t &, const gp_Pnt &, const Policy &);
 TopoDS_Face splineProfile(const Data &, const Policy &);
 TopoDS_Shape functionSurface(const Data &, const Policy &);

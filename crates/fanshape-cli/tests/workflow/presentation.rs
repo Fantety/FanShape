@@ -17,6 +17,17 @@ fn preview_overrides_never_change_exchange_scene_or_model() {
     let preview = json!({"direction":[1,-2,1.2],"up":[0,0,1],"center":[0,0,3],"span":106,"isolate":["base","pin_b"],"ghost":["base"],"colors":{"pin_b":[228,110,30]},"offsets":{"pin_b":[0,0,14]},"clip":{"normal":[0,-2,0],"offset":2},"markers":[[24,0,14]]});
     let r=m.call("export",json!({"paths":["custom.png","raw.fscene","raw.step","raw.stl"],"preview":preview,"size":192,"profile":true}));
     assert_eq!(r["exports"].as_array().unwrap().len(), 4, "{r}");
+    let quality = r["mesh_quality"].as_array().unwrap();
+    assert_eq!(quality.len(), 3);
+    for (row, output) in quality.iter().zip([0, 1, 3]) {
+        assert_eq!(row["path"], r["exports"][output]);
+        assert_eq!(row["target_mm"], 0.05);
+        assert_eq!(row["met_target"], true);
+        assert_eq!(row["fallback_corners"], 0);
+        assert_eq!(row["warnings"], json!([]));
+    }
+    assert_eq!(quality[1]["triangles"], quality[2]["triangles"]);
+    assert!(quality[0]["triangles"].as_u64().unwrap() < quality[1]["triangles"].as_u64().unwrap());
     assert_eq!(r["revision"], built["revision"]);
     assert!(
         r["profile"]["outputs"][1]["triangulation_ms"]
@@ -43,6 +54,15 @@ fn preview_overrides_never_change_exchange_scene_or_model() {
     assert_eq!(pin["definition"], "dowel");
     assert_eq!(pin["object_to_world"]["origin"][0], 24.);
     assert_eq!(pin["summary"], built["parts"]["pin_b"]);
+    let normals: Vec<[[f64; 3]; 3]> = serde_json::from_value(pin["normals"].clone()).unwrap();
+    assert_eq!(normals.len(), pin["triangles"].as_array().unwrap().len());
+    assert!(
+        normals
+            .iter()
+            .flatten()
+            .all(|n| (fanshape_kernel::geometry::norm(*n) - 1.).abs() < 1e-5)
+    );
+    assert!(normals.iter().any(|[a, b, c]| a != b || b != c));
     for tri in pin["triangles"].as_array().unwrap() {
         for p in tri.as_array().unwrap() {
             let x = p[0].as_f64().unwrap();
@@ -107,6 +127,8 @@ fn bad_preview_inputs_are_explicit_and_do_not_replace_existing_files() {
         );
         assert_eq!(r["error"]["code"], "E_EXPORT", "{r}");
         assert_eq!(r["exports"], json!([dir.path().join("copy.fscene")]));
+        assert_eq!(r["mesh_quality"].as_array().unwrap().len(), 1);
+        assert_eq!(r["mesh_quality"][0]["path"], r["exports"][0]);
         assert_eq!(r["revision"], 1);
         assert_eq!(fs::read(&path).unwrap(), b"prior");
     }

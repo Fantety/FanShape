@@ -16,6 +16,27 @@ pub type EdgeId = u32;
 pub type FeatureId = u32;
 pub type Triangle = [Point3; 3];
 pub type TriangleMesh = Vec<Triangle>;
+pub type CornerNormals = [[f32; 3]; 3];
+
+/// One independent triangulation pass, with absolute mm and angles in degrees.
+#[derive(Clone, Copy, Debug)]
+pub struct MeshSettings {
+    pub deflection: f64,
+    pub boundary_angle: f64,
+    pub interior_angle: f64,
+    pub triangle_limit: u32,
+    pub shading: bool,
+}
+
+#[derive(Default, Debug, Clone)]
+pub struct MeshSample {
+    pub triangles: TriangleMesh,
+    /// Outward unit vectors per triangle corner, or empty for flat-only meshes.
+    pub normals: Vec<CornerNormals>,
+    /// Sampled by the mesher, not a certified geometric error bound.
+    pub estimated_mm: Option<f64>,
+    pub fallback_corners: usize,
+}
 /// Dimensional absolute floors are expressed in mm, mm² and mm³.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
@@ -378,6 +399,24 @@ pub trait Kernel {
         plane: Plane,
     ) -> Result<(f64, f64)>;
     fn mesh(&self, s: &Self::Shape, deflection: f64) -> Result<TriangleMesh>;
+    fn mesh_sample(&self, s: &Self::Shape, settings: MeshSettings) -> Result<MeshSample> {
+        let triangles = self.mesh(s, settings.deflection)?;
+        if triangles.len() > settings.triangle_limit as usize {
+            return Err(KernelError::new(
+                KernelErrorKind::Budget,
+                "mesh triangle budget exceeded",
+            ));
+        }
+        Ok(MeshSample {
+            fallback_corners: if settings.shading {
+                triangles.len() * 3
+            } else {
+                0
+            },
+            triangles,
+            ..Default::default()
+        })
+    }
     fn write(&self, s: &Self::Shape, path: &Path, format: Format) -> Result<()>;
     fn write_step_scene(&self, parts: &[StyledShape<'_, Self::Shape>], path: &Path) -> Result<()> {
         let shapes = parts.iter().map(|p| p.shape).collect::<Vec<_>>();

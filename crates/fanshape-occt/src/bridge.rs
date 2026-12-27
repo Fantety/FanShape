@@ -267,6 +267,7 @@ impl OcctKernel {
             Operation::EllipseInfo => data.len().is_multiple_of(15),
             Operation::Edges => data.len().is_multiple_of(16),
             Operation::Mesh => !data.is_empty() && data.len().is_multiple_of(9),
+            Operation::MeshSample => data.len() >= 12 && (data.len() - 3).is_multiple_of(9),
             _ => false,
         };
         if !valid || data.iter().any(|x| !x.is_finite()) {

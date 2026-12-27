@@ -1,6 +1,6 @@
 //! Orthographic supersampled z-buffer. Creases are depth/normal discontinuities,
 //! not individual tessellation edges. STL uses the same independent mesh copy.
-use fanshape_kernel::{Point3 as P, Triangle};
+use fanshape_kernel::{CornerNormals, MeshSample, Point3 as P, Triangle};
 use std::{
     fs::File,
     io::{self, BufWriter, Write},
@@ -26,12 +26,35 @@ fn unit(a: P) -> P {
 fn normal(t: &Triangle) -> P {
     unit(cross(sub(t[1], t[0]), sub(t[2], t[0])))
 }
+/// STL stores float32 coordinates. Use their actual plane, not a shading
+/// normal, and reject triangles that collapse or flip during conversion.
+pub fn stl_normal(t: &Triangle) -> Option<P> {
+    let stored = t.map(|p| p.map(|v| f64::from(v as f32)));
+    let n = normal(&stored);
+    (dot(n, n) > 0.99999 && dot(n, normal(t)) > 0.).then_some(n)
+}
 pub fn stl(path: &Path, mesh: &[Triangle]) -> io::Result<()> {
+    write_stl(path, mesh.len(), mesh.iter())
+}
+pub fn stl_parts(path: &Path, parts: &[MeshSample]) -> io::Result<()> {
+    write_stl(
+        path,
+        parts.iter().map(|p| p.triangles.len()).sum(),
+        parts.iter().flat_map(|p| &p.triangles),
+    )
+}
+fn write_stl<'a>(
+    path: &Path,
+    count: usize,
+    mesh: impl Iterator<Item = &'a Triangle>,
+) -> io::Result<()> {
+    let count = u32::try_from(count).map_err(io::Error::other)?;
     let mut w = BufWriter::new(File::create(path)?);
     w.write_all(&[0; 80])?;
-    w.write_all(&(mesh.len() as u32).to_le_bytes())?;
+    w.write_all(&count.to_le_bytes())?;
     for t in mesh {
-        for v in normal(t).into_iter().chain(t.iter().flatten().copied()) {
+        let n = stl_normal(t).ok_or_else(|| io::Error::other("invalid float32 STL facet"))?;
+        for v in n.into_iter().chain(t.iter().flatten().copied()) {
             w.write_all(&(v as f32).to_le_bytes())?
         }
         w.write_all(&[0, 0])?
@@ -78,6 +101,8 @@ pub fn color(index: usize) -> [u8; 3] {
 /// Presentation only. Camera direction points from the scene to the viewer.
 #[derive(Default)]
 pub struct Display<'a> {
+    /// Independent per-corner surface normals. Empty layers use flat shading.
+    pub normals: Vec<&'a [CornerNormals]>,
     pub camera: Option<(P, P)>,
     pub framing: Option<(P, f64)>,
     pub clip: Option<(P, f64)>,
@@ -159,7 +184,11 @@ fn view(
         } else {
             &mut buf
         };
-        for tri in *mesh {
+        let normals = display.normals.get(owner).copied().unwrap_or_default();
+        if !normals.is_empty() && normals.len() != mesh.len() {
+            return Err(io::Error::other("mesh and normal counts differ"));
+        }
+        for (index, tri) in mesh.iter().enumerate() {
             let clip = display
                 .clip
                 .map(|(normal, d)| tri.map(|p| dot(normal, p) - d));
@@ -173,7 +202,10 @@ fn view(
             if det.abs() < 1e-10 {
                 continue;
             }
-            let n = project(normal(tri)).map(|x| x as f32);
+            let flat = project(normal(tri));
+            let corners = normals
+                .get(index)
+                .map(|ns| ns.map(|n| project(n.map(f64::from))));
             let range = |i: usize| {
                 a[i].min(b[i]).min(c[i]).floor() as usize
                     ..(a[i].max(b[i]).max(c[i]).ceil() as usize).min(w)
@@ -191,6 +223,16 @@ fn view(
                         let z = (a[2] + u[2] * s + v[2] * t) as f32;
                         let dst = &mut target[y * w + x];
                         if z > dst.z {
+                            // Orthographic projection preserves barycentric weights. Use
+                            // the same continuous normal for lighting and crease detection.
+                            let n = corners
+                                .map_or(flat, |[a, b, c]| {
+                                    let n = std::array::from_fn(|i| {
+                                        a[i] + s * (b[i] - a[i]) + t * (c[i] - a[i])
+                                    });
+                                    if dot(n, n) > 1e-20 { unit(n) } else { flat }
+                                })
+                                .map(|v| v as f32);
                             *dst = Sample {
                                 z,
                                 n,
@@ -217,16 +259,18 @@ fn view(
             return PAPER;
         }
         let [x, y, z] = p.n;
-        if [i.wrapping_sub(w), i + w, i.wrapping_sub(1), i + 1]
-            .iter()
-            .any(|&j| {
-                let Some(q) = buf.get(j) else { return true };
-                let [a, b, c] = q.n;
-                p.owner != q.owner
-                    || !q.z.is_finite()
-                    || x * a + y * b + z * c < 0.76
-                    || (p.z - q.z).abs() > 5.0 / z.abs().max(0.15)
-            })
+        if i.is_multiple_of(w)
+            || (i + 1).is_multiple_of(w)
+            || [i.wrapping_sub(w), i + w, i.wrapping_sub(1), i + 1]
+                .iter()
+                .any(|&j| {
+                    let Some(q) = buf.get(j) else { return true };
+                    let [a, b, c] = q.n;
+                    p.owner != q.owner
+                        || !q.z.is_finite()
+                        || x * a + y * b + z * c < 0.76
+                        || (p.z - q.z).abs() > 5.0 / z.abs().max(0.15)
+                })
         {
             return [30, 52, 71];
         }
@@ -371,6 +415,42 @@ mod tests {
     fn panel(x0: f64, x1: f64, z: f64) -> [Triangle; 2] {
         let (a, b, c, d) = ([x0, -1., z], [x1, -1., z], [x1, 1., z], [x0, 1., z]);
         [[a, b, c], [a, c, d]]
+    }
+    #[test]
+    fn stl_uses_the_stored_plane_and_rejects_collapsed_facets() {
+        let a = [1e7, 0., 0.];
+        let b = [1e7 + 0.1, 0., 0.];
+        let c = [1e7, 1., 0.];
+        assert!(stl_normal(&[a, b, c]).is_none());
+        assert_eq!(stl_normal(&[a, c, [1e7 + 0.1, 0., 1.]]), Some([1., 0., 0.]));
+    }
+    #[test]
+    fn corner_normals_interpolate_across_diagonals_but_keep_crease_outlines() {
+        let square = panel(-1., 1., 0.);
+        let layers = [(&square[..], color(0))];
+        let a = [-0.6, 0., 0.8];
+        let b = [0.6, 0., 0.8];
+        let continuous = [[a, b, b], [a, b, a]];
+        let sharp = [[a; 3], [b; 3]];
+        let row = |normals: &[CornerNormals]| {
+            let display = Display {
+                normals: vec![normals],
+                ..Default::default()
+            };
+            let img = view(&layers, "top", 160, &display).unwrap();
+            img[80 * 160..81 * 160].to_vec()
+        };
+        let smooth = row(&continuous);
+        assert_ne!(smooth[40], smooth[120]);
+        assert!(
+            smooth[25..135]
+                .windows(2)
+                .all(|p| p[0][0].abs_diff(p[1][0]) <= 3)
+        );
+        let flat = row(&[]);
+        assert!(flat[25..135].iter().all(|&p| p == flat[80]));
+        let crease = row(&sharp);
+        assert!(crease[78..82].iter().any(|p| p[0] < 80));
     }
     #[test]
     fn clip_is_interpolated_and_ghosts_are_depth_ordered() {

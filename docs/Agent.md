@@ -466,6 +466,16 @@ fanshape inspect fixture-lift6.iforge --query '{"kind":"assembly"}' --json
 
 **外部渲染接口**：`.fscene` 是 UTF-8 JSON，平面场景为 `schema=fanshape.render_scene.v1`，含子级路径时为 `fanshape.render_scene.v2`（`groups_to_world` 记录组位姿，`parent` 给出叶片的父路径），右手系、Z 向上，单位 mm。`objects[]` 按可见名排列，每项含 `name`、`definition`、`color_rgb`、`object_to_world`、精确实体摘要 `summary`，以及独立三角化的 `triangles`（每个三角形为三个 XYZ 点，合计最多 1,000,000 个）。顶点已经在世界坐标系，**不要再次应用位姿**。`relationships` 只保留端点均在导出范围的已声明装配关系，不推断接触。`mesh_tolerance_mm` 是离散化设置，不是实测误差上限。只用于下游表达，不可作为设计源、导入实体或交付合格证明。
 
+`objects[].normals` 是可选的世界空间单位法线，`normals[i][j]` 对应 `triangles[i][j]` 的角点。不要把同一位置不同面的法线平均，也不要再次变换。旧场景没有该字段时用三角面法线。随附 `Convert-SceneToObj.ps1` 支持两种场景，存在法线时写 `vn` 和带法线索引的面。PNG 在三角形内部插值并归一化法线；STL 始终写由实际三角形绕向计算的面法线。平滑着色不会圆化锐边，也不会修正源曲面的切向不连续。扫掠的 `smooth=true` 控制截面过渡，不保证路径各段相切。
+
+**曲面离散质量**：正式 PNG、STL、`.fscene` 在独立副本上按对象三角化。以 0.05 mm 为目标，按采样偏差决定是否细化，最多三轮，保留已测偏差最小的有效候选。细化预算按输出合计 100 万个三角形，先为所有可见对象保留初始网格。`.fscene` 另有 100 万硬上限。没有有效网格或违反硬上限时该目标失败；未达标、无法估算、细化失败或使用平面法线回退时检查警告。网格不会回写精确实体或源文件。
+
+`eval` / `export` 的 `--json` 响应按成功的网格输出提供 `mesh_quality[]`，无需 `--profile`。核对 `path`、`target_mm`、`estimated_mm`（所选对象最大采样估值，任一未知则为 `null`）、`met_target`、`triangles`、`attempts`（对象中最多尝试次数）、`fallback_corners` 和 `warnings`。估值不是连续曲面的严格误差上界，也不含函数拟合和 STL 坐标量化误差。布局 PNG 仅使用缓存的 0.5 mm 预览网格和法线，`attempts=0`；缺少法线字段的老缓存可读但着色退回平面，新增法线文件校验失败须重建缓存。精细缓存的警告见 `cache.warnings`。
+
+```sh
+fanshape export examples/function-spring.iforge --out spring.png --out spring.stl --out spring.fscene --view iso --size 768 --no-overwrite --json
+```
+
 ## 导出与交付验证
 
 `exports` 说明写入成功，不代表文件合格。用只读 `inspect` 检查**已写出的文件**，不改动源或输出文件。CLI 示例：

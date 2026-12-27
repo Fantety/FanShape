@@ -161,6 +161,20 @@ pub fn datum_warnings(data: &Value) -> String {
 }
 
 pub fn warnings(text: &mut String, data: &Value) {
+    if let Some(warnings) = data["cache"]["warnings"].as_array() {
+        for warning in warnings.iter().filter_map(Value::as_str) {
+            text.push_str(&format!("\nwarning [cache] {warning}"));
+        }
+    }
+    if let Some(rows) = data["mesh_quality"].as_array() {
+        for row in rows {
+            if let Some(warnings) = row["warnings"].as_array() {
+                for warning in warnings.iter().filter_map(Value::as_str) {
+                    text.push_str(&format!("\nwarning [{}] {warning}", row["path"]));
+                }
+            }
+        }
+    }
     if let Some(reports) = data["validation"].as_object() {
         for (part, report) in reports {
             if let Some(warnings) = report["warnings"].as_array() {

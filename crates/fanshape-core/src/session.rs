@@ -14,7 +14,7 @@ pub use input::parse_json;
 mod tests;
 pub mod text;
 pub use crate::acceptance::inspection::PairReadings;
-pub use backend::{Backend, BuildReport, Request, Response};
+pub use backend::{Backend, BuildReport, ExportReport, Request, Response};
 pub(crate) use build::Rules;
 pub use build::{AssetDetails, BuildInput, BuildMode, BuildRequest, TrialEvidence};
 pub(crate) use export::publish_file;
@@ -73,7 +73,7 @@ fn parse<T: serde::de::DeserializeOwned>(args: Json, hint: &str) -> Result<T> {
     }
     serde_json::from_value(args).map_err(|e| invalid(e.to_string()).with_suggestion(hint))
 }
-fn ext(p: &Path) -> String {
+pub(crate) fn ext(p: &Path) -> String {
     p.extension()
         .and_then(|x| x.to_str())
         .unwrap_or("")

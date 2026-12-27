@@ -2,7 +2,8 @@
 //! poses and pixels, but cannot issue a build receipt or feed an exact query.
 use super::*;
 use crate::datum::binding::Surfaces;
-use fanshape_kernel::{Point3, StyledShape, Triangle, geometry::Frame};
+use crate::mesh::{COARSE, LIMIT, MeshTarget};
+use fanshape_kernel::{CornerNormals, MeshSample, Point3, StyledShape, Triangle, geometry::Frame};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{fs, path::PathBuf};
@@ -11,7 +12,6 @@ const SCHEMA: &str = concat!(
     env!("CARGO_PKG_VERSION"),
     "/occt-8.0.2"
 );
-const COARSE: f64 = 0.5;
 fn error(e: impl ToString) -> Error {
     Error::new("E_LAYOUT", e.to_string())
 }
@@ -56,6 +56,12 @@ struct Geometry {
     interfaces: Surfaces,
     features: Json,
     mesh_sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    normals_sha256: Option<String>,
+    #[serde(default)]
+    preview_estimated_mm: Option<f64>,
+    #[serde(default)]
+    preview_fallback_corners: usize,
     fine_sha256: String,
     brep_sha256: String,
 }
@@ -113,6 +119,7 @@ impl<K: Kernel> Engine<K> {
             }),
         };
         let mut lookup = BTreeMap::new();
+        let mut warnings = vec![];
         for name in self
             .definitions
             .keys()
@@ -145,19 +152,44 @@ impl<K: Kernel> Engine<K> {
                     self.kernel
                         .write(solid.shape(), &brep, Format::Brep)
                         .map_err(|e| error(e.message))?;
-                    let mesh = |tol, suffix: &str| -> Result<String> {
-                        let data = self
-                            .kernel
-                            .mesh(solid.shape(), tol)
-                            .map_err(|e| error(e.message))?;
-                        if data.is_empty() || data.len() > 1_000_000 {
-                            return Err(error("invalid mesh triangle count"));
+                    let save = |bytes: Vec<u8>, suffix: &str| -> Result<String> {
+                        if bytes.len() > 256 << 20 {
+                            return Err(error("oversize mesh cache"));
                         }
-                        let bytes = serde_json::to_vec(&data).map_err(error)?;
                         fs::write(root.join(format!("{i}.{suffix}.json")), &bytes)
                             .map_err(error)?;
                         Ok(hash(&bytes))
                     };
+                    let coarse = self
+                        .coarse_mesh(solid.shape())
+                        .map_err(|e| error(e.message))?;
+                    let mesh_sha256 = save(
+                        serde_json::to_vec(&coarse.triangles).map_err(error)?,
+                        "preview",
+                    )?;
+                    let normals_sha256 = (!coarse.normals.is_empty())
+                        .then(|| {
+                            save(
+                                serde_json::to_vec(&coarse.normals).map_err(error)?,
+                                "normals",
+                            )
+                        })
+                        .transpose()?;
+                    let (fine, quality) = self
+                        .meshes(
+                            &[StyledShape {
+                                name,
+                                shape: solid.shape(),
+                                rgb: [0; 3],
+                            }],
+                            MeshTarget::FineCache,
+                        )
+                        .map_err(|e| error(e.reason))?;
+                    warnings.extend(quality.warnings);
+                    let fine_sha256 = save(
+                        serde_json::to_vec(&fine[0].triangles).map_err(error)?,
+                        "fine",
+                    )?;
                     let features = leaf
                         .local
                         .analysis
@@ -174,8 +206,11 @@ impl<K: Kernel> Engine<K> {
                         centroid: solid.summary().centroid,
                         interfaces: Surfaces::load(self.kernel.as_ref(), solid)?,
                         features,
-                        mesh_sha256: mesh(COARSE, "preview")?,
-                        fine_sha256: mesh(MESH_TOL, "fine")?,
+                        mesh_sha256,
+                        normals_sha256,
+                        preview_estimated_mm: coarse.estimated_mm,
+                        preview_fallback_corners: coarse.fallback_corners,
+                        fine_sha256,
                         brep_sha256: hash(&read(&brep, 256 << 20)?),
                     });
                     lookup.insert(leaf.key.clone(), i);
@@ -200,7 +235,7 @@ impl<K: Kernel> Engine<K> {
         assets::publish_directory(root, dir)
             .map_err(|e| error(format!("publishing cache {}: {e}", dir.display())))?;
         Ok(
-            json!({"path":dir,"schema":SCHEMA,"definitions":index.definitions.len(),"unique_geometry":lookup.len(),"elapsed_ms":timer.ms(),"tolerance_mm":index.tolerance_mm}),
+            json!({"path":dir,"schema":SCHEMA,"definitions":index.definitions.len(),"unique_geometry":lookup.len(),"elapsed_ms":timer.ms(),"tolerance_mm":index.tolerance_mm,"warnings":warnings}),
         )
     }
 }
@@ -370,6 +405,7 @@ impl Layout {
         let mut meshes = vec![];
         let mut labels = vec![];
         let mut count = 0;
+        let mut quality = MeshQuality::new(COARSE);
         if !self.paths.is_empty() {
             for p in &items {
                 let (i, pose, _) = *p.shape;
@@ -379,21 +415,64 @@ impl Layout {
                     if hash(&data) != g.mesh_sha256 {
                         return Err(error("preview checksum mismatch"));
                     }
-                    e.insert(serde_json::from_slice::<Vec<Triangle>>(&data).map_err(error)?);
+                    let triangles =
+                        serde_json::from_slice::<Vec<Triangle>>(&data).map_err(error)?;
+                    if triangles.is_empty()
+                        || triangles.len() > LIMIT
+                        || g.preview_fallback_corners > triangles.len() * 3
+                        || g.preview_estimated_mm.is_some_and(|d| d < 0.)
+                    {
+                        return Err(error("invalid preview mesh"));
+                    }
+                    let normals = if let Some(expected) = &g.normals_sha256 {
+                        let data = read(&self.dir.join(format!("{i}.normals.json")), 256 << 20)?;
+                        if &hash(&data) != expected {
+                            return Err(error("normal checksum mismatch"));
+                        }
+                        let ns =
+                            serde_json::from_slice::<Vec<CornerNormals>>(&data).map_err(error)?;
+                        if ns.len() != triangles.len()
+                            || ns.iter().flatten().any(|n| {
+                                let len2 = n.iter().map(|v| v * v).sum::<f32>();
+                                !len2.is_finite() || (len2 - 1.).abs() > 1e-5
+                            })
+                        {
+                            return Err(error("invalid cached normals"));
+                        }
+                        ns
+                    } else {
+                        vec![]
+                    };
+                    let fallback_corners = if normals.is_empty() {
+                        triangles.len() * 3
+                    } else {
+                        g.preview_fallback_corners
+                    };
+                    e.insert(MeshSample {
+                        triangles,
+                        normals,
+                        estimated_mm: g.preview_estimated_mm,
+                        fallback_corners,
+                    });
                 }
-                count += loaded[&i].len();
-                if count > 1_000_000 {
+                let local = &loaded[&i];
+                count += local.triangles.len();
+                if count > LIMIT {
                     return Err(error("layout exceeds one million triangles"));
                 }
                 labels.push((p.name, p.rgb, pose.transform(g.centroid)));
-                meshes.push(
-                    loaded[&i]
-                        .iter()
-                        .map(|t| t.map(|v| pose.transform(v)))
-                        .collect::<Vec<_>>(),
-                );
+                quality.record(p.name, local, 0);
+                let mut world = local.clone();
+                for point in world.triangles.iter_mut().flatten() {
+                    *point = pose.transform(*point);
+                }
+                for normal in world.normals.iter_mut().flatten() {
+                    *normal = pose.direction(normal.map(f64::from)).map(|x| x as f32);
+                }
+                meshes.push(world);
             }
         }
+        preview.displace(&labels, &mut meshes);
         for path in &self.paths {
             let parent = path
                 .parent()
@@ -404,11 +483,21 @@ impl Layout {
                 .tempfile_in(parent)
                 .map_err(error)?
                 .into_temp_path();
-            preview.draw(&temp, &labels, &mut meshes.clone(), &self.view, self.size)?;
+            preview.draw(&temp, &labels, &meshes, &self.view, self.size)?;
             crate::session::publish_file(temp, path, self.no_overwrite).map_err(error)?;
         }
+        let mesh_quality = self
+            .paths
+            .iter()
+            .map(|path| {
+                let mut row = json!(quality);
+                row["path"] = json!(path);
+                row
+            })
+            .collect::<Vec<_>>();
         Ok(
             json!({"mode":"layout","read_only":true,"verified":false,"unavailable_sources":unavailable,"schema":SCHEMA,"exports":self.paths,
+            "mesh_quality":mesh_quality,
             "capabilities":{"interfaces":true,"envelope":true,"mesh":true,"exact":false,"interference":false,"exchange":false},
             "objects":items.iter().map(|p|(p.name,json!({"pose":p.shape.1,"envelope":p.shape.2,"key":index.geometry[p.shape.0].key}))).collect::<BTreeMap<_,_>>(),
             "datums":datums,"datum_warnings":warnings,"assembly":assembly.map(|s|s.inspect(None)),"mesh_tolerance_mm":COARSE,
