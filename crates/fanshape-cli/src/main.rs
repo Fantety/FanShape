@@ -663,10 +663,11 @@ fn main() -> ExitCode {
         }
         for (name, p) in parts {
             println!(
-                "{name}: size={} mm volume={:.6} mm³ area={:.6} mm²",
+                "{name}: size={} mm volume={:.6} mm³ area={:.6} mm²{}",
                 p["size"],
                 p["volume"].as_f64().unwrap_or_default(),
-                p["area"].as_f64().unwrap_or_default()
+                p["area"].as_f64().unwrap_or_default(),
+                text::lighten(&result["validation"][name])
             );
         }
         let mut warnings = text::datum_warnings(&result);

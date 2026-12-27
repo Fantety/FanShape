@@ -14,6 +14,7 @@ pub(super) enum Output {
     Datum,
     Section,
     Station,
+    Keepout,
     Segment,
     Point,
     Curve,
@@ -43,6 +44,8 @@ enum Input {
     Datum,
     Sketch,
     Path,
+    Paths,
+    Keepouts,
     Sections,
     SweepProfile,
     FaceSelector,
@@ -164,6 +167,11 @@ impl Parameter {
             SweepProfile => ("profile, sketch, region or list of stations", "circle(2)"),
             Datum => ("datum", "datum((0,0,0))"),
             Sketch => ("sketch", "sketch([pt(o,0,0)],[scircle(c,o,2)])"),
+            Paths => ("path or nonempty list of paths", "[path([(-10,0),(10,0)])]"),
+            Keepouts => (
+                "keepout or nonempty list of keepouts",
+                "[keepout(circle(4))]",
+            ),
             Path => ("path", "path([(0,0,0),(0,0,5)])"),
             Sections => (
                 "list of sections, sketches or regions",
@@ -220,6 +228,15 @@ impl Parameter {
             }
             FaceSelector => v.output() == Some(Output::FaceSelector),
             Datum => v.output() == Some(Output::Datum),
+            Paths | Keepouts => {
+                let kind = if matches!(self.kind, Paths) {
+                    Output::Path
+                } else {
+                    Output::Keepout
+                };
+                v.output() == Some(kind)
+                    || matches!(v, Value::List(items) if !items.is_empty() && items.iter().all(|v| v.output() == Some(kind)))
+            }
             Path => v.output() == Some(Output::Path),
             Sketch => v.output() == Some(Output::Sketch),
             Sections => {
@@ -285,6 +302,9 @@ impl Operation {
                 Presence::OneOf => *choice.get_or_insert(0) += usize::from(present),
                 _ => (),
             }
+        }
+        if self.name == "lighten" && args.contains_key("ribs") != args.contains_key("rib_width") {
+            return Err(invalid("lighten: provide ribs and rib_width together"));
         }
         if let Some(count) = choice
             && count != 1
@@ -428,6 +448,10 @@ const OPS: &[Operation] = &[
         at: Placement Optional, face: Symbol Optional, tag: Symbol Optional),
     op!(features, pocket => Feature; profile: Profile, depth: Depth Optional,
         at: Placement Optional, face: Symbol Optional, tag: Symbol Optional),
+    op!(features, keepout => Keepout; profile: Profile, at: Placement Optional),
+    op!(features, lighten => Feature; wall: Num, tool_r: Num, face: Symbol Optional,
+        depth: Depth Optional, hole_wall: Num Optional, ribs: Paths Optional,
+        rib_width: Num Optional, keep: Keepouts Optional, tag: Symbol Optional),
     op!(features, shell => Feature; t: Num, open: Openings Optional, side: Symbol Optional,
         tag: Symbol Optional),
     op!(features, fillet => Feature; edges: Selector, r: Num, tag: Symbol Optional),
@@ -614,6 +638,12 @@ mod tests {
             "box(1,2,3)|rotate(axis=guide,angle=30)",
             "box(1,2,3)|align(axis=z)",
             "box(w>1,l=2,h=3)",
+            "box(5,6,7)|lighten(1)",
+            "box(5,6,7)|lighten(1,1,ribs=path([(0,0),(0,5)]))",
+            "box(5,6,7)|lighten(1,1,rib_width=2)",
+            "box(5,6,7)|lighten(1,1,ribs=[circle(1)],rib_width=2)",
+            "box(5,6,7)|lighten(1,1,keep=[])",
+            "box(5,6,7)|lighten(1,1,keep=[rect(2,1)])",
             "box(5,6,7)|shell()",
             "box(5,6,7)|shell(1,open=1)",
             "box(5,6,7)|shell(1,open=[])",

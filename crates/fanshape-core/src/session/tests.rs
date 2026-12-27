@@ -27,6 +27,7 @@ fn receipt(t: f64) -> BuildReport {
     };
     let validation = ValidationReport {
         fits: vec![],
+        lighten: vec![],
         measurement: MeasurementReport {
             volume_error: 0.,
             area_error: 0.,

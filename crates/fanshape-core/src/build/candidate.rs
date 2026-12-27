@@ -217,7 +217,7 @@ impl<S: Clone> Candidate<S> {
                 let line = expr.call()?.line;
                 let solid = ValidatedSolid::check(engine.kernel.as_ref(), shape, b.cache.count)
                     .map_err(|e| e.at(line, name))?
-                    .with_fits(b.cache.fits.into_inner());
+                    .with_features(b.cache.fits.into_inner(), b.cache.lighten);
                 let validation_ms = validate.ms();
                 let hits = b.cache.reused;
                 rebuilt.push(name.clone());

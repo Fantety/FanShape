@@ -1,4 +1,4 @@
-(* ForgeScript v0.3. UTF-8, ASCII names, case sensitive. Whitespace and
+(* ForgeScript v0.4. UTF-8, ASCII names, case sensitive. Whitespace and
    comments separate tokens. A newline is required between consecutive
    declarations unless a semicolon is present. Expressions may span lines. *)
 source      = declaration, { separator, declaration }, [ ";" ] ;
@@ -30,7 +30,7 @@ unary       = ("+" | "-"), unary | power ;
 power       = atom, [ "^", unary ] ;
 atom        = number | string | name | call | "(", [ items ], ")" | "[", [ items ], "]" ;
 items       = expression, { ",", expression }, [ "," ] ;
-call        = (name | sketch_op | constraint_op | section_op | shell_op | assembly_op), "(", [ argument, { ",", argument }, [ "," ] ], ")" ;
+call        = (name | sketch_op | constraint_op | section_op | shell_op | lighten_op | assembly_op), "(", [ argument, { ",", argument }, [ "," ] ], ")" ;
 argument    = [ name, comparison ], expression ;
 comparison  = "=" | "<" | ">" | "<=" | ">=" ;
 number      = (digits, [ ".", [ digits ] ] | ".", digits),
@@ -51,6 +51,13 @@ sketch_op   = "sketch" | "pt" | "segment" | "sarc" | "scircle" | "region"
 section_op  = "ellipse" | "datum" | "datum_relative" | "datum_align" | "datum_plane" | "datum_axis" | "datum_child"
               | "section" | "station" | "path" | "sweep" | "loft" | "surface" ;
 shell_op    = "shell" | "faces" ;
+lighten_op  = "lighten" | "keepout" ;
+(* Pipeline: lighten(wall,tool_r,[face],[depth],[hole_wall],[ribs],[rib_width],[keep],[tag]).
+   One constant-thickness solid with line/circle boundaries. Defaults: top,
+   through, hole_wall=wall. ribs and full rib_width must occur together.
+   ribs is a local XY path of lines/arcs or a nonempty list of such paths.
+   keep is keepout(profile,[at]) or a nonempty list of keepouts, with local
+   XY profiles and placements. A keepout is a value, not a pipeline step. *)
 assembly_op = "place" | "place_array" | "ground" | "mate_point" | "mate_plane" | "mate_axis"
             | "mate_parallel" | "mate_angle" | "mate_offset" | "mate_distance" | "mate_frame" | joint_op ;
 joint_op    = "revolute" | "prismatic" | "cylindrical" | "spherical" | "planar" ;

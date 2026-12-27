@@ -22,7 +22,7 @@ impl<K: Kernel> Builder<'_, K> {
 
     /// Return the effect check's summaries with their result, never via a
     /// cache that could outlive a stock change or a failed transaction.
-    fn checked_boolean(
+    pub(super) fn checked_boolean(
         &self,
         s: &K::Shape,
         t: &K::Shape,

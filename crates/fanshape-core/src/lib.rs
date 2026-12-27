@@ -381,7 +381,10 @@ impl<K: Kernel> Engine<K> {
                             p.solid.shape().clone(),
                             p.solid.report().feature_count,
                         )?
-                        .with_fits(p.solid.report().fits.clone());
+                        .with_features(
+                            p.solid.report().fits.clone(),
+                            p.solid.report().lighten.clone(),
+                        );
                         if verified.summary() != p.solid.summary()
                             && (self.assembly.is_none()
                                 || !p.solid.agrees_after_placement(&verified))
@@ -626,7 +629,8 @@ impl<K: Kernel> Engine<K> {
             Query::Sketch { .. } => Err(invalid(
                 "use a session for sketch inspection; omit part and draft code/file for instance projection",
             )),
-            q @ (Query::Features { .. }
+            q @ (Query::Lighten {}
+            | Query::Features { .. }
             | Query::Adjacency { .. }
             | Query::Structure { .. }
             | Query::Relations { .. }
@@ -644,6 +648,10 @@ impl<K: Kernel> Engine<K> {
                     }
                 };
                 let p = self.part(name)?;
+                if matches!(q, Query::Lighten {}) {
+                    let features = &p.solid.report().lighten;
+                    return Ok(json!({"part": name, "count": features.len(), "lighten": features}));
+                }
                 let mut out = p.analysis.query(k, &p.solid, q, &format!("part/{name}"))?;
                 out["part"] = json!(name);
                 Ok(out)

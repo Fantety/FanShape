@@ -119,6 +119,28 @@ impl Kernel for OcctKernel {
                 Operation::LoftRegions,
                 vec![*ruled as u8 as f64, *loops as f64],
             ),
+            Op::ClearancePrisms {
+                wall,
+                hole_wall,
+                tool_r,
+                rib_radius,
+                ribs,
+                height,
+            } => {
+                let mut v = vec![*wall, *hole_wall, *tool_r, *rib_radius, *height];
+                for path in ribs {
+                    if path
+                        .segments
+                        .iter()
+                        .any(|s| !matches!(s, Segment::Line(_) | Segment::Arc(..)))
+                    {
+                        return Err("expected line or circular arc ribs".into());
+                    }
+                    v.push(path.segments.len() as f64);
+                    encode_segments(&mut v, &path.start, &path.segments, true)?;
+                }
+                (Operation::ClearancePrisms, v)
+            }
             Op::Shell { offset, openings } => {
                 let mut v = vec![*offset];
                 v.extend(openings.iter().map(|&id| f64::from(id)));

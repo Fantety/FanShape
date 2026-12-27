@@ -186,6 +186,26 @@ pub fn warnings(text: &mut String, data: &Value) {
     }
 }
 
+/// Compact per-operation reductions. Each has its own input volume.
+pub fn lighten(report: &Value) -> String {
+    let mut text = String::new();
+    if let Some(features) = report["lighten"].as_array() {
+        for feature in features.iter().take(4) {
+            if let (Some(n), Some(percent)) = (
+                feature["pocket_count"].as_u64(),
+                feature["reduction_percent"].as_f64(),
+            ) {
+                let unit = if n == 1 { "pocket" } else { "pockets" };
+                text.push_str(&format!("; lighten: {n} {unit}, -{percent:.2}%"));
+            }
+        }
+        if features.len() > 4 {
+            text.push_str("; more in --json");
+        }
+    }
+    text
+}
+
 pub fn build(data: &Value, details: &str) -> String {
     let mut text = format!("OK rev={} valid={}", data["revision"], data["valid"]);
     let patch = data.get("base_revision").is_some();
@@ -249,6 +269,7 @@ pub fn build(data: &Value, details: &str) -> String {
                 "\n{name} {} mm {volume:.6} mm³",
                 vector(&part["size"])
             ));
+            text.push_str(&lighten(&data["validation"][name]));
             if let Some(fits) = data["validation"][name]["fits"].as_array() {
                 let max = fits
                     .iter()

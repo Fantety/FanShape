@@ -82,6 +82,7 @@ catalog! {
     Export => "export", External, EXPORT;
     Acceptance => "acceptance", Design, ACCEPTANCE;
     Trial => "trial", Design, TRIAL;
+    Lighten => "lighten", Design, GENERAL;
 }
 
 impl Query {

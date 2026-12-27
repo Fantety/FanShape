@@ -22,8 +22,8 @@ Resolve paths relative to **this SKILL.md**, not the project directory.
 
 - Repository or catalog installation (`bin/` without a root manifest): select `bin/<platform>/` for `windows-x64`, `linux-x64` (glibc), `macos-arm64` (Apple Silicon) or `macos-x64` (Intel). Use `fanshape` (`fanshape.exe` on Windows) and `manifest.json` in that directory. Keep the adjacent `runtime/` intact.
 - Full offline installation (root `manifest.json`): use `bin/fanshape` (`bin/fanshape.exe` on Windows). In either bundled layout the manifest's `cli` is relative to its own directory. Check platform, path and version. If the matching program, manifest or libraries are missing, repair the installation; do not mix installations.
-- Source-only installation (no `bin/` or manifest): use the user's trusted absolute CLI path, e.g. `FANSHAPE_CLI`. If unavailable, ask for a FanShape 0.3.x executable with its runtime or the full offline skill for this platform. Do not install software or run a same-named program from the project.
-- In the commands below `fanshape` means that resolved executable. In PowerShell use `& $cli` with its full path. Check `--version` (0.3.x) and `doctor --json` before modeling in a new installation. Stop on mismatches or a failed probe. PowerShell users can do the lookup and checks with [Resolve-FanShape.ps1](scripts/Resolve-FanShape.ps1), which returns the absolute path. Other shells can do the checks directly.
+- Source-only installation (no `bin/` or manifest): use the user's trusted absolute CLI path, e.g. `FANSHAPE_CLI`. If unavailable, ask for a FanShape 0.4.x executable with its runtime or the full offline skill for this platform. Do not install software or run a same-named program from the project.
+- In the commands below `fanshape` means that resolved executable. In PowerShell use `& $cli` with its full path. Check `--version` (0.4.x) and `doctor --json` before modeling in a new installation. Stop on mismatches or a failed probe. PowerShell users can do the lookup and checks with [Resolve-FanShape.ps1](scripts/Resolve-FanShape.ps1), which returns the absolute path. Other shells can do the checks directly.
 
 The CLI checks GitHub for a newer stable release (cached for six hours). For offline-only work, set `FANSHAPE_NO_UPDATE_CHECK=1` before resolving the CLI or use `fanshape doctor --no-update-check --json` for a single offline probe. If JSON includes `update_available` or stderr reports an update, tell the user once per version in this task: give `current_version`, `latest_version` and `release_url`. Continue the task. Do not install anything without approval. Update the whole Skill through its original channel, then resolve and verify it again.
 
@@ -71,14 +71,14 @@ Run `fanshape spec --topic NAME` without a model. The installed registry gives t
 | `parameters` | Expressions, file edits, rebuilds and profiling |
 | `profiles` | Datums, extrusion, revolve, loft, sweep, function curves and surfaces |
 | `sketches` | Constraints, projection, regions and diagnosis |
-| `features` | Holes, slots, pockets, shells, fillets, chamfers |
+| `features` | Holes, slots, pockets, [plate lightening with ribs and keepouts](references/core/modeling.md#plate-lightening), shells, fillets, chamfers |
 | `patterns` | Arrays, transforms, mirror and alignment |
 | `selectors` | Geometric and feature-based selections |
 | `scene` | Interfaces, datums, dependencies and projections |
 | `assembly` | Instances, mates, poses and degrees of freedom |
 | `motion` | Joints, limits and sampled interference |
 | `paths` | Prescribed travel, bend radius and sweep clearance |
-| `inspection` | Features, faces, edges, adjacency and sections |
+| `inspection` | Features, faces, edges, adjacency, sections and `lighten` reports |
 | `reference` | Mixed CAD members and cross-model comparison |
 | `structure` | Repetition, coaxiality, symmetry and local thickness |
 | `validation` | Topology, warnings, distance and interference |

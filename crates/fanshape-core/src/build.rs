@@ -113,6 +113,7 @@ impl<K: Kernel> Builder<'_, K> {
                     self.aligned(&s, i, f, target)
                 }
                 "shell" => self.shell(c, &s, tag),
+                "lighten" => self.lighten(c, &s, tag),
                 "fillet" | "chamfer" => {
                     let edges = self
                         .kernel

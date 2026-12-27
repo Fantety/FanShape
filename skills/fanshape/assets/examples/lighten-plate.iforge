@@ -1,0 +1,14 @@
+# Dimensions in mm. The two diagonals follow the mounting centers.
+param width=120
+param height=70
+param edge=10
+param bore=30
+param rib=6
+param cutter=3
+let x=width/2-edge
+let y=height/2-edge
+let braces=[path([(-x,-y),(x,y)]),path([(-x,y),(x,-y)])]
+part plate=box(width,height,6)
+  | hole(d=6,at=grid(2,2,2*x,2*y),tag=mounts)
+  | hole(d=bore,tag=bearing)
+  | lighten(wall=5,tool_r=cutter,hole_wall=4,ribs=braces,rib_width=rib,tag=windows)

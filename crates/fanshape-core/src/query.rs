@@ -291,6 +291,7 @@ pub enum Query {
     Compare(Compare),
     Reach(Reach),
     Path(PathQuery),
+    Lighten {},
     Export(ExportCheck),
     Acceptance {
         checks: Vec<crate::AcceptanceCheck>,
@@ -858,6 +859,7 @@ mod tests {
             json!({"kind":"relations","type":"hole_system","id":"hole_system/1","detail":true,"unique":true}),
             json!({"kind":"thickness","face":4,"point":[1,2,3]}),
             json!({"kind":"thickness","samples":256}),
+            json!({"kind":"lighten"}),
             json!("features"),
             json!({"kind":"features","type":"hole","detail":true,"unique":true,"limit":1}),
             json!({"kind":"features","type":"slot","subtype":"obround"}),

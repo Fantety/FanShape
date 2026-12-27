@@ -264,7 +264,7 @@ dependencies = [
 
 [[package]]
 name = "fanshape-cli"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "clap",
  "fanshape-core",
@@ -283,7 +283,7 @@ dependencies = [
 
 [[package]]
 name = "fanshape-core"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "fanshape-inspect",
  "fanshape-kernel",
@@ -298,21 +298,21 @@ dependencies = [
 
 [[package]]
 name = "fanshape-inspect"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "fanshape-kernel",
 ]
 
 [[package]]
 name = "fanshape-kernel"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "fanshape-lang"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -320,7 +320,7 @@ dependencies = [
 
 [[package]]
 name = "fanshape-occt"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "fanshape-kernel",
  "libc",
@@ -329,7 +329,7 @@ dependencies = [
 
 [[package]]
 name = "fanshape-parts"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "csv",
  "serde",
@@ -340,7 +340,7 @@ dependencies = [
 
 [[package]]
 name = "fanshape-render"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "fanshape-kernel",
  "png",

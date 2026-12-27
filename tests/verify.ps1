@@ -9,7 +9,7 @@ $prefix = 'bin/'
 $examplePath = 'assets/examples'
 $required += 'SKILL.md','references/ForgeScript.ebnf'
 & "$PSScriptRoot/skill.ps1" -Directory $Package -Bundled
-foreach ($example in 'plate','shell-tray','twin-reducer','fixture','projected-cover','elliptic-aperture','elliptic-lug','elliptic-fixture',
+foreach ($example in 'plate','lighten-plate','shell-tray','twin-reducer','fixture','projected-cover','elliptic-aperture','elliptic-lug','elliptic-fixture',
     'indexing-lever','linear-stage','travel-window','relative_datums','bound_interfaces','locating-unit','paired-units','guided-rotor',
     'tapered-elbow','clearance-route','incremental-base','function-spring','function-ring','function-saddle') { $required += "$examplePath/$example.iforge" }
 $windows = [IO.Path]::DirectorySeparatorChar -eq '\'
@@ -139,6 +139,14 @@ try {
     foreach ($topic in $topics) {
         $guide = & $exe spec --topic $topic
         if ($topic -eq 'parameters') { $parameterGuide = $guide -join "`n" }
+        if ($topic -eq 'features') {
+            foreach ($term in 'lighten(', 'keepout(', 'tool_r', 'rib_width', 'hole_wall') {
+                if (!($guide -join "`n").Contains($term)) { throw "Missing CLI lightening guidance: $term" }
+            }
+        }
+        if ($topic -eq 'inspection' -and !($guide -join "`n").Contains('{kind:lighten}')) {
+            throw 'Missing lightening report query'
+        }
         if ($topic -eq 'export') {
             foreach ($term in 'delivery_failures','--no-overwrite','summary_match','mesh_class','material','interfaces','evidence_match') {
                 if (($guide -join "`n") -notmatch $term) { throw "Missing CLI delivery guidance: $term" }
@@ -218,6 +226,25 @@ try {
                 $page.interference.candidate_count -ne 0) { throw 'Assembly page or spatial query mismatch' }
             $adapter = Invoke-ForgeCheck @('obj',"$base.fscene",'large-obj')
             if ($adapter.objects -ne 10000 -or $adapter.triangles -ne 120000) { throw 'Large assembly OBJ mismatch' }
+        }
+        if ($base -eq 'lighten-plate') {
+            $summary = & $exe eval $example.FullName
+            if ($LASTEXITCODE -or !($summary -join "`n").Contains('lighten: 4 pockets, -55.23%')) {
+                throw 'Missing plate lightening summary'
+            }
+            $originalCut = @($result.validation.plate.lighten)[0]
+            if ($originalCut.pocket_count -ne 4 -or !$originalCut.through -or $originalCut.tag -ne 'windows' -or
+                [math]::Abs($originalCut.reduction_percent-55.22510651) -gt 1e-5 -or
+                @($lint.validation.plate.lighten)[0].pocket_count -ne 4) { throw 'Plate lightening mismatch' }
+            $wider = Invoke-ForgeCheck @('eval',"$base.iforge",'--set','rib=8','--save','wider.iforge','--no-overwrite')
+            $q = '{"kind":"lighten"}'
+            if ($windows -and ($PSVersionTable.PSVersion -lt [version]'7.3' -or $PSNativeCommandArgumentPassing -eq 'Legacy')) { $q=$q.Replace('"','\"') }
+            $check = Invoke-ForgeCheck @('inspect','wider.iforge','--part','plate','--query',$q)
+            $report = @($check.lighten)[0]
+            if ($check.count -ne 1 -or $report.pocket_count -ne 4 -or
+                [math]::Abs($report.reduction_percent-51.51998585) -gt 1e-5 -or
+                [math]::Abs($report.volume_after-$wider.parts.plate.volume) -gt 1e-5 -or
+                $report.removed_volume -ge $originalCut.removed_volume) { throw 'Plate rib edit or lightening query mismatch' }
         }
         if ($base -eq 'guided-rotor') {
             if ($result.assembly.instances -ne 8 -or $result.assembly.definitions.Count -ne 3 -or

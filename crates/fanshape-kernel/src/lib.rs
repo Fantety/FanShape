@@ -98,7 +98,23 @@ pub struct Spline {
     pub fit: FitReport,
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct LightenReport {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tag: Option<String>,
+    pub face: String,
+    pub pocket_count: u32,
+    pub tool_r: f64,
+    pub depth: f64,
+    pub through: bool,
+    pub volume_before: f64,
+    pub volume_after: f64,
+    pub removed_volume: f64,
+    pub reduction_percent: f64,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct ValidationReport {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lighten: Vec<LightenReport>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fits: Vec<FitReport>,
     pub measurement: MeasurementReport,
@@ -287,6 +303,16 @@ pub enum Op {
     Shell {
         offset: f64,
         openings: Vec<u32>,
+    },
+    /// Stock extends from local XY toward -Z; remaining inputs are XY keepout faces.
+    /// Make disjoint cutter prisms from the accessible planar region.
+    ClearancePrisms {
+        wall: f64,
+        hole_wall: f64,
+        tool_r: f64,
+        rib_radius: f64,
+        ribs: Vec<SweepPath>,
+        height: f64,
     },
     /// Section-major single-loop faces: outer, then corresponding holes.
     LoftRegions {

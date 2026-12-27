@@ -20,13 +20,13 @@
 
 ## Downloads
 
-The **v0.3.1 offline Skill** includes the CLI, native runtime and examples. No CAD application is required.
+The **v0.4.0 offline Skill** includes the CLI, native runtime and examples. No CAD application is required. [Release notes](docs/releases/v0.4.0.md) · [Latest published packages](https://github.com/Fantety/FanShape/releases/latest). The direct links below become available when v0.4.0 is published.
 
-[Windows x64 (ZIP)](https://github.com/Fantety/FanShape/releases/download/v0.3.1/FanShape-0.3.1-windows-x64-skill.zip) · [Linux x64 (glibc, tar.gz)](https://github.com/Fantety/FanShape/releases/download/v0.3.1/FanShape-0.3.1-linux-x64-skill.tar.gz) · [macOS Apple Silicon (tar.gz)](https://github.com/Fantety/FanShape/releases/download/v0.3.1/FanShape-0.3.1-macos-arm64-skill.tar.gz) · [macOS Intel (tar.gz)](https://github.com/Fantety/FanShape/releases/download/v0.3.1/FanShape-0.3.1-macos-x64-skill.tar.gz)
+[Windows x64 (ZIP)](https://github.com/Fantety/FanShape/releases/download/v0.4.0/FanShape-0.4.0-windows-x64-skill.zip) · [Linux x64 (glibc, tar.gz)](https://github.com/Fantety/FanShape/releases/download/v0.4.0/FanShape-0.4.0-linux-x64-skill.tar.gz) · [macOS Apple Silicon (tar.gz)](https://github.com/Fantety/FanShape/releases/download/v0.4.0/FanShape-0.4.0-macos-arm64-skill.tar.gz) · [macOS Intel (tar.gz)](https://github.com/Fantety/FanShape/releases/download/v0.4.0/FanShape-0.4.0-macos-x64-skill.tar.gz)
 
-[SHA-256 checksums](https://github.com/Fantety/FanShape/releases/download/v0.3.1/SHA256SUMS) · [All releases](https://github.com/Fantety/FanShape/releases)
+[SHA-256 checksums](https://github.com/Fantety/FanShape/releases/download/v0.4.0/SHA256SUMS) · [All releases](https://github.com/Fantety/FanShape/releases)
 
-The CLI built from this source checks GitHub for newer stable releases and notifies the agent. It never installs updates automatically. Modeling works offline; set `FANSHAPE_NO_UPDATE_CHECK=1` to disable the check entirely.
+The v0.4.0 CLI checks GitHub for newer stable releases and notifies the agent. It never installs updates automatically. Modeling works offline; set `FANSHAPE_NO_UPDATE_CHECK=1` to disable the check entirely.
 
 ## First model
 
@@ -53,9 +53,9 @@ Read `features[0].pitch` along the pattern’s `u` and `v` directions, not neces
 
 ## Skill guides
 
-**Local parts libraries (source build):** ask the agent to register a CAD folder or JSONL/CSV index once. New projects and chats using the same user profile can [find and verify components](skills/fanshape/references/core/parts.md) without copying the library or remembering its path.
+**Local parts libraries:** ask the agent to register a CAD folder or JSONL/CSV index once. New projects and chats using the same user profile can [find and verify components](skills/fanshape/references/core/parts.md) without copying the library or remembering its path.
 
-The [Skill](skills/fanshape/SKILL.md) loads guides by task. For features not yet in v0.3.1, copy the entire `skills/fanshape/` directory after the [four-platform CI sync](docs/Build.md#仓库-skill-同步), or [build from source](docs/Build.md#构建). Keep the matching `bin/<platform>/` runtime and executable permissions intact.
+The [Skill](skills/fanshape/SKILL.md) loads guides by task. For a repository installation, copy the entire `skills/fanshape/` directory after the [four-platform CI sync](docs/Build.md#仓库-skill-同步), or [build from source](docs/Build.md#构建). Keep the matching `bin/<platform>/` runtime and executable permissions intact.
 
 | Guide | What to do |
 |---|---|

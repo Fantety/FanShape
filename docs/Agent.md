@@ -29,6 +29,7 @@ fanshape doctor --no-update-check --json
 | 保留尺寸关系、迭代改参和恢复版本 | `parameters` | 检查源文件、`params` 和 `rebuilt`，详见[增量求解](#关联改参与增量求解)与[可选计时](#性能统计与增量复用) |
 | 拉伸、旋转、带孔放样、导轨扭转或变截面扫掠 | `profiles` | 检查端面和中间截面，见[扫掠选型](#扫掠选型和复核) |
 | 约束草图、椭圆、引用投影、刚性组和多区域 | `sketches` | 草稿查 `ready` 和自由度；活动设计指定 `instance` 读取[求解后的草图点](#求解后的草图点) |
+| 平板减重、保留筋和安装面 | `features` | 用 [`lighten` 查询](#减重结果查询)核对窗口数量和切除体积 |
 | 孔、槽、型腔、抽壳、圆角和倒角 | `features` | 用 `faces`、`edges` 和 `features` 查询实际形状 |
 | 查询局部基准、求解后位置与消费关系 | `scene` | 先查 [`datums` 或 `dependencies`](#基准与直接依赖活动设计)，无需扫描场景 |
 | 从零件定义的平面或圆柱轴创建基准 | `scene`、`profiles` | 用 [`interfaces` 精简查询](#从定义空间候选创建可重建接口)找候选，用 `datum_plane` 或 `datum_axis` 保存源规则 |
@@ -366,6 +367,19 @@ fanshape inspect design.iforge --query '{"kind":"thickness","samples":96}' --par
 **按布局重建。** 直线用 `origin + i × pitch × direction`；矩形用 `origin + i × pitch[0] × u + j × pitch[1] × v`。注意 ForgeScript `grid` 的参数是两端**总跨度**，不是相邻孔距。圆周用 `center + pcd/2 × (cos(θ) × start_direction + sin(θ) × (axis × start_direction))`，θ 为 `i × step_deg`。不能假设首孔沿世界 X 轴。所有坐标以毫米表示，角度以度表示。先转换到目标工作面，再加明确的配合间隙。例如衬套内径为实测轴径加两倍径向间隙。用独立 `.iforge` 保存设计，逐孔核对位置、尺寸、使用范围，再在共同坐标系内复核距离及公共体积。裸路径不能直接作为装配的零件名；需要持久关联时使用 `external`。
 
 **复测局部壁厚。** 自动模式 `samples=1..256`，可用 `face` 限定；读取 `samples` 数组中的有效 `face` 和 `point` 后，发送 `{"kind":"thickness","face":12,"point":[20,10,12]}`（替换成实际值，不能同时指定 `samples`）。有效点须在裁剪面内部，质心可能在孔洞内。沿内法向 `direction` 对精确实体求交并分类，只量到首个真实出口 `exit_point`，不累计空气间隙后的材料。相切、边界或奇异法向无法排除歧义时不返回厚度。查 `measured_faces`、`unmeasured_faces`、`valid` 和 `failed`；`min_sample`、`max_sample` 给出可直接复测的样本，`min_sampled/max_sampled` 仅代表有效样本，不是全局最薄或最厚值，也不构成强度证明。见[变厚壳体](../examples/variable-casing.iforge)。
+
+## 减重结果查询
+
+在可写目录另存改参后的[交叉筋板](../examples/lighten-plate.iforge)，再用独立进程复查：
+
+```powershell
+fanshape eval examples/lighten-plate.iforge --set rib=8 --save wider.iforge --no-overwrite --json
+fanshape inspect wider.iforge --part plate --query '{"kind":"lighten"}' --json
+```
+
+`count` 是该零件执行的减重操作数，不是窗口数。`lighten` 数组按建模顺序与 `eval`、`lint` 的 `validation.<零件>.lighten` 对应。每项包含可选 `tag`、工作面 `face`、刀具半径 `tool_r`、名义切深 `depth`（mm）、是否贯穿 `through`、型腔数 `pocket_count`、本步前后体积 `volume_before`、`volume_after` 与切除体积 `removed_volume`（mm³）。`reduction_percent` 为本步切除体积占本步输入体积的百分比，不能直接相加。示例把筋宽从 6 改到 8 mm 后仍应有 4 个窗口，切除比例从约 55.23% 降到 51.52%。
+
+此查询读取 `.iforge` 重建记录，不从 STEP/BREP 反推设计历史。后续加工可能改变窗口；检查最终几何时另用 `faces`、`section` 和 `thickness`。见[平板减重](ForgeScript.md#平板减重)。
 
 ## 机械特征和面邻接
 

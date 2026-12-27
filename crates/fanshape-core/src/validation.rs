@@ -21,6 +21,7 @@ impl<S> ValidatedSolid<S> {
             .map_err(|s| classified("E_MEASUREMENT", s))?;
         let report = ValidationReport {
             fits: vec![],
+            lighten: vec![],
             measurement,
             self_intersection_checked: true,
             feature_count,
@@ -79,8 +80,14 @@ impl<S> ValidatedSolid<S> {
                     && (a.bbox[1][i] - b.bbox[1][i]).abs() <= tol
             })
     }
-    pub fn with_fits(mut self, fits: Vec<fanshape_kernel::FitReport>) -> Self {
-        Rc::make_mut(&mut self.report).fits = fits;
+    pub fn with_features(
+        mut self,
+        fits: Vec<fanshape_kernel::FitReport>,
+        lighten: Vec<fanshape_kernel::LightenReport>,
+    ) -> Self {
+        let report = Rc::make_mut(&mut self.report);
+        report.fits = fits;
+        report.lighten = lighten;
         self
     }
     pub fn shape(&self) -> &S {

@@ -97,6 +97,8 @@ class BRepAlgoAPI_Algo;
 class BRepBuilderAPI_MakeShape;
 Shape history(BRepBuilderAPI_MakeShape &, const Shape &, unsigned,
               const Shape *tool = nullptr);
+TopoDS_Shape clearancePrisms(const TopoDS_Shape &, const std::vector<TopoDS_Face> &,
+                              const Data &, const Policy &);
 Shape shellSolid(const Shape &, const Data &, unsigned, const Policy &);
 struct TrackBoundary {
   TopoDS_Compound walls;

@@ -26,6 +26,7 @@ add_library(forge_occt SHARED
   src/sweep.cpp
   src/spline.cpp
   src/shell.cpp
+  src/clearance.cpp
 )
 target_compile_features(forge_occt PRIVATE cxx_std_17)
 if(MSVC)

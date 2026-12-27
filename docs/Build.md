@@ -74,7 +74,7 @@ $env:FANSHAPE_NO_UPDATE_CHECK = '1'  # 避免版本查询和提醒干扰基准�
 - `FanShape-<版本>-source.zip` 是独立的项目源码快照，包含构建所需文件、文档和图标。`OCCT-8.0.2-source.tar.gz` 是单独的上游归档，两者均不嵌入 Skill。
 - `manifest.json` 列出 `kind`、相对入口 `cli`、`platform`、`libraries` 和文件哈希。Skill 的 CLI 位于 `bin/`。其旁 `runtime/libraries.txt` 列出 `runtime/bin/` 的共享库。Windows 自带 CRT，Linux 使用 `$ORIGIN`，macOS 使用 `@loader_path`，调整后逐个本地签名；没有 Developer ID 公证。
 - [Skill 交付要求](AgentInterfaces.md)：`tests/verify.ps1 -Package <解压后的 fanshape 目录>` 验收实际包，验收脚本不进入产品。Linux 需 glibc，不支持 musl。
-- Skill 的 `agents/`、`references/`、`assets/`、`scripts/` 来自 `skills/fanshape/`。源码包不含仓库生成的 `bin/`，可指定本地 CLI。仓库中的少量示例副本与 `examples/` 按字节核对；离线版还会补齐其他示例、语法和当前平台运行库。编辑示例时保持两处一致。更新 0.3.x 兼容范围时同步修改入口、版本检查和安装说明。
+- Skill 的 `agents/`、`references/`、`assets/`、`scripts/` 来自 `skills/fanshape/`。源码包不含仓库生成的 `bin/`，可指定本地 CLI。仓库中的少量示例副本与 `examples/` 按字节核对；离线版还会补齐其他示例、语法和当前平台运行库。编辑示例时保持两处一致。更新 0.4.x 兼容范围时同步修改入口、版本检查和安装说明。
 - 运行 `./tests/skill.ps1` 检查仓库技能目录；`./tests/skill.ps1 -Directory target/dist/skills/fanshape -Bundled` 检查发行目录的路径、资源闭合和文件工作流。两者均为离线项目检查，不代替官方 `skills-ref validate <目录>`。
 - 实际运行时清除 SDK 和动态库环境变量，检查 `doctor --json`、全部样例和导出回读、连续文件编辑、失败保护、装配和批量交付。结果写入 `target/acceptance/skill/`。
 

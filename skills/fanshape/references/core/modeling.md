@@ -2,6 +2,23 @@
 
 Keep dimensions, names and comments meaningful. Parameterize the controlling feature first. Use `fanshape spec --topic profiles` or `--topic sketches` for exact signatures; check `requires exactly one of` before combining alternatives. Use semantic selectors such as `edges(from=mounts)` rather than transient IDs. For openings crossing the outer boundary use `cut`.
 
+## Plate lightening
+
+Use `lighten` on one constant-thickness plate with perpendicular sides and line or circular boundaries. Cut through holes and slots first. Leave counterbores, blind pockets and edge finishing for later. Use `fanshape spec --topic features` for workplane axes: coordinates are not relative to the translated part center.
+
+- `lighten(wall=4,tool_r=2,hole_wall=5,ribs=path([(-40,0),(40,0)]),rib_width=4)` reserves the outer rim, inner loops and a connecting rib. `tool_r` is a radius. `hole_wall` defaults to `wall`. Pair one XY line/arc path or a list of paths with the full `rib_width`.
+- Reserve seats or clamp pads with `keep=keepout(circle(5),at=grid(2,2,64,34))` or a list of keepouts. Include all required clearance in the profile. Ribs and keepouts preserve existing material only. Check that they reach the intended areas.
+- The default cuts through from `face=top`. Connect isolated pads to the frame with ribs or use a blind cut such as `depth=4` on a 6 mm plate. Narrow corridors can disappear or split. If no tool fits, review the tool and margins rather than silently reducing a requirement.
+
+Copy the [cross-braced plate](../../assets/examples/lighten-plate.iforge) to a writable directory and run:
+
+```sh
+fanshape eval lighten-plate.iforge --set rib=8 --save wider.iforge --no-overwrite --json
+fanshape inspect wider.iforge --part plate --query '{"kind":"lighten"}' --json
+```
+
+Read `lighten[0].pocket_count` (4) and `reduction_percent` (about 51.52%, down from 55.23% with 6 mm ribs). `count` counts operations. The same reports appear under `validation.plate.lighten` in build and lint results. Each percentage uses the volume just before that operation; do not add them. This is design history, not STEP feature recognition. Check final interfaces and load paths separately; volume savings do not prove strength or machinability.
+
 ## Function-driven geometry
 
 Prefer exact primitives when possible. Otherwise use a pure `let f(t)=...` or `let f(u,v)=...` with scalar inputs, captured numeric parameters and a scalar, XY or XYZ result. Trig uses degrees. Pass the function name, not an array of samples:

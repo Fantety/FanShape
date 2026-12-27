@@ -8,6 +8,7 @@ pub(crate) struct Node<S> {
     key: Value,
     shape: S,
     alignment: Option<Point3>,
+    lighten: Option<k::LightenReport>,
     before: BTreeMap<String, u32>,
     after: BTreeMap<String, u32>,
     subtree: usize,
@@ -22,6 +23,7 @@ pub(crate) struct FeatureCache<'a, S> {
     pub reused: usize,
     pub fits: std::cell::RefCell<Vec<k::FitReport>>,
     pub count: usize,
+    pub lighten: Vec<k::LightenReport>,
     // Actual support-based translations in execution order, including reused
     // operations. Never infer these shifts from the final, possibly rotated box.
     pub alignments: Vec<Point3>,
@@ -36,6 +38,7 @@ impl<'a, S> FeatureCache<'a, S> {
             reused: 0,
             fits: Default::default(),
             count: 0,
+            lighten: vec![],
             alignments: vec![],
             pending_alignment: None,
         }
@@ -88,6 +91,9 @@ impl<K: Kernel> Builder<'_, K> {
             self.cache
                 .alignments
                 .extend(subtree.iter().filter_map(|n| n.alignment));
+            self.cache
+                .lighten
+                .extend(subtree.iter().filter_map(|n| n.lighten.clone()));
             let space = LIMIT - self.cache.nodes.len();
             self.cache.nodes.extend(subtree.iter().take(space).cloned());
             return Ok(node.shape.clone());
@@ -107,6 +113,11 @@ impl<K: Kernel> Builder<'_, K> {
                 key: v.clone(),
                 shape: result.clone(),
                 alignment,
+                lighten: if c.name == "lighten" {
+                    self.cache.lighten.last().cloned()
+                } else {
+                    None
+                },
                 before: before.unwrap_or_default(),
                 after: self.tags.clone(),
                 subtree: self.cache.count - start,

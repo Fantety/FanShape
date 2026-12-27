@@ -1,4 +1,4 @@
-# ForgeScript v0.3
+# ForgeScript v0.4
 
 ForgeScript 是有限、声明式的机械建模语言。它支持受限的纯数学函数，但没有循环、脚本执行、任意文件 I/O、Shell、Python 或动态库加载能力。一个 `.iforge` 文件包含 `param`、`let`、`external`、`part` 声明，可追加 `instance` 和 `mate` 声明；引擎对整个源文件进行确定性求值。
 
@@ -215,7 +215,7 @@ part plate = box(100, 60, 10)
   | hole(d=6.5, depth=through, at=grid(2, 2, 76, 36))
 ```
 
-`add`、`cut`、`intersect`、`move`、`rotate`、`mirror`、`align`、`hole`、`slot`、`pocket`、`shell`、`fillet`、`chamfer` 是管道特征。基础实体和 `extrude`、`revolve`、`sweep`、`loft` 可以作为管道输入或独立表达式。
+`add`、`cut`、`intersect`、`move`、`rotate`、`mirror`、`align`、`hole`、`slot`、`pocket`、`lighten`、`shell`、`fillet`、`chamfer` 是管道特征。基础实体和 `extrude`、`revolve`、`sweep`、`loft` 可以作为管道输入或独立表达式。
 
 ## 基础实体和轮廓
 
@@ -428,6 +428,7 @@ part duct = cyl(12,30,at=(70,0,0)) | shell(wall,open=[top,bottom],side=outward)
 - `hole(d, depth=through|number, at=..., face=top|bottom|front|back|left|right, cbore, cbdepth, csink, angle, tag)`。
 - `slot(length,width,depth=...,at=...,face=...,tag=...)`。
 - `pocket(profile,depth,at=...,face=...,tag=...)`。
+- [`lighten(wall,tool_r,face=top,depth=through,hole_wall=...,ribs=...,rib_width=...,keep=...,tag=...)`](#平板减重)。
 - `fillet(edges,r,tag=...)`、`chamfer(edges,w,tag=...)`。
 
 `hole`、`slot`、`pocket` 表示封闭入口。整个切入截面须在工件对应极值平面上的材料内部，距外轮廓、已有开口和其他入口均须大于 10⁻⁶ mm。相切、共边、越界或与其他开口重叠会失败。`pocket` 和 `revolve` 的轮廓点及圆弧中点使用局部 XY 坐标，Z 偏差在 10⁻⁷ mm 内归零，超出则拒绝。`extrude` 仍可使用共面的三维轮廓。
@@ -437,6 +438,32 @@ part duct = cyl(12,30,at=(70,0,0)) | shell(wall,open=[top,bottom],side=outward)
 - 从 [只读特征查询](Agent.md#机械特征和面邻接)重建时，复合孔用 `diameter` 作 `d`，`recess_diameter` 作 `cbore` 或 `csink`，`recess_depth` 作 `cbdepth`，锪孔的 `angle_deg` 作 `angle`。盲孔 `depth` 用总深度而非 `straight_depth`，贯穿用 `through`。长圆槽用 `slot`，封闭矩形盲槽用 `pocket(rect(...),...)`；先将世界坐标转到目标工作面。`subtype` 是 `inspect` 的过滤字段，不是脚本参数。见[加工镶板](../examples/machined-insert.iforge)。
 - 沉孔台肩和锪孔的过渡深度必须严格小于名义孔深，贯穿孔以工件轴向跨度为上限。刀具延伸量不参与设计尺寸判定。锪孔锥面结束处需过渡到直孔，锥底恰好与局部出口重合时会被拒绝。
 - 如需敞口槽、边缘缺口或切穿壳体的一侧壁，使用显式 `cut`，见 `examples/enclosure.iforge`。
+
+### 平板减重
+
+`lighten` 从当前板件的实际轮廓生成可切削的窗口或盲腔。先加工通孔和贯穿槽，再减重，最后做沉孔、倒角等局部处理。筋与保护区只保留已有材料，不会填孔或增加材料。
+
+```text
+param rib = 4
+part bracket = box(80,50,6)
+  | hole(d=12,tag=bore)
+  | lighten(wall=4,tool_r=2,hole_wall=5,
+            ribs=path([(-40,0),(40,0)]),rib_width=rib,tag=windows)
+  | chamfer(edges(from=windows,rim=top_inner),0.3)
+
+part cover = box(100,60,6)
+  | lighten(wall=4,tool_r=3,depth=4,
+            keep=[keepout(rect(16,10)),keepout(circle(5),at=grid(2,2,64,34))])
+```
+
+- 输入必须是单个等厚实体，沿切削方向各有一个平行端面，侧壁垂直于端面。支持直线、圆弧和整圆边界，包括异形板和贯穿内环。不支持已有盲腔、台阶、斜壁、椭圆或样条边界。`face` 使用与 `pocket` 相同的六个轴向工作面，坐标原点不跟随板件平移；筋和保护区使用该面的局部 `(u,v)`，不接受独立草图坐标系。
+- `wall` 是外缘最小留量，`hole_wall` 是每个内环的最小留量，默认等于 `wall`。`tool_r` 是刀具半径，不是直径。`ribs` 可传单条 `path` 或非空列表；直线和 `arc(mid,end)` 可混用、相交，闭合时须显式回到起点。`rib_width` 为完整筋宽，必须与 `ribs` 同时给出。两种留量、刀具半径和半筋宽均须大于 10⁻⁶ mm。
+- `keep` 可传单个 `keepout(profile,at=...)` 或非空列表。轮廓可用直线和圆弧组成的封闭轮廓、圆、已求解的草图或选定区域。`at` 省略时位于原点，也可用点、点列或阵列。保护范围是轮廓本身与材料的交集，不自动增加 `wall`。需要额外净距时直接放大保护轮廓。
+- 默认 `depth=through`。数值深度从所选端面向内量，必须留下完整底板。贯穿后若孔座或保护区脱离主体，操作失败；用筋连接外框，或改为盲切。可在贯穿减重后再次减重，前提是结果仍满足等厚条件；前次窗口此时作为内环。
+
+计算先把外缘、孔边和筋线的留量各增加一个刀具半径，同时排除保护区及其刀具半径邻域，得到刀心可达区域。再用刀具圆盘扫过这些区域，合并重叠的扫掠范围后切除。过窄通道可能分裂或消失；没有正面积刀心区域时会报错，不自动缩小刀具或留量。单次最多 128 条筋线段、64 个展开后的保护区、192 条入口及保护边、512 条刀心边、128 个型腔，另受总计算预算限制。
+
+见[交叉筋轴承板](../examples/lighten-plate.iforge)与[减重结果查询](Agent.md#减重结果查询)。报告按每一步实际切除的体积计算比例，不代表整件累计减重率、结构强度或完整的加工可行性检查。
 
 ## 定位和阵列
 

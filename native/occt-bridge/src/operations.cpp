@@ -246,6 +246,12 @@ void dispatch(Reply *res, Operation op, const Shape *const *input, size_t n,
       wire.Add(BRepBuilderAPI_MakeEdge(last, start).Edge());
     s = BRepBuilderAPI_MakeFace(wire.Wire(), true).Shape();
     check(BRepCheck_Analyzer(s).IsValid(), "invalid profile");
+  } else if (op == Operation::clearance_prisms) {
+    check(n >= 1 && n <= 65, Status::Budget, "expected stock and up to 64 protected profiles");
+    std::vector<TopoDS_Face> keep;
+    for (size_t i = 1; i < n; ++i)
+      keep.push_back(sectionFace(shape(i).body));
+    s = clearancePrisms(shape(0).body, keep, args, policy);
   } else if (op == Operation::shell) {
     check(n == 1, Status::Feature, "shell expects one operand");
     result = shellSolid(shape(0), args, tag, policy);

@@ -19,7 +19,7 @@ fn segments(
     Ok((point(&points[0])?, segments))
 }
 
-pub(super) struct PlanarRegion<S>(S, pub(super) Option<Frame>);
+pub(super) struct PlanarRegion<S>(pub(super) S, pub(super) Option<Frame>);
 impl<K: Kernel> Builder<'_, K> {
     pub(super) fn place(&self, mut shape: K::Shape, frame: Frame) -> Result<K::Shape> {
         for (axis, angle) in ["x", "y", "z"].into_iter().zip(frame.rotations()) {

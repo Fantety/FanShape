@@ -2,6 +2,8 @@ use super::*;
 use k::geometry::Frame;
 use workplane::Workplane;
 
+mod lighten;
+
 /// Axial faces start at a known extreme. A datum needs evidence of an
 /// outward support on the actual stock, including on a recessed land.
 #[derive(Clone, Copy)]

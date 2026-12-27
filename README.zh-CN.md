@@ -20,13 +20,13 @@
 
 ## 下载
 
-**v0.3.1 离线 Skill** 自带命令行程序、运行库和示例，无需安装其他 CAD 软件。
+**v0.4.0 离线 Skill** 自带命令行程序、运行库和示例，无需安装其他 CAD 软件。见[更新说明](docs/releases/v0.4.0.md)。下方直链在 v0.4.0 发布后生效，发布前可下载[已发布的正式版](https://github.com/Fantety/FanShape/releases/latest)。
 
-[Windows x64 (ZIP)](https://github.com/Fantety/FanShape/releases/download/v0.3.1/FanShape-0.3.1-windows-x64-skill.zip) · [Linux x64 (glibc, tar.gz)](https://github.com/Fantety/FanShape/releases/download/v0.3.1/FanShape-0.3.1-linux-x64-skill.tar.gz) · [macOS Apple Silicon (tar.gz)](https://github.com/Fantety/FanShape/releases/download/v0.3.1/FanShape-0.3.1-macos-arm64-skill.tar.gz) · [macOS Intel (tar.gz)](https://github.com/Fantety/FanShape/releases/download/v0.3.1/FanShape-0.3.1-macos-x64-skill.tar.gz)
+[Windows x64 (ZIP)](https://github.com/Fantety/FanShape/releases/download/v0.4.0/FanShape-0.4.0-windows-x64-skill.zip) · [Linux x64 (glibc, tar.gz)](https://github.com/Fantety/FanShape/releases/download/v0.4.0/FanShape-0.4.0-linux-x64-skill.tar.gz) · [macOS Apple Silicon (tar.gz)](https://github.com/Fantety/FanShape/releases/download/v0.4.0/FanShape-0.4.0-macos-arm64-skill.tar.gz) · [macOS Intel (tar.gz)](https://github.com/Fantety/FanShape/releases/download/v0.4.0/FanShape-0.4.0-macos-x64-skill.tar.gz)
 
-[SHA-256 校验清单](https://github.com/Fantety/FanShape/releases/download/v0.3.1/SHA256SUMS) · [全部版本](https://github.com/Fantety/FanShape/releases)
+[SHA-256 校验清单](https://github.com/Fantety/FanShape/releases/download/v0.4.0/SHA256SUMS) · [全部版本](https://github.com/Fantety/FanShape/releases)
 
-当前源码中的 CLI 会检查 GitHub 正式版并提醒 Agent，不会自动安装。断网不影响建模；如需完全禁用检查，设置 `FANSHAPE_NO_UPDATE_CHECK=1`。详见[版本提醒](docs/Agent.md#版本提醒)。
+v0.4.0 的 CLI 会检查 GitHub 正式版并提醒 Agent，不会自动安装。断网不影响建模；如需完全禁用检查，设置 `FANSHAPE_NO_UPDATE_CHECK=1`。详见[版本提醒](docs/Agent.md#版本提醒)。
 
 ## 第一个模型
 
@@ -53,9 +53,9 @@
 
 ## Skill 指南
 
-**本地零件库（源码版）**：告诉 Agent“为 FanShape 添加 `D:/CAD/Parts` 零件库”。在同一用户配置下，新项目和新对话可直接检索，无需重复提供路径。支持普通目录和 JSONL/CSV，注册不复制模型。见[检索、验证与打包](docs/Agent.md#本地零件库)。
+**本地零件库**：告诉 Agent“为 FanShape 添加 `D:/CAD/Parts` 零件库”。在同一用户配置下，新项目和新对话可直接检索，无需重复提供路径。支持普通目录和 JSONL/CSV，注册不复制模型。见[检索、验证与打包](docs/Agent.md#本地零件库)。
 
-[Skill](skills/fanshape/SKILL.md) 按任务查阅资料。下方的三层指南与新增验证功能尚未包含在 v0.3.1 中。可在 [CI 同步四平台程序](docs/Build.md#仓库-skill-同步)后复制整个 `skills/fanshape/`，保留 `bin/<平台>/` 运行库和可执行权限，或[从源码构建完整 Skill](docs/Build.md#构建)。
+[Skill](skills/fanshape/SKILL.md) 按任务查阅资料。安装仓库版时，可在 [CI 同步四平台程序](docs/Build.md#仓库-skill-同步)后复制整个 `skills/fanshape/`，保留 `bin/<平台>/` 运行库和可执行权限，或[从源码构建完整 Skill](docs/Build.md#构建)。
 
 | 层级 | 适用任务 |
 |---|---|

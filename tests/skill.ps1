@@ -36,7 +36,8 @@ foreach ($file in 'SKILL.md','agents/openai.yaml','references/core/editing.md','
     'references/domains/frc-robotics/index.md','references/domains/enclosures/index.md',
     'assets/studies/port-fit.iforge','assets/studies/roller-gap.iforge',
     'scripts/Publish-Design.ps1','scripts/Resolve-FanShape.ps1','scripts/Convert-SceneToObj.ps1','assets/examples/incremental-base.iforge',
-    'assets/examples/relative_datums.iforge','assets/examples/bound_interfaces.iforge','assets/examples/fixture.iforge','assets/examples/function-spring.iforge') {
+    'assets/examples/relative_datums.iforge','assets/examples/bound_interfaces.iforge','assets/examples/fixture.iforge','assets/examples/function-spring.iforge',
+    'assets/examples/lighten-plate.iforge') {
     if ($file -cnotin $paths) { throw "Missing skill file: $file" }
 }
 $guide = Get-Content -LiteralPath "$root/SKILL.md" -Raw -Encoding UTF8
@@ -92,6 +93,9 @@ while ($frontier.Count) {
         if ($outgoing[$page]) { $next += $outgoing[$page] }
     }
     $frontier = $next
+}
+if (!$seen['assets/examples/lighten-plate.iforge'] -or !$guide.Contains('lighten')) {
+    throw 'Missing plate lightening workflow'
 }
 $catalog = 'references/domains/index.md'
 foreach ($entry in $catalog,'references/engineering/index.md') {
