@@ -160,3 +160,56 @@ fn disjoint_batch_cut_matches_analytic_volume_cold_and_after_edits() {
     assert_eq!(active["parts"], cold["parts"]);
     assert_eq!(active["lint"], true);
 }
+
+#[test]
+fn file_budget_overrides_fields_and_summary_keeps_checks_and_profile() {
+    let root = tempfile::tempdir().unwrap();
+    let run = |policy: &str, src: &str| {
+        fs::write(root.path().join("policy.json"), policy).unwrap();
+        let result = Command::new(EXE)
+            .current_dir(root.path())
+            .env("FANSHAPE_TIMEOUT_MS", "60000")
+            .env("FANSHAPE_MEMORY_MB", "128")
+            .args([
+                "eval",
+                "--code",
+                src,
+                "--summary",
+                "--profile",
+                "--budget",
+                "policy.json",
+                "--json",
+            ])
+            .output()
+            .unwrap();
+        (
+            result.status.code().unwrap(),
+            serde_json::from_slice::<Json>(&result.stdout).unwrap(),
+        )
+    };
+    let src = "part p=box(3,4,5);instance row=place_array(p,linear(1500,(5,0)),fixed=true)";
+    let (exit, r) = run(r#"{"memory_mb":1024}"#, src);
+    assert_eq!(exit, 0, "{r}");
+    assert_eq!(r["part_count"], 1500);
+    assert_eq!(
+        r["profile"]["budget"],
+        json!({"memory_mb":1024,"timeout_ms":60000})
+    );
+    assert_eq!(r["profile"]["unique_geometry"], 1);
+    assert_eq!(r["assembly"]["dof"], 0);
+    assert!(r.get("parts").is_none() && r.get("validation").is_none());
+    for policy in [
+        "[]",
+        r#"{"memory_mb":127}"#,
+        r#"{"typo":42}"#,
+        r#"{"memory_mb":256,"memory_mb":1024}"#,
+    ] {
+        assert_eq!(run(policy, src).0, 2);
+    }
+    let (exit, r) = run("{}", &src.replace("1500", "5000000"));
+    assert_ne!(exit, 0);
+    assert_eq!(r["error"]["code"], "E_BUDGET");
+    assert_eq!(r["error"]["usage"]["stage"], "place_array");
+    assert_eq!(r["error"]["usage"]["budget_bytes"], 64 << 20);
+    assert_eq!(r["state_changed"], false);
+}

@@ -6,6 +6,15 @@
 
 在 Windows x64、PowerShell 7.3+ 下运行 `./scripts/package.ps1`，再执行 `./scripts/benchmark.ps1 -Samples 7`。脚本使用解压后的 `target/dist/skills/fanshape/bin/fanshape.exe`，报告写入 `target/bench/report.json`。`baseline-windows-x64.json` 是旧版历史记录，计时口径不同，不能直接比较。
 
+## 大装配
+
+先 `cargo build --locked --release --offline`，然后用 PowerShell 7.3+ 执行 `./scripts/benchmark-assembly.ps1 -Samples 7`。默认使用工作区 Release CLI；`-Cli` 可改用解压后的程序，`-Budget` 可指向显式 JSON 预算文件。输出保存在 `target/bench/assembly-*/results.json`，同目录保留模型、布局缓存和交付物。`-BuildOnly` 跳过后半段文件交付。
+
+- `repeat-*` 覆盖单定义 100、1000、5000、10000、12000 次独立放置；`fasteners` 是万件带孔垫圈；`distinct` 有 1000 个尺寸不同的定义。`mates` 有 10000 个独立 `ground` 配合，不能代表万条互相耦合的非线性方程。`chain` 是单一连通分量，含一个固定件、100 个活动刚体及 100 条点配合；`modules` 是 100 组各 100 叶的嵌套装配。
+- 每个样本都重新启动 CLI。`wall_*` 含进程启动、读文件、构建、回执和退出，不含 PowerShell 解析 JSON；`build_*` 是工作进程构建计时，两者不相加。P95 取最近秩；7 个样本时即最大值。`max_build_peak_mib` 是各次构建返回前工作进程常驻内存峰值的最大值，不含后续输出，也不是整个进程树的用量。
+- 文件交付另跑一次[万件网格](../examples/large-assembly.iforge)，检查区域和全局干涉候选、BOM、布局、局部网格复用、STEP/BREP 独立摘要匹配和末页、STL 连通分量、PNG、FScene、OBJ 和外部整组导入。另检查超过百万面的垫圈 STL 和超过 32 MiB 的 16000 件 FScene 转 OBJ，建议预留至少 1 GiB 临时磁盘空间。STL 预期为多分量告警，不能把它当作单个水密实体的通过证据。
+- [Windows x64 七次实测](assembly-windows-x64.json)记录本次默认预算的参考数据，已去除本机输出路径。测量期间工作区还有回归测试运行，耗时只作量级参考，不是跨机器性能门槛。规模样本不是件数上限。
+
 ## 文件工作流与计时
 
 - 每次调用都启动新的 CLI，保留操作系统文件缓存。成功建模后用 `--save` 交替保存两个源文件，检查和改参读取上一次成功保存的源。失败不切换文件。`cliNewProcess` 单独计时，不保存源。

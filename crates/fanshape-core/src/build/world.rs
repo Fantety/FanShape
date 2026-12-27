@@ -2,7 +2,7 @@
 //! never a mixture of candidate definitions and previously published poses.
 use super::candidate::Candidate;
 use crate::{Engine, Kernel, Part, Timer, assembly, assets};
-use fanshape_lang::{Design, Error, Result};
+use fanshape_lang::{Design, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -30,7 +30,7 @@ impl<S: Clone> World<S> {
         include_poses: bool,
     ) -> Result<Self> {
         let timer = Timer::start(staged.timing.is_some());
-        let assembly = assembly::Assembly::solve(design, &staged.frames)?;
+        let assembly = assembly::Assembly::solve(design, &staged.frames, engine.assembly.as_ref())?;
         if let Some(t) = &mut staged.timing {
             t.assembly_solve_ms = timer.ms();
         }
@@ -49,11 +49,16 @@ impl<S: Clone> World<S> {
                     && !staged.reused.contains_key(id);
                 let asset = staged.assets.get(id);
                 let group = asset.filter(|a| !a.leaves.contains_key(""));
-                if !staged.assets.is_empty()
-                    && parts.len() + group.map_or(1, |g| g.leaves.len()) > 256
-                {
-                    return Err(Error::new("E_BUDGET", "maximum 256 visible leaves"));
-                }
+                let count = parts
+                    .len()
+                    .saturating_add(group.map_or(1, |g| g.leaves.len()));
+                let b = fanshape_lang::ResourceBudget::current();
+                b.check(
+                    "assembly",
+                    "world tables",
+                    count.saturating_mul(2048),
+                    b.bytes() / 2,
+                )?;
                 let mut insert = |path: String, leaf: assets::Leaf<S>| -> Result<()> {
                     let part = if unchanged {
                         engine.parts[&path].clone()
@@ -108,15 +113,12 @@ impl<S: Clone> World<S> {
         } else {
             for (name, def) in &staged.next {
                 if !design.assets.contains_key(name) {
-                    parts.insert(name.clone(), def.local.clone());
+                    parts.insert(name.clone(), (*def.local).clone());
                     leaves.insert(name.clone(), assets::Leaf::native(name, &def.local));
                 }
             }
             None
         };
-        if !staged.assets.is_empty() && parts.len() > 256 {
-            return Err(Error::new("E_BUDGET", "maximum 256 visible leaves"));
-        }
         Ok(Self {
             assembly,
             summary,

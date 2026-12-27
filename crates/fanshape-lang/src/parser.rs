@@ -104,8 +104,14 @@ fn lex(s: &str) -> Result<Vec<Token<'_>>> {
             line,
             start,
         });
-        if out.len() > 32768 {
-            return Err(Error::parse(line, "token limit exceeded"));
+        if out.len().is_power_of_two() || out.len().is_multiple_of(4096) {
+            let b = ResourceBudget::current();
+            b.check(
+                "parse",
+                "tokens",
+                out.len().saturating_mul(std::mem::size_of::<Token>()),
+                b.bytes() / 16,
+            )?;
         }
     }
     out.push(Token {
@@ -277,9 +283,7 @@ impl<'a> Parser<'a> {
 }
 impl<'a> Parser<'a> {
     fn new(s: &'a str) -> Result<Self> {
-        if s.len() > 1024 * 1024 {
-            return Err(Error::parse(1, "source larger than 1 MiB"));
-        }
+        ResourceBudget::current().check_source(s.len())?;
         Ok(Self {
             tokens: lex(s)?,
             i: 0,

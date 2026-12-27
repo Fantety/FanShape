@@ -354,6 +354,19 @@ pub type ProbeResult = std::result::Result<WallSample, ProbeFailure>;
 pub trait Kernel {
     type Shape: Clone;
     fn make(&self, op: &Op, inputs: &[&Self::Shape], origin: FeatureId) -> Result<Self::Shape>;
+    /// Rigid world occurrence of a checked local shape. A backend may defer its
+    /// native location until an exact world-space operation actually needs it.
+    fn occurrence(&self, local: &Self::Shape, pose: geometry::Frame) -> Result<Self::Shape> {
+        self.make(
+            &Op::Place {
+                origin: pose.origin(),
+                u: pose.u(),
+                v: pose.v(),
+            },
+            &[local],
+            0,
+        )
+    }
     fn analyze(&self, s: &Self::Shape, deep: bool) -> Result<ShapeSummary>;
     fn measure(&self, s: &Self::Shape, deep: bool) -> Result<(ShapeSummary, MeasurementReport)>;
     fn warnings(&self, _s: &Self::Shape) -> Vec<String> {

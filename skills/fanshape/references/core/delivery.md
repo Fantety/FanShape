@@ -36,8 +36,10 @@ fanshape inspect old.step --against changed.iforge --query '{"kind":"export","ma
 - For `interfaces`, use 1–64 distinct IDs. Find a unique world-space source face with `inspect SOURCE --part NAME --query '{"kind":"faces"}' --json`. Use `type` plane or cylinder, `normal` or `axis`, `radius`, `area`, `wires` and/or face centroid `x/y/z` as appropriate, never face numbers. `tolerance` (mm, at least 0.000001) bounds centroid distance and, for cylinders, radius and axis-end differences. Direction, area, wire count and cylinder side also matter. This does not compare complete trimmed boundaries.
 - Require `verified`, `verification_scope=enhanced` and `checks.evidence_match=true`. Inspect `evidence.candidates` for failures and `evidence.pairs` for unique assignments, not `comparison.pairs`. When `unchecked`, refine ambiguous selectors or export and check a smaller selection. A summary pass alone is insufficient. See `spec --topic export` for limits.
 
+For large STEP/BREP files, add `--query '{"kind":"export","offset":0,"limit":32}'` to the `--against` call. This pages member and pair details only; verification still covers the complete selection.
+
 ## Optional PowerShell batch tools
 
 Only when a full review set is requested, run [Publish-Design.ps1](../../scripts/Publish-Design.ps1) with `-Source` paths, a **new** `-Destination`, the resolved absolute `-Cli` path and optional `-EnvelopeMm 110,100,100`. Read each `checks.json`, including STEP, STL and world-axis envelope status. This is not a fit or manufacturing certificate.
 
-[Convert-SceneToObj.ps1](../../scripts/Convert-SceneToObj.ps1) takes `-Scene` (up to 32 MiB) and a **new** `-Destination`. It writes OBJ/MTL groups, triangles, optional corner normals (`vn`) and colors without constraints. Interpret them in mm, Z-up.
+[Convert-SceneToObj.ps1](../../scripts/Convert-SceneToObj.ps1) takes `-Scene`, a **new** `-Destination` and optional `-Cli`. It calls `fanshape obj scene.fscene NEW_DIR --json`, which streams one world-space object at a time. It writes OBJ/MTL groups, triangles, optional corner normals (`vn`) and colors without constraints. Interpret them in mm, Z-up.

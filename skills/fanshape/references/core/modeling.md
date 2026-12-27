@@ -26,6 +26,14 @@ On the [housing](../../assets/examples/bound_interfaces.iforge), use `{"kind":"i
 
 ## Assemblies and clearance
 
+For repeated parts or rigid modules use `instance tiles=place_array(tile,positions=grid(100,100,990,990),fixed=true)` as in the [10,000-instance example](../../assets/examples/large-assembly.iforge). Grid distances are centered spans, not pitch. Members `tiles_1_1`, `tiles_2_1` etc. are independent bodies; use a member in a mate and `--selection tiles` for the set. `linear(n,step)`, `radial(n,r,angle=0)` and XY/XYZ lists number members from `_1`. Optional `frame` transforms offsets; `fixed` defaults to false. Shrinking an array must not leave dangling references.
+
+Use `eval large-assembly.iforge --summary --profile --json` for `part_count`, `profile.unique_geometry` and build costs. Omit `--summary` for per-part validation. `scene`, `assembly` and `bom` support `offset` and `limit`; follow `next_offset`. BOM quantities cover this page of occurrences only. For a local exact collision check use `inspect large-assembly.iforge --query '{"kind":"scene","bounds":[[-496,-496,-2],[-494,-494,2]],"interference":true,"limit":4}' --json`. Candidate pairs cover the entire filtered selection, not just the page. Inspect the pair evidence, not just the candidate count.
+
+When previewing a cached layout use `--summary` to omit object tables. With explicit `preview.center` and `preview.span`, layout can load finer cached meshes for a close-up; check `profile.fine_meshes_loaded`. A layout is never verified geometry.
+
+`doctor --json` reports the worker budget (default 16384 MiB, 1800000 ms per request). An explicit `--budget policy.json` such as `{"memory_mb":8192,"timeout_ms":600000}` overrides the corresponding environment settings. For `E_BUDGET` review `error.usage` when present and narrow the work or adjust the budget. Never assume an unlimited machine.
+
 Once a design contains an instance, all parts are definitions. Inspect solved instance names for world checks. On the [fixture](../../assets/examples/fixture.iforge), build with `eval fixture.iforge --set lift=6 --save lifted.iforge --json`. Inspect the new file with `{"kind":"assembly"}`. Check `pin_b` moved by 6 mm and `pin_a` did not. Check degrees of freedom, joint limits and drift; a deliberate free spin is not necessarily a defect.
 
 Use `{"kind":"interference","a":"base","b":"pin_b"}` for one pose. Zero distance alone cannot distinguish contact from penetration. For motion give explicit `pairs`, examine `first_issue`, `failed_ranges` and unresolved samples. Use `reach` for prescribed rigid travel or `path` for sweep checks. Samples do not prove continuous clearance or change the saved pose. Rebuild the intended pose for delivery.

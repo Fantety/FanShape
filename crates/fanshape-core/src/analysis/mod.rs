@@ -22,6 +22,17 @@ pub(crate) struct Cache {
     samples: OnceCell<structure::Samples>,
 }
 impl Cache {
+    pub(crate) fn topology<K: Kernel>(
+        &self,
+        k: &K,
+        solid: &ValidatedSolid<K::Shape>,
+    ) -> Result<&Topology> {
+        if self.graph.get().is_none() {
+            let graph = k.topology(solid.shape()).map_err(query_error)?;
+            let _ = self.graph.set(graph);
+        }
+        Ok(self.graph.get().unwrap())
+    }
     pub fn query<K: Kernel>(
         &self,
         k: &K,
@@ -36,11 +47,7 @@ impl Cache {
                 "inspection limit: 16384 faces or 32768 edges",
             ));
         }
-        if self.graph.get().is_none() {
-            let graph = k.topology(solid.shape()).map_err(query_error)?;
-            let _ = self.graph.set(graph);
-        }
-        let graph = self.graph.get().unwrap();
+        let graph = self.topology(k, solid)?;
         if !matches!(q, Query::Adjacency { .. })
             && !structure::wall_only(&q)
             && self.features.get().is_none()

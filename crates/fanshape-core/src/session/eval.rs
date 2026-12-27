@@ -9,6 +9,8 @@ pub(super) struct Eval {
     pub(super) rules: Rules,
     #[serde(default)]
     profile: bool,
+    #[serde(default)]
+    summary: bool,
     code: Option<String>,
     patch: Option<String>,
     base_revision: Option<u64>,
@@ -169,6 +171,7 @@ impl<B: Backend> Session<B> {
                     }
                 }
                 let layout = crate::layout::Layout {
+                    summary: args.summary,
                     base,
                     source,
                     dir,
@@ -221,7 +224,42 @@ impl<B: Backend> Session<B> {
             .commit(&mut self.backend, args.profile, edits.is_some())?;
         let profile = report.profile.take();
         let mut reply = match previous {
-            Some(old) => report.project_changes(old, edits, self.revision),
+            Some(old) => {
+                let mut delta = report.project_changes(old, edits, self.revision);
+                if args.summary {
+                    delta["part_count"] = json!(report.parts.len());
+                    for key in ["parts", "validation", "rebuilt", "reused_features"] {
+                        delta.as_object_mut().unwrap().remove(key);
+                    }
+                    if let Some(info) = delta.get_mut("truncated").and_then(Json::as_object_mut) {
+                        info.remove("parts");
+                        info.remove("rebuilt");
+                        if info.is_empty() {
+                            delta.as_object_mut().unwrap().remove("truncated");
+                            delta.as_object_mut().unwrap().remove("more");
+                        }
+                    }
+                    if let Some(a) = delta.get_mut("assembly").and_then(Json::as_object_mut) {
+                        a.remove("changed_instances");
+                    }
+                }
+                delta
+            }
+            // Keep the complete, checked receipt for replay and subsequent queries.
+            // Avoid a second per-occurrence JSON tree for summary-only consumers.
+            None if args.summary => {
+                let mut out = json!({"part_count":report.parts.len(),"valid":report.valid,"params":report.params});
+                if !report.datum_warnings.is_empty() {
+                    out["datum_warnings"] = json!(report.datum_warnings);
+                }
+                if !report.sketch_solve.is_empty() {
+                    out["sketch_solve"] = json!(report.sketch_solve);
+                }
+                if let Some(a) = &report.assembly {
+                    out["assembly"] = json!({"instances":a.instances,"definitions":a.definitions,"dof":a.dof,"drift_dof":a.drift_dof,"redundant":a.redundant});
+                }
+                out
+            }
             None => json!(report),
         };
         if let Some(timing) = profile {

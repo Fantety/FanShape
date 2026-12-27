@@ -331,10 +331,16 @@ mod tests {
             assert!(edit(src, invalid).is_err(), "{invalid}");
         }
         assert!(source_declaration(src, "i").is_err());
-        assert!(edit(src, &"#".repeat(1 << 20)).is_err());
-        assert!(edit(src, &format!("let x=1{}", " ".repeat(1 << 20))).is_err());
-        let big = format!("{src} #{}", "a".repeat((1 << 20) - src.len() - 4));
-        assert!(edit(&big, "param a=1").is_err());
+        crate::ResourceBudget {
+            memory_mb: 64,
+            ..Default::default()
+        }
+        .scoped(|| {
+            assert!(edit(src, &"#".repeat(1 << 20)).is_err());
+            assert!(edit(src, &format!("let x=1{}", " ".repeat(1 << 20))).is_err());
+            let big = format!("{src} #{}", "a".repeat((1 << 20) - src.len() - 4));
+            assert!(edit(&big, "param a=1").is_err());
+        });
     }
     #[test]
     fn maps_candidate_error_and_keeps_pinned_literals() {

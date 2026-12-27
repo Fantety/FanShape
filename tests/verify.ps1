@@ -150,7 +150,7 @@ try {
     $multi = @{
         'clearance-route'=3; 'elliptic-aperture'=2; 'elliptic-fixture'=6; fixture=3
         'function-spring'=3; 'guided-rotor'=8; 'linear-stage'=5; 'locating-unit'=2
-        'paired-units'=5; 'projected-cover'=2; 'travel-window'=3
+        'paired-units'=5; 'projected-cover'=2; 'travel-window'=3; 'large-assembly'=10000
     }
     $edgeLimits = @{
         bracket=@(6,0,1); 'sketch-bracket'=@(6,0,1); 'indexing-lever'=@(0,51,3)
@@ -171,6 +171,19 @@ try {
         foreach ($q in $result.mesh_quality) {
             if ($q.target_mm -ne 0.05 -or $q.triangles -lt 1 -or $q.attempts -notin 1,2,3 -or
                 (!$q.met_target -and !$q.warnings.Count)) { throw "Invalid mesh quality: $base" }
+        }
+        if ($base -eq 'large-assembly') {
+            [IO.File]::WriteAllText((Join-Path $work 'policy.json'), '{"memory_mb":2048,"timeout_ms":120000}')
+            $brief = Invoke-ForgeCheck @('eval',$example.FullName,'--summary','--profile','--budget','policy.json','--out',"$base.fscene")
+            if ($brief.part_count -ne 10000 -or $brief.parts -or $brief.profile.budget.memory_mb -ne 2048 -or
+                $brief.profile.unique_geometry -ne 1 -or $brief.mesh_quality[0].unique_meshes -ne 1) { throw 'Assembly scaling or summary regression' }
+            $q = '{"kind":"scene","limit":1,"interference":true}'
+            if ($windows -and ($PSVersionTable.PSVersion -lt [version]'7.3' -or $PSNativeCommandArgumentPassing -eq 'Legacy')) { $q=$q.Replace('"','\"') }
+            $page = Invoke-ForgeCheck @('inspect',$example.FullName,'--selection','tiles','--query',$q)
+            if ($page.total -ne 10000 -or $page.next_offset -ne 1 -or $page.interference.selected -ne 10000 -or
+                $page.interference.candidate_count -ne 0) { throw 'Assembly page or spatial query mismatch' }
+            $adapter = Invoke-ForgeCheck @('obj',"$base.fscene",'large-obj')
+            if ($adapter.objects -ne 10000 -or $adapter.triangles -ne 120000) { throw 'Large assembly OBJ mismatch' }
         }
         if ($base -eq 'guided-rotor') {
             if ($result.assembly.instances -ne 8 -or $result.assembly.definitions.Count -ne 3 -or

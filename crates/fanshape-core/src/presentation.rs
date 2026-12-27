@@ -1,9 +1,9 @@
 //! Display overrides apply to independent PNG meshes only. The renderer handoff
 //! uses unmodified world triangles, including when both are written together.
-use crate::mesh::MeshTarget;
+use crate::mesh::{MeshTarget, PlacedMesh};
 use crate::{Engine, Kernel, MESH_TOL, MeshQuality, Timer};
 use fanshape_kernel::{
-    CornerNormals, MeshSample, Point3 as P, ShapeSummary, StyledShape, Triangle,
+    CornerNormals, Point3 as P, ShapeSummary, StyledShape, Triangle,
     geometry::{Frame, along, cross, norm, unit},
 };
 use fanshape_lang::{Error, Result, invalid};
@@ -98,6 +98,14 @@ impl Preview {
         }
         Ok(())
     }
+    pub(crate) fn pixel_mm(&self, size: usize, view: &str) -> Option<f64> {
+        let pixels = if self.direction.is_none() && view == "quad" {
+            size / 2
+        } else {
+            size
+        };
+        self.span.map(|span| span / pixels as f64)
+    }
     pub(crate) fn visible(&self, name: &str) -> bool {
         !self.hide.iter().any(|n| crate::assets::matches(name, n))
             && (self.isolate.is_empty()
@@ -160,13 +168,13 @@ impl<K: Kernel> Engine<K> {
     }
 }
 impl Preview {
-    pub(crate) fn displace(&self, items: &[(&str, [u8; 3], P)], meshes: &mut [MeshSample]) {
+    pub(crate) fn displace(&self, items: &[(&str, [u8; 3], P)], meshes: &mut [PlacedMesh]) {
         let offsets = self.displacements(items.iter().map(|p| (p.0, p.2)));
         for (mesh, p) in meshes.iter_mut().zip(items) {
             if let Some(&delta) = offsets.get(p.0) {
-                for point in mesh.triangles.iter_mut().flatten() {
-                    *point = along(*point, delta, 1.);
-                }
+                let pose = mesh.pose;
+                mesh.pose = Frame::new(along(pose.origin(), delta, 1.), pose.u(), pose.v())
+                    .expect("finite display offset");
             }
         }
     }
@@ -174,7 +182,7 @@ impl Preview {
         &self,
         path: &Path,
         items: &[(&str, [u8; 3], P)],
-        meshes: &[MeshSample],
+        meshes: &[PlacedMesh],
         view: &str,
         size: usize,
     ) -> Result<()> {
@@ -184,7 +192,7 @@ impl Preview {
             .zip(items)
             .map(|(mesh, p)| {
                 (
-                    mesh.triangles.as_slice(),
+                    mesh.local.triangles.as_slice(),
                     preview
                         .colors
                         .iter()
@@ -196,7 +204,8 @@ impl Preview {
             })
             .collect::<Vec<_>>();
         let display = Display {
-            normals: meshes.iter().map(|m| m.normals.as_slice()).collect(),
+            poses: meshes.iter().map(|m| m.pose).collect(),
+            normals: meshes.iter().map(|m| m.local.normals.as_slice()).collect(),
             camera: preview.camera()?,
             framing: preview.center.zip(preview.span),
             clip: preview
@@ -234,12 +243,15 @@ impl<K: Kernel> Engine<K> {
         }
         let nested = items.iter().any(|p| p.name.contains('/'));
         let version = if nested { 2 } else { 1 };
+        let selected = crate::assets::selected_paths(items.iter().map(|item| item.name));
         let relationships = json!(
             self.relationships()
                 .into_iter()
-                .filter(|r| r["endpoints"].as_array().unwrap().iter().all(|e| items
+                .filter(|r| r["endpoints"]
+                    .as_array()
+                    .unwrap()
                     .iter()
-                    .any(|p| crate::assets::matches(p.name, e.as_str().unwrap()))))
+                    .all(|e| selected.contains(e.as_str().unwrap())))
                 .collect::<Vec<_>>()
         );
         let timer = Timer::start(mesh_ms.is_some());
@@ -251,13 +263,14 @@ impl<K: Kernel> Engine<K> {
         write!(writer,"{{\"schema\":\"fanshape.render_scene.v{version}\",\"units\":\"mm\",\"handedness\":\"right\",\"up\":\"z\",\"geometry_space\":\"world\",\"mesh_tolerance_mm\":{MESH_TOL},\"relationships\":{relationships},").map_err(error)?;
         if nested {
             let mut groups = self.group_poses();
-            groups.retain(|name, _| items.iter().any(|p| crate::assets::matches(p.name, name)));
+            groups.retain(|name, _| selected.contains(name.as_str()));
             write!(writer, "\"groups_to_world\":{},", json!(groups)).map_err(error)?;
         }
         write!(writer, "\"objects\":[").map_err(error)?;
         // Serialize one occurrence at a time; no full scene JSON tree or mesh IPC.
         for (i, (p, mesh)) in items.iter().zip(meshes).enumerate() {
             let leaf = &self.leaves[p.name];
+            let mesh = mesh.world();
             let object = Object {
                 name: p.name,
                 definition: &leaf.definition,

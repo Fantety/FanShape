@@ -34,26 +34,26 @@ pub fn stl_normal(t: &Triangle) -> Option<P> {
     (dot(n, n) > 0.99999 && dot(n, normal(t)) > 0.).then_some(n)
 }
 pub fn stl(path: &Path, mesh: &[Triangle]) -> io::Result<()> {
-    write_stl(path, mesh.len(), mesh.iter())
+    write_stl(path, mesh.len(), mesh.iter().copied())
 }
 pub fn stl_parts(path: &Path, parts: &[MeshSample]) -> io::Result<()> {
     write_stl(
         path,
         parts.iter().map(|p| p.triangles.len()).sum(),
-        parts.iter().flat_map(|p| &p.triangles),
+        parts.iter().flat_map(|p| p.triangles.iter().copied()),
     )
 }
-fn write_stl<'a>(
+pub fn write_stl(
     path: &Path,
     count: usize,
-    mesh: impl Iterator<Item = &'a Triangle>,
+    mesh: impl Iterator<Item = Triangle>,
 ) -> io::Result<()> {
     let count = u32::try_from(count).map_err(io::Error::other)?;
     let mut w = BufWriter::new(File::create(path)?);
     w.write_all(&[0; 80])?;
     w.write_all(&count.to_le_bytes())?;
     for t in mesh {
-        let n = stl_normal(t).ok_or_else(|| io::Error::other("invalid float32 STL facet"))?;
+        let n = stl_normal(&t).ok_or_else(|| io::Error::other("invalid float32 STL facet"))?;
         for v in n.into_iter().chain(t.iter().flatten().copied()) {
             w.write_all(&(v as f32).to_le_bytes())?
         }
@@ -101,6 +101,7 @@ pub fn color(index: usize) -> [u8; 3] {
 /// Presentation only. Camera direction points from the scene to the viewer.
 #[derive(Default)]
 pub struct Display<'a> {
+    pub poses: Vec<fanshape_kernel::geometry::Frame>,
     /// Independent per-corner surface normals. Empty layers use flat shading.
     pub normals: Vec<&'a [CornerNormals]>,
     pub camera: Option<(P, P)>,
@@ -142,12 +143,23 @@ fn view(
     let project = |p: P| [dot(p, right), dot(p, down), dot(p, dir)];
     let mut lo = [f64::INFINITY; 3];
     let mut hi = [f64::NEG_INFINITY; 3];
-    for p in layers.iter().flat_map(|(mesh, _)| mesh.iter().flatten()) {
-        let p = project(*p);
-        for i in 0..3 {
-            lo[i] = lo[i].min(p[i]);
-            hi[i] = hi[i].max(p[i]);
+    let world = |i: usize, p: P| display.poses.get(i).map_or(p, |pose| pose.transform(p));
+    let mut bounds = Vec::with_capacity(layers.len());
+    for (owner, (mesh, _)) in layers.iter().enumerate() {
+        let mut min = [f64::INFINITY; 3];
+        let mut max = [f64::NEG_INFINITY; 3];
+        for p in mesh.iter().flatten() {
+            let p = project(world(owner, *p));
+            for i in 0..3 {
+                min[i] = min[i].min(p[i]);
+                max[i] = max[i].max(p[i]);
+            }
         }
+        for i in 0..3 {
+            lo[i] = lo[i].min(min[i]);
+            hi[i] = hi[i].max(max[i]);
+        }
+        bounds.push((min, max));
     }
     let w = size * 2;
     let (center, span) = display.framing.map_or_else(
@@ -179,6 +191,10 @@ fn view(
     // an inspection overlay, not multi-layer optical transparency.
     let mut ghost = display.ghost.contains(&true).then(|| buf.clone());
     for (owner, (mesh, _)) in layers.iter().enumerate() {
+        let (min, max) = bounds[owner];
+        if (0..2).any(|i| min[i] > center[i] + span * 0.5 || max[i] < center[i] - span * 0.5) {
+            continue;
+        }
         let target = if display.ghost.get(owner) == Some(&true) {
             ghost.as_mut().unwrap()
         } else {
@@ -189,6 +205,7 @@ fn view(
             return Err(io::Error::other("mesh and normal counts differ"));
         }
         for (index, tri) in mesh.iter().enumerate() {
+            let tri = &tri.map(|p| world(owner, p));
             let clip = display
                 .clip
                 .map(|(normal, d)| tri.map(|p| dot(normal, p) - d));
@@ -203,9 +220,16 @@ fn view(
                 continue;
             }
             let flat = project(normal(tri));
-            let corners = normals
-                .get(index)
-                .map(|ns| ns.map(|n| project(n.map(f64::from))));
+            let corners = normals.get(index).map(|ns| {
+                ns.map(|n| {
+                    project(
+                        display
+                            .poses
+                            .get(owner)
+                            .map_or(n.map(f64::from), |pose| pose.direction(n.map(f64::from))),
+                    )
+                })
+            });
             let range = |i: usize| {
                 a[i].min(b[i]).min(c[i]).floor() as usize
                     ..(a[i].max(b[i]).max(c[i]).ceil() as usize).min(w)

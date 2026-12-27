@@ -2,13 +2,9 @@
 //! from a normal direction or use a trimmed surface centroid as an axis point.
 use crate::{AnalysisMode, Engine, InterfaceQuery, Kernel, Query, diagnostic::query_error};
 use fanshape_kernel::{Face, SurfaceKind, TopologyFace, geometry::Frame};
-use fanshape_lang::{Error, Result};
+use fanshape_lang::Result;
 use serde_json::{Value as Json, json};
 use std::collections::BTreeMap;
-
-// Candidate matching is quadratic. Bound the entire selected scene rather than
-// silently truncating evidence or reporting an uninspected object as empty.
-const MAX_FACES: u64 = 1024;
 
 fn matches<'a>(selector: &Json, faces: &'a [Face]) -> Result<Vec<&'a Face>> {
     let Query::Faces(query) = Query::parse(selector.clone())? else {
@@ -227,22 +223,16 @@ impl<K: Kernel> Engine<K> {
             .collect()
     }
     pub(super) fn scene_inspect(&self, part: Option<&str>, names: &[String]) -> Result<Json> {
-        let face_count: u64 = self
-            .parts
-            .iter()
-            .filter(|(name, _)| names.binary_search(name).is_ok())
-            .map(|(_, p)| u64::from(p.solid.summary().faces))
-            .sum();
-        if face_count > MAX_FACES {
-            return Err(Error::new("E_BUDGET", "scene candidate budget: 1024 faces")
-                .with_suggestion("focus one instance or part using part; inspect features/adjacency in pages for larger solids"));
-        }
-
+        // Match against faces of this definition, not the Cartesian product of the scene.
+        let b = fanshape_lang::ResourceBudget::current();
+        let work = names.iter().fold(0usize, |sum, n| {
+            let faces = self.parts[n].solid.summary().faces as usize;
+            sum.saturating_add(faces.saturating_mul(4096 + faces.saturating_mul(8)))
+        });
+        b.check("scene", "anchor evidence", work, b.bytes() / 4)?;
         let mut objects = BTreeMap::new();
-        for (name, p) in &self.parts {
-            if names.binary_search(name).is_err() {
-                continue;
-            }
+        for name in names {
+            let p = &self.parts[name];
             let s = p.solid.summary();
             let [min, max] = s.bbox;
             let center: [f64; 3] = std::array::from_fn(|i| (min[i] + max[i]) * 0.5);
@@ -252,11 +242,32 @@ impl<K: Kernel> Engine<K> {
                 .and_then(|scene| scene.instances.get(name));
             let leaf = &self.leaves[name];
             let frame = leaf.pose;
-            let topology = self.kernel.topology(p.solid.shape()).map_err(query_error)?;
-            let faces: Vec<_> = topology.faces.iter().map(|f| f.face.clone()).collect();
-            let mut semantic_anchors = Vec::new();
-            for face in &topology.faces {
-                if let Some(anchor) = candidate(face, &faces, false)? {
+            let topology = leaf
+                .local
+                .analysis
+                .topology(self.kernel.as_ref(), &leaf.local.solid)?;
+            let faces = topology
+                .faces
+                .iter()
+                .map(|f| {
+                    let mut face = f.face.clone();
+                    face.centroid = frame.transform(face.centroid);
+                    face.axis = frame.direction(face.axis);
+                    face
+                })
+                .collect::<Vec<_>>();
+            let mut semantic_anchors = vec![];
+            for (f, face) in topology.faces.iter().zip(&faces) {
+                // The selector only uses the face, its axis point and the full list
+                // of face summaries. Do not clone boundary edge lists per copy.
+                let world = TopologyFace {
+                    face: face.clone(),
+                    axis_point: f.axis_point.map(|p| frame.transform(p)),
+                    side: f.side,
+                    axial_range: f.axial_range,
+                    loops: vec![],
+                };
+                if let Some(anchor) = candidate(&world, &faces, false)? {
                     semantic_anchors.push(anchor);
                 }
             }
@@ -303,13 +314,16 @@ impl<K: Kernel> Engine<K> {
                 "datum_align gives a placement seed, not a dynamic assembly constraint"]
         });
         if let Some(scene) = &self.assembly {
-            result["assembly"] = scene.inspect(part.map(|p| p.split('/').next().unwrap()));
+            let roots = crate::assets::selected_paths(names.iter().map(String::as_str));
+            result["assembly"] = scene.inspect_subset(|n| roots.contains(n));
             result["relationships"] = json!(
-                self.scoped_relationships(part)
+                self.scoped_relationships(part.filter(|n| !scene.arrays.contains_key(*n)))
                     .into_iter()
-                    .filter(|r| r["endpoints"].as_array().unwrap().iter().any(|p| names
+                    .filter(|r| r["endpoints"]
+                        .as_array()
+                        .unwrap()
                         .iter()
-                        .any(|name| crate::assets::matches(name, p.as_str().unwrap()))))
+                        .any(|p| roots.contains(p.as_str().unwrap())))
                     .collect::<Vec<_>>()
             );
         }

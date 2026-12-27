@@ -4,7 +4,7 @@ use serde_json::{Value as Json, json};
 
 // Bound the sort and union-find independently of the snapshot byte limit. No
 // allocation depends on an unverified header or on the valence of one edge.
-const MAX_TRIANGLES: usize = 1_000_000;
+
 const NORMAL_TOL: f64 = 1e-3;
 type Vertex = [u32; 3];
 
@@ -103,9 +103,12 @@ pub(super) fn check_stl(bytes: &[u8]) -> Json {
         report["reason"] = json!("STL contains no triangles");
         return report;
     }
-    if count > MAX_TRIANGLES {
+    let max_triangles =
+        (fanshape_lang::ResourceBudget::current().bytes() / 2 / (3 * size_of::<Edge>() + 4))
+            .min(i32::MAX as usize);
+    if count > max_triangles {
         report["status"] = json!("unchecked");
-        report["reason"] = json!(format!("STL analysis budget: {MAX_TRIANGLES} triangles"));
+        report["reason"] = json!(format!("STL analysis budget: {max_triangles} triangles"));
         return report;
     }
     let mut edges = Vec::with_capacity(3 * count);

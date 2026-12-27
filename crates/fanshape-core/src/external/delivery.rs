@@ -1,10 +1,10 @@
 //! Independent delivery checks. Only the immutable snapshot reaches a reader.
 mod evidence;
 mod stl;
-use super::{MIB, Member, Snapshot, asset_error, eligible, pinned_copy};
+use super::{Member, Snapshot, asset_error, eligible, pinned_copy};
 use crate::{Engine, ExportCheck, ExportFormat, ValidatedSolid};
 use fanshape_kernel::{Format, Kernel, ShapeSummary, geometry::sub};
-use fanshape_lang::{Error, Result, invalid};
+use fanshape_lang::{Result, invalid};
 use serde_json::{Value as Json, json};
 use std::{
     fs,
@@ -61,20 +61,42 @@ pub(super) fn check<K: Kernel>(
                 "compare requires an active design or CLI --against SOURCE.iforge",
             ));
         }
-        if targets.len() > 256 {
-            return Err(Error::new(
-                "E_BUDGET",
-                "compare supports up to 256 visible solids",
-            ));
-        }
     }
     evidence::validate(&mut q, &targets)?;
-    let file = pinned_copy(path, expected, 64 * MIB, ext)?;
+    let file = pinned_copy(
+        path,
+        expected,
+        fanshape_lang::ResourceBudget::current().file_bytes(),
+        ext,
+    )?;
     let mut report = match kind {
         ExportFormat::Stl => stl::check_stl(&fs::read(&file.copy).map_err(asset_error)?),
         ExportFormat::Step => exact(engine.kernel.as_ref(), &file, Format::Step, &targets, &q)?,
         ExportFormat::Brep => exact(engine.kernel.as_ref(), &file, Format::Brep, &targets, &q)?,
     };
+    // The evidence decision always covers the entire selection; pagination
+    // applies only to the potentially large per-member and match tables.
+    if q.offset.is_some() || q.limit.is_some() {
+        if kind == ExportFormat::Stl {
+            return Err(invalid("member pagination requires STEP/BREP"));
+        }
+        let page = crate::spatial::Page::new(
+            report["members"].as_array().map_or(0, Vec::len),
+            q.offset,
+            q.limit,
+        );
+        if let Some(rows) = report.get_mut("members").and_then(Json::as_array_mut) {
+            *rows = rows.drain(page.range()).collect();
+        }
+        if let Some(rows) = report
+            .pointer_mut("/comparison/pairs")
+            .and_then(Json::as_array_mut)
+        {
+            let slice = crate::spatial::Page::new(rows.len(), q.offset, q.limit);
+            *rows = rows.drain(slice.range()).collect();
+        }
+        page.annotate(&mut report);
+    }
     report["schema"] = json!("fanshape.export_check.v1");
     report["mode"] = json!("export_check");
     report["format"] = json!(ext);
@@ -186,11 +208,6 @@ fn exact<K: Kernel>(
         report["reason"] = json!("empty or incomplete exchange transfer");
         return Ok(report);
     }
-    if catalog.members > 256 {
-        report["status"] = json!("unchecked");
-        report["reason"] = json!("export check budget: 256 occurrences");
-        return Ok(report);
-    }
     let mut members = Vec::new();
     let mut readback = Vec::new();
     let mut failures = Vec::new();
@@ -245,7 +262,7 @@ fn exact<K: Kernel>(
     }
     report["summary"] = json!({"bbox":[lo,hi],"size":sub(hi,lo),"summed_volume":volume});
     if !targets.is_empty() {
-        let (comparison, candidates) = compare(targets, &members);
+        let (comparison, candidates) = compare(targets, &members)?;
         report["checks"]["source_match"] = comparison["matches"].clone();
         report["comparison"] = comparison;
         if report["checks"]["source_match"] != true {
@@ -283,45 +300,105 @@ fn delta(a: &ShapeSummary, b: &ShapeSummary) -> (f64, f64) {
 // and overlapping tolerance windows both occur in real assemblies.
 fn assign(
     i: usize,
-    candidates: &[Vec<usize>],
+    candidates: &[impl AsRef<[usize]>],
     owners: &mut [Option<usize>],
     seen: &mut [bool],
 ) -> bool {
-    for &j in &candidates[i] {
-        if seen[j] {
-            continue;
-        }
-        seen[j] = true;
-        if owners[j].is_none_or(|old| assign(old, candidates, owners, seen)) {
-            owners[j] = Some(i);
+    // BFS alternating path, without recursion proportional to the part count.
+    let mut queue = std::collections::VecDeque::from([i]);
+    let mut via = std::collections::BTreeMap::new();
+    while let Some(mut row) = queue.pop_front() {
+        for &j in candidates[row].as_ref() {
+            if std::mem::replace(&mut seen[j], true) {
+                continue;
+            }
+            if let Some(old) = owners[j] {
+                via.insert(old, (row, j));
+                queue.push_back(old);
+                continue;
+            }
+            owners[j] = Some(row);
+            while let Some(&(parent, k)) = via.get(&row) {
+                owners[k] = Some(parent);
+                row = parent;
+            }
             return true;
         }
     }
     false
 }
-fn compare<S>(targets: &[Target<'_, S>], members: &[Member]) -> (Json, Vec<Vec<usize>>) {
-    let candidates: Vec<Vec<usize>> = targets
-        .iter()
-        .map(|(_, a)| {
-            members
-                .iter()
-                .enumerate()
-                .filter_map(|(j, b)| {
-                    let (len, vol) = delta(a.summary(), &b.summary);
-                    (len <= LENGTH && vol <= REL_VOLUME).then_some(j)
-                })
-                .collect()
-        })
-        .collect();
+type Candidates = Vec<std::rc::Rc<[usize]>>;
+fn compare<S>(targets: &[Target<'_, S>], members: &[Member]) -> Result<(Json, Candidates)> {
+    use std::{collections::BTreeMap, rc::Rc};
+    // Centroid is a necessary, never sufficient, test. Search neighbouring cells
+    // too, then reapply every original length and volume criterion.
+    let cell = |s: &ShapeSummary| s.centroid.map(|x| (x / (2. * LENGTH)).floor() as i64);
+    let mut cells: BTreeMap<_, Vec<usize>> = BTreeMap::new();
+    for (j, m) in members.iter().enumerate() {
+        cells.entry(cell(&m.summary)).or_default().push(j);
+    }
+    let mut candidates = Candidates::with_capacity(targets.len());
     let mut owners = vec![None; members.len()];
-    for i in 0..targets.len() {
-        assign(i, &candidates, &mut owners, &mut vec![false; members.len()]);
+    let mut buckets: BTreeMap<_, (Rc<[usize]>, usize)> = BTreeMap::new();
+    let mut stored = 0usize;
+    for (i, (_, a)) in targets.iter().enumerate() {
+        let s = a.summary();
+        let key = (
+            s.centroid.map(f64::to_bits),
+            s.size.map(f64::to_bits),
+            s.bbox.map(|p| p.map(f64::to_bits)),
+            s.volume.to_bits(),
+        );
+        let (row, cursor) = buckets.entry(key).or_insert_with(|| {
+            let [x, y, z] = cell(s);
+            let mut row = vec![];
+            for u in x.saturating_sub(1)..=x.saturating_add(1) {
+                for v in y.saturating_sub(1)..=y.saturating_add(1) {
+                    for w in z.saturating_sub(1)..=z.saturating_add(1) {
+                        if let Some(list) = cells.get(&[u, v, w]) {
+                            for &j in list {
+                                let (len, vol) = delta(s, &members[j].summary);
+                                if len <= LENGTH && vol <= REL_VOLUME {
+                                    row.push(j)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            row.sort_unstable();
+            stored = stored.saturating_add(row.len());
+            (Rc::from(row), 0)
+        });
+        let budget = fanshape_lang::ResourceBudget::current();
+        budget.check(
+            "export_check",
+            "candidate edges",
+            stored.saturating_mul(size_of::<usize>()),
+            budget.bytes() / 4,
+        )?;
+        candidates.push(row.clone());
+        while *cursor < row.len() && owners[row[*cursor]].is_some() {
+            *cursor += 1;
+        }
+        if let Some(&j) = row.get(*cursor) {
+            owners[j] = Some(i);
+            *cursor += 1;
+        } else if !row.is_empty() {
+            assign(i, &candidates, &mut owners, &mut vec![false; members.len()]);
+        }
+    }
+    let mut matched = vec![None; targets.len()];
+    for (j, owner) in owners.iter().enumerate() {
+        if let Some(i) = owner {
+            matched[*i] = Some(j);
+        }
     }
     let mut pairs = Vec::new();
     let mut unmatched = Vec::new();
     for (i, &(part, solid)) in targets.iter().enumerate() {
         let a = solid.summary();
-        if let Some(j) = owners.iter().position(|o| *o == Some(i)) {
+        if let Some(j) = matched[i] {
             let b = &members[j];
             let (len, vol) = delta(a, &b.summary);
             pairs.push(json!({"part":part,"member":b.member,"max_length_delta":len,"size_delta":sub(b.summary.size,a.size),
@@ -335,11 +412,11 @@ fn compare<S>(targets: &[Target<'_, S>], members: &[Member]) -> (Json, Vec<Vec<u
         .zip(owners)
         .filter_map(|(m, o)| o.is_none().then_some(m.member))
         .collect();
-    (
+    Ok((
         json!({"matches":unmatched.is_empty() && extra.is_empty(),"expected_solids":targets.len(),"actual_solids":members.len(),
         "length_tolerance":LENGTH,"relative_volume_tolerance":REL_VOLUME,"pairs":pairs,"unmatched":unmatched,"extra_members":extra}),
         candidates,
-    )
+    ))
 }
 
 #[cfg(test)]

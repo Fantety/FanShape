@@ -68,32 +68,65 @@ fn channel() -> io::Result<(File, File)> {
     let client = OpenOptions::new().read(true).write(true).open(name)?;
     Ok((server, client))
 }
+// A logical message ends with an empty chunk. Sequence numbers are scoped to a
+// message; reject truncated, reordered and over-budget messages before dispatch.
+const CHUNK: usize = 256 * 1024;
+struct Chunks<'a> {
+    file: &'a mut File,
+    seq: u32,
+}
+impl Write for Chunks<'_> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let n = buf.len().min(CHUNK);
+        self.file.write_all(&self.seq.to_le_bytes())?;
+        self.file.write_all(&(n as u32).to_le_bytes())?;
+        self.file.write_all(&buf[..n])?;
+        self.seq = self
+            .seq
+            .checked_add(1)
+            .ok_or_else(|| io::Error::other("IPC sequence overflow"))?;
+        Ok(n)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
 fn send<T: serde::Serialize>(file: &mut File, data: &T) -> io::Result<()> {
-    let bytes = serde_json::to_vec(data)?;
-    file.write_all(&(bytes.len() as u32).to_le_bytes())?;
-    file.write_all(&bytes)
+    let mut chunks = Chunks { file, seq: 0 };
+    {
+        let mut writer = io::BufWriter::with_capacity(CHUNK, &mut chunks);
+        serde_json::to_writer(&mut writer, data)?;
+        writer.flush()?;
+    }
+    chunks.write(&[]).map(drop)
 }
 fn read<T: serde::de::DeserializeOwned>(file: &mut File) -> io::Result<T> {
-    let mut header = [0; 4];
-    file.read_exact(&mut header)?;
-    let len = u32::from_le_bytes(header) as usize;
-    if len > 32 * 1024 * 1024 {
-        return Err(io::Error::other("oversized frame"));
+    let mut data = Vec::new();
+    for seq in 0..u32::MAX {
+        let mut header = [0; 8];
+        file.read_exact(&mut header)?;
+        let n = u32::from_le_bytes(header[4..].try_into().unwrap()) as usize;
+        let start = data.len();
+        if header[..4] != seq.to_le_bytes()
+            || n > CHUNK
+            || start.saturating_add(n) > memory_bytes() / 2
+        {
+            return Err(io::Error::other("invalid or oversized IPC chunk"));
+        }
+        if n == 0 {
+            return Ok(serde_json::from_slice(&data)?);
+        }
+        data.try_reserve(n).map_err(io::Error::other)?;
+        data.resize(start + n, 0);
+        file.read_exact(&mut data[start..])?;
     }
-    let mut data = vec![0; len];
-    file.read_exact(&mut data)?;
-    Ok(serde_json::from_slice(&data)?)
+    Err(io::Error::other("IPC sequence overflow"))
 }
 fn fault(e: impl ToString) -> Error {
     Error::new("E_KERNEL", e.to_string())
 }
 fn memory_bytes() -> usize {
-    let mb = std::env::var("FANSHAPE_MEMORY_MB")
-        .ok()
-        .and_then(|m| m.parse::<usize>().ok())
-        .filter(|m| (128..=65536).contains(m))
-        .unwrap_or(2048);
-    mb * 1024 * 1024
+    fanshape_lang::ResourceBudget::current().bytes()
 }
 
 #[cfg(target_os = "linux")]
@@ -182,6 +215,34 @@ fn memory_job() -> io::Result<OwnedHandle> {
         Ok(job)
     }
 }
+#[cfg(windows)]
+fn peak_rss() -> Option<u64> {
+    use windows_sys::Win32::System::{
+        ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS},
+        Threading::GetCurrentProcess,
+    };
+    let mut info = PROCESS_MEMORY_COUNTERS::default();
+    let size = std::mem::size_of_val(&info) as u32;
+    // SAFETY: the current pseudo-handle stays live; info is a sized output record.
+    let ok = unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut info, size) };
+    (ok != 0).then_some(info.PeakWorkingSetSize as u64)
+}
+#[cfg(unix)]
+fn peak_rss() -> Option<u64> {
+    let mut usage = std::mem::MaybeUninit::<libc::rusage>::uninit();
+    // SAFETY: only read the output after getrusage initializes it successfully.
+    let peak = unsafe {
+        if libc::getrusage(libc::RUSAGE_SELF, usage.as_mut_ptr()) != 0 {
+            return None;
+        }
+        usage.assume_init().ru_maxrss as u64
+    };
+    Some(if cfg!(target_os = "macos") {
+        peak
+    } else {
+        peak * 1024
+    })
+}
 pub fn worker() -> io::Result<()> {
     #[cfg(unix)]
     let mut pipe = File::from(io::stdin().as_fd().try_clone_to_owned()?);
@@ -193,10 +254,15 @@ pub fn worker() -> io::Result<()> {
         .map_err(fault)
         .and_then(|_| OcctKernel::new().map(Engine::new).map_err(fault));
     while let Ok(req) = read::<Request>(&mut pipe) {
-        let result = match &mut engine {
+        let mut result = match &mut engine {
             Ok(e) => e.request(req),
             Err(e) => Err(e.clone()),
         };
+        if let Ok(Response::Built(build)) = &mut result
+            && let Some(p) = &mut build.profile
+        {
+            p["worker_build_peak_rss_bytes"] = serde_json::json!(peak_rss());
+        }
         send(&mut pipe, &result)?;
     }
     Ok(())
@@ -214,21 +280,36 @@ impl Process {
         command.creation_flags(0x08000000);
         let child = command
             .arg("__worker")
+            .env(
+                "FANSHAPE_MEMORY_MB",
+                fanshape_lang::ResourceBudget::current()
+                    .memory_mb
+                    .to_string(),
+            )
+            .env(
+                "FANSHAPE_TIMEOUT_MS",
+                fanshape_lang::ResourceBudget::current()
+                    .timeout_ms
+                    .to_string(),
+            )
             .stdin(Stdio::from(client))
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()?;
         let (tx, requests) = mpsc::channel::<Request>();
         let (responses, rx) = mpsc::channel();
+        let budget = fanshape_lang::ResourceBudget::current();
         thread::spawn(move || {
-            for req in requests {
-                let r = send(&mut server, &req)
-                    .and_then(|_| read::<Result<Response>>(&mut server))
-                    .map(|reply| reply.and_then(|r| req.check_response(r)));
-                if responses.send(r).is_err() {
-                    break;
+            budget.scoped(|| {
+                for req in requests {
+                    let r = send(&mut server, &req)
+                        .and_then(|_| read::<Result<Response>>(&mut server))
+                        .map(|reply| reply.and_then(|r| req.check_response(r)));
+                    if responses.send(r).is_err() {
+                        break;
+                    }
                 }
-            }
+            })
         });
         Ok(Self { child, tx, rx })
     }
@@ -255,10 +336,7 @@ pub struct Isolated {
 }
 impl Default for Isolated {
     fn default() -> Self {
-        let ms = std::env::var("FANSHAPE_TIMEOUT_MS")
-            .ok()
-            .and_then(|s| s.parse().ok())
-            .unwrap_or(60_000);
+        let ms = fanshape_lang::ResourceBudget::current().timeout_ms;
         Self::with_timeout(Duration::from_millis(ms))
     }
 }
@@ -317,5 +395,28 @@ impl Backend for Isolated {
             _ => (),
         }
         response
+    }
+}
+
+#[cfg(test)]
+mod chunk_tests {
+    use super::*;
+    use std::io::{Seek, SeekFrom};
+    #[test]
+    fn multiple_messages_and_split_utf8_roundtrip() {
+        let mut file = tempfile::tempfile().unwrap();
+        let msg = "大装配".repeat(CHUNK / 3);
+        send(&mut file, &msg).unwrap();
+        send(&mut file, &42).unwrap();
+        file.rewind().unwrap();
+        assert_eq!(read::<String>(&mut file).unwrap(), msg);
+        assert_eq!(read::<i32>(&mut file).unwrap(), 42);
+        file.seek(SeekFrom::Start((CHUNK + 8) as u64)).unwrap();
+        file.write_all(&0u32.to_le_bytes()).unwrap();
+        file.rewind().unwrap();
+        assert!(read::<String>(&mut file).is_err());
+        file.set_len(12).unwrap();
+        file.rewind().unwrap();
+        assert!(read::<String>(&mut file).is_err());
     }
 }

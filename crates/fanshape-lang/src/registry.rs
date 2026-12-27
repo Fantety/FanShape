@@ -322,6 +322,7 @@ const OPS: &[Operation] = &[
     op!(assets, asset => External; path: Text, member: Num OneOf, sha256: Text, part: Text OneOf, assembly: Flag OneOf),
     op!(assembly, mate_distance => Mate; a: Symbol, b: Symbol, value: Num, pa: Triple Optional, pb: Triple Optional, fa: Datum Optional, fb: Datum Optional),
     op!(assembly, mate_frame => Mate; a: Symbol, b: Symbol, fa: Datum, fb: Datum),
+    op!(assembly, place_array => Instance; part: Symbol, positions: Placement, frame: Datum Optional, fixed: Flag Optional),
     op!(assembly, place => Instance; part: Symbol, at: Triple Optional, axis: Direction Optional, angle: Num Optional, frame: Datum Optional),
     op!(assembly, ground => Mate; a: Symbol),
     op!(assembly, mate_point => Mate; a: Symbol, b: Symbol, pa: Triple Optional, pb: Triple Optional, fa: Datum Optional, fb: Datum Optional),

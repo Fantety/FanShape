@@ -18,6 +18,7 @@ mod query;
 use build::candidate::Candidate;
 use profile::Timer;
 mod scene;
+mod spatial;
 pub use query::{
     Alignment, AnalysisMode, Axis, Compare, CompareObject, DependencyDirection, Drive, ExportCheck,
     ExportComparison, ExportFormat, ExportInterface, FaceQuery, FeatureType, InterfaceQuery,
@@ -56,17 +57,19 @@ struct Definition<S> {
     features: Vec<build::cache::Node<S>>,
     alignments: Vec<fanshape_kernel::Point3>,
     sketches: sketch::Entries,
-    local: Part<S>,
+    local: Rc<Part<S>>,
 }
 #[derive(Clone)]
 struct Part<S> {
     solid: ValidatedSolid<S>,
-    tags: BTreeMap<String, u32>,
+    tags: Rc<BTreeMap<String, u32>>,
     analysis: Rc<analysis::Cache>,
 }
 
 pub mod session;
 pub struct Engine<K: Kernel> {
+    spatial: std::cell::OnceCell<spatial::Index>,
+    shaded: std::cell::RefCell<Option<mesh::Shaded>>,
     kernel: Rc<K>,
     assets: BTreeMap<String, Rc<assets::Resolved<K::Shape>>>,
     leaves: BTreeMap<String, assets::Leaf<K::Shape>>,
@@ -90,6 +93,8 @@ impl<K: Kernel> Engine<K> {
             assets: Default::default(),
             leaves: Default::default(),
             asset_report: Default::default(),
+            spatial: Default::default(),
+            shaded: Default::default(),
             kernel,
             definitions: BTreeMap::new(),
             assembly: None,
@@ -211,7 +216,21 @@ impl<K: Kernel> Engine<K> {
                 if !d.assets.is_empty() {
                     t.assets = Some(loader.profile());
                 }
-                json!(t)
+                let mut data = json!(t);
+                data["occurrences"] = json!(visible.len());
+                data["reused_assembly_components"] =
+                    json!(assembly.as_ref().map_or(0, |s| s.reused_components));
+                data["definitions_built"] = json!(rebuilt.len());
+                data["unique_geometry"] = json!(
+                    leaves
+                        .values()
+                        .map(|l| &l.key)
+                        .collect::<std::collections::BTreeSet<_>>()
+                        .len()
+                );
+                data["placed_occurrences"] =
+                    json!(summary.as_ref().map_or(0, |s| s.changed_instances.len()));
+                data
             }),
             datum_warnings: datum_warnings.clone(),
             valid: true,
@@ -247,6 +266,8 @@ impl<K: Kernel> Engine<K> {
         // No fallible operation after this point. Move the candidate into place
         // in one step, retaining only the kernel and deliberately reused handles.
         *self = Self {
+            spatial: Default::default(),
+            shaded: Default::default(),
             kernel: self.kernel.clone(),
             assets,
             leaves,
@@ -276,22 +297,15 @@ impl<K: Kernel> Engine<K> {
         mut timing: Option<&mut profile::Build>,
     ) -> Result<ValidatedSolid<K::Shape>> {
         let start = Timer::start(timing.is_some());
-        let op = Op::Place {
-            origin: pose.origin(),
-            u: pose.u(),
-            v: pose.v(),
-        };
         let shape = self
             .kernel
-            .make(&op, &[local.shape()], 0)
+            .occurrence(local.shape(), pose)
             .map_err(diagnostic::query_error)?;
         if let Some(t) = &mut timing {
             t.placement_ms += start.ms();
         }
         let validate = Timer::start(timing.is_some());
-        let result =
-            ValidatedSolid::check(self.kernel.as_ref(), shape, local.report().feature_count)
-                .map(|s| s.with_fits(local.report().fits.clone()));
+        let result = local.placed(self.kernel.as_ref(), shape, pose);
         if let Some(t) = timing {
             t.validation_ms += validate.ms();
         }
@@ -312,7 +326,7 @@ impl<K: Kernel> Engine<K> {
                     matches.into_iter(),
                     "inspect kind=assembly and select an instance name, not a part definition",
                 );
-                e.reason = format!("not a visible instance: {name}");
+                e.reason = format!("not a visible instance: {name}").into();
                 e
             } else {
                 invalid(format!("no such part: {name}"))
@@ -368,7 +382,10 @@ impl<K: Kernel> Engine<K> {
                             p.solid.report().feature_count,
                         )?
                         .with_fits(p.solid.report().fits.clone());
-                        if verified.summary() != p.solid.summary() {
+                        if verified.summary() != p.solid.summary()
+                            && (self.assembly.is_none()
+                                || !p.solid.agrees_after_placement(&verified))
+                        {
                             return Err(Error::new(
                                 "E_MEASUREMENT",
                                 "measurement changed since commit",
@@ -418,8 +435,21 @@ impl<K: Kernel> Engine<K> {
                     json!({"space":"part","definition":name,"child":child,"detail":data,"summary":p.solid.summary()}),
                 )
             }
-            Query::Bom { hierarchical } => {
-                self.bom(&self.selection(part, selection)?, hierarchical)
+            Query::Bom {
+                hierarchical,
+                offset,
+                limit,
+            } => {
+                let names = self.selection(part, selection)?;
+                let page = spatial::Page::new(names.len(), offset, limit);
+                let slice = &names[page.range()];
+                let mut result = if slice.is_empty() {
+                    serde_json::json!({"schema":"fanshape.bom.v1","hierarchical":hierarchical,"items":[],"quantity":0})
+                } else {
+                    self.bom(slice, hierarchical)?
+                };
+                page.annotate(&mut result);
+                Ok(result)
             }
             Query::Assets { file: None } => {
                 Ok(json!({"assets":self.asset_report,"interfaces":self.datums}))
@@ -478,7 +508,11 @@ impl<K: Kernel> Engine<K> {
                     .ok_or_else(|| invalid("motion requires an active assembly"))?
                     .motion(self, request)
             }
-            Query::Assembly { expanded } => {
+            Query::Assembly {
+                expanded,
+                offset,
+                limit,
+            } => {
                 let scene = self
                     .assembly
                     .as_ref()
@@ -486,18 +520,58 @@ impl<K: Kernel> Engine<K> {
                 if let Some(n) = part {
                     self.selection(Some(n), &[])?;
                 }
-                let mut output = scene.inspect(part.map(|n| n.split('/').next().unwrap()));
+                let root = part.map(|n| n.split('/').next().unwrap());
+                let mut names = scene
+                    .instances
+                    .keys()
+                    .filter(|n| {
+                        root.is_none_or(|p| {
+                            p == *n
+                                || scene
+                                    .arrays
+                                    .get(p)
+                                    .is_some_and(|a| a.binary_search(n).is_ok())
+                        })
+                    })
+                    .cloned()
+                    .collect::<Vec<_>>();
+                let page = spatial::Page::new(names.len(), offset, limit);
+                names = names[page.range()].to_vec();
+                let selected = |name: &str| {
+                    names
+                        .binary_search_by(|s| s.as_str().cmp(name.split('/').next().unwrap()))
+                        .is_ok()
+                };
+                let mut output = scene.inspect_subset(selected);
+                page.annotate(&mut output);
                 if self.parts.keys().any(|n| n.contains('/')) && expanded != Some(false) {
                     let mut groups = self.group_poses();
                     groups.retain(|name, _| {
-                        part.is_none_or(|p| assets::matches(name, p) || assets::matches(p, name))
+                        selected(name)
+                            && part.is_none_or(|p| {
+                                scene.arrays.contains_key(p)
+                                    || assets::matches(name, p)
+                                    || assets::matches(p, name)
+                            })
                     });
                     output["groups"] = json!(groups);
-                    output["relationships"] = json!(self.scoped_relationships(part));
+                    output["relationships"] = json!(
+                        self.scoped_relationships(part.filter(|p| !scene.arrays.contains_key(*p)))
+                            .into_iter()
+                            .filter(|r| r["endpoints"]
+                                .as_array()
+                                .unwrap()
+                                .iter()
+                                .any(|n| selected(n.as_str().unwrap())))
+                            .collect::<Vec<_>>()
+                    );
                     output["leaves"] = json!(
                         self.leaves
                             .iter()
-                            .filter(|(n, _)| part.is_none_or(|p| assets::matches(n, p)))
+                            .filter(|(n, _)| selected(n)
+                                && part.is_none_or(
+                                    |p| scene.arrays.contains_key(p) || assets::matches(n, p)
+                                ))
                             .map(|(n, l)| (
                                 n,
                                 json!({"definition":l.definition,"pose":l.pose,"source":l.source})
@@ -507,7 +581,24 @@ impl<K: Kernel> Engine<K> {
                 }
                 Ok(output)
             }
-            Query::Scene {} => self.scene_inspect(part, &self.selection(part, selection)?),
+            Query::Scene {
+                bounds,
+                offset,
+                limit,
+                interference,
+            } => {
+                let mut names = self.selection(part, selection)?;
+                if let Some(bounds) = bounds {
+                    self.in_bounds(bounds, &mut names)?;
+                }
+                let page = spatial::Page::new(names.len(), offset, limit);
+                let mut result = self.scene_inspect(part, &names[page.range()])?;
+                page.annotate(&mut result);
+                if interference {
+                    result["interference"] = self.intersections(&names)?;
+                }
+                Ok(result)
+            }
             Query::Distance { a, b } => {
                 if let Some(name) = part {
                     self.part(name)?;
@@ -625,8 +716,17 @@ impl<K: Kernel> Engine<K> {
                 if let Some(ms) = mesh_ms {
                     *ms = timer.ms();
                 }
-                fanshape_render::stl_parts(path, &meshes)
-                    .map_err(|e| Error::new("E_EXPORT", e.to_string()))?;
+                fanshape_render::write_stl(
+                    path,
+                    quality.triangles,
+                    meshes.iter().flat_map(|m| {
+                        m.local
+                            .triangles
+                            .iter()
+                            .map(move |t| t.map(|p| m.pose.transform(p)))
+                    }),
+                )
+                .map_err(|e| Error::new("E_EXPORT", e.to_string()))?;
                 return Ok(Some(quality));
             } else {
                 if items.iter().any(|p| p.name.contains('/')) {

@@ -38,11 +38,10 @@ impl<B: Backend> Session<B> {
             && (part.is_some()
                 || file.is_some()
                 || names.is_empty()
-                || names.len() > 256
                 || !matches!(scope, None | Some(QueryScope::Selection)))
         {
             return Err(invalid(
-                "selection requires 1..256 roots for active summary, lint, scene or bom; omit part",
+                "selection requires nonempty roots for active summary, lint, scene or bom; omit part",
             ));
         }
         let selection = selection.unwrap_or_default();

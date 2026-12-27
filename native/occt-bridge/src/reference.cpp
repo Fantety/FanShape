@@ -15,6 +15,7 @@
 #include <XSControl_TransferReader.hxx>
 #include <XSControl_WorkSession.hxx>
 #include <unordered_map>
+#include <cstdint>
 
 // Keep the occurrence tree separate from the strict, deduplicated solid map.
 // Iterator accumulates parent locations. Never descend into a solid's shells.
@@ -26,11 +27,11 @@ struct Catalog {
   };
   std::vector<Entry> entries;
   std::unordered_map<const TopoDS_TShape *, std::string> names;
-  size_t visited = 0;
+
 
   void collect(const TopoDS_Shape &s, Data &path) {
-    check(++visited <= 16384 && path.size() <= 32,
-          "reference hierarchy exceeds 16384 nodes or 32 levels");
+    check(path.size() <= 32,
+          "reference hierarchy exceeds 32 levels");
     if ((s.ShapeType() == TopAbs_COMPOUND || s.ShapeType() == TopAbs_COMPSOLID) &&
         s.NbChildren()) {
       path.push_back(0);
@@ -41,7 +42,7 @@ struct Catalog {
       path.pop_back();
       return;
     }
-    check(entries.size() < 4096, "reference exceeds 4096 occurrences");
+    check(entries.size() < UINT32_MAX, "reference occurrence index overflow");
     auto name = names.find(s.TShape().get());
     entries.push_back({s, path, name == names.end() ? "" : name->second});
   }
@@ -52,7 +53,7 @@ struct Catalog {
 static void products(STEPControl_Reader &reader, Catalog &catalog) {
   const auto model = reader.StepModel();
   const auto transfer = reader.WS()->TransferReader()->TransientProcess();
-  for (int i = 1; i <= model->NbEntities() && catalog.names.size() < 16384; ++i) {
+  for (int i = 1; i <= model->NbEntities(); ++i) {
     auto def = occ::handle<StepBasic_ProductDefinition>::DownCast(model->Value(i));
     if (def.IsNull() || def->Formation().IsNull())
       continue;

@@ -51,10 +51,15 @@ sketch_op   = "sketch" | "pt" | "segment" | "sarc" | "scircle" | "region"
 section_op  = "ellipse" | "datum" | "datum_relative" | "datum_align" | "datum_plane" | "datum_axis" | "datum_child"
               | "section" | "station" | "path" | "sweep" | "loft" | "surface" ;
 shell_op    = "shell" | "faces" ;
-assembly_op = "place" | "ground" | "mate_point" | "mate_plane" | "mate_axis"
+assembly_op = "place" | "place_array" | "ground" | "mate_point" | "mate_plane" | "mate_axis"
             | "mate_parallel" | "mate_angle" | "mate_offset" | "mate_distance" | "mate_frame" | joint_op ;
 joint_op    = "revolute" | "prismatic" | "cylindrical" | "spherical" | "planar" ;
 (* instance name = place(part,[at],[axis],[angle],[frame])
+   instance root = place_array(part,positions,[frame],[fixed])
+   positions = nonempty list of XY/XYZ offsets, linear(n,step), grid(nx,ny,dx,dy)
+   or radial(n,r,[angle]); grid uses centered spans. Independent members are
+   root_i (grid: root_ix_iy), indexed from 1. fixed defaults to false.
+   The root selects members but is not a rigid body or a mate endpoint.
    mate name = ground(a) or one of:
    mate_point(a,b,[pa],[pb]), mate_plane(a,b,da,db,[pa],[pb],[offset],[flip]),
    mate_axis(a,b,da,db,[pa],[pb],[flip]), mate_parallel(a,b,da,db,[flip]),

@@ -196,7 +196,7 @@ impl<'a, K: Kernel> Builder<'a, K> {
             // A declared part has already passed validation in this candidate.
             // Use definition coordinates, not any instance's placement.
             self.charge(def.cost)?;
-            (def.local.solid.clone(), def.local.tags.clone())
+            (def.local.solid.clone(), (*def.local.tags).clone())
         } else {
             if source.call()?.name == "asset" {
                 return Err(invalid(

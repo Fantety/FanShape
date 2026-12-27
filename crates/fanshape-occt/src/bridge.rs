@@ -152,12 +152,53 @@ impl Drop for Raw {
     }
 }
 #[derive(Clone)]
-pub struct Shape(Rc<Raw>);
+pub struct Shape(Rc<Raw>, Option<Rc<Location>>);
+struct Location {
+    pose: geometry::Frame,
+    located: std::cell::OnceCell<Shape>,
+}
+impl Shape {
+    // A located handle is cached only after the bridge succeeds. Each occurrence
+    // has its own location identity, even at coincident poses. The base stays live.
+    fn ptr(&self, k: &OcctKernel) -> Result<*mut c_void> {
+        let Some(location) = &self.1 else {
+            return Ok(self.0.ptr);
+        };
+        if location.located.get().is_none() {
+            let pose = location.pose;
+            let local = Shape(self.0.clone(), None);
+            let shape = k.make(
+                &Op::Place {
+                    origin: pose.origin(),
+                    u: pose.u(),
+                    v: pose.v(),
+                },
+                &[&local],
+                0,
+            )?;
+            let _ = location.located.set(shape);
+        }
+        Ok(location.located.get().unwrap().0.ptr)
+    }
+}
 pub struct OcctKernel(Rc<Invoke>);
 impl OcctKernel {
     pub fn new() -> Result<Self> {
         static API: OnceLock<Result<Invoke>> = OnceLock::new();
         Ok(Self(Rc::new(API.get_or_init(load).clone()?)))
+    }
+    pub(super) fn located(&self, local: &Shape, pose: geometry::Frame) -> Result<Shape> {
+        if !Rc::ptr_eq(&self.0, &local.0.session) {
+            return Err("foreign session handle".into());
+        }
+        let pose = local.1.as_ref().map_or(pose, |old| pose.compose(old.pose));
+        Ok(Shape(
+            local.0.clone(),
+            Some(Rc::new(Location {
+                pose,
+                located: Default::default(),
+            })),
+        ))
     }
     pub(super) fn call(
         &self,
@@ -173,7 +214,7 @@ impl OcctKernel {
         if v.iter().any(|x| !x.is_finite()) {
             return Err("non-finite geometry".into());
         }
-        let shapes: Vec<_> = input.iter().map(|s| s.0.ptr).collect();
+        let shapes: Vec<_> = input.iter().map(|s| s.ptr(self)).collect::<Result<_>>()?;
         let file = CString::new(
             path.unwrap_or(Path::new(""))
                 .to_str()
@@ -231,11 +272,14 @@ impl OcctKernel {
             }
             warnings.sort();
             warnings.dedup();
-            Shape(Rc::new(Raw {
-                ptr: r.shape,
-                session: self.0.clone(),
-                warnings,
-            }))
+            Shape(
+                Rc::new(Raw {
+                    ptr: r.shape,
+                    session: self.0.clone(),
+                    warnings,
+                }),
+                None,
+            )
         });
         if r.kind
             != (if s.is_some() {

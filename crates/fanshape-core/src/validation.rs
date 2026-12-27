@@ -1,6 +1,7 @@
 use crate::diagnostic::classified;
 use fanshape_kernel::{Kernel, ShapeSummary, ValidationReport};
 use fanshape_lang::Result;
+use std::rc::Rc;
 
 /// Only the commit gate can construct one. No unchecked kernel shape can be
 /// inserted into the part table, including on worker replay or undo.
@@ -8,7 +9,7 @@ use fanshape_lang::Result;
 pub(crate) struct ValidatedSolid<S> {
     shape: S,
     summary: ShapeSummary,
-    report: ValidationReport,
+    report: Rc<ValidationReport>,
 }
 impl<S> ValidatedSolid<S> {
     pub fn check<K: Kernel<Shape = S>>(k: &K, shape: S, feature_count: usize) -> Result<Self> {
@@ -28,11 +29,58 @@ impl<S> ValidatedSolid<S> {
         Ok(Self {
             shape,
             summary,
-            report,
+            report: Rc::new(report),
         })
     }
+    /// Rigid placement preserves validity and integral measures. Only the world
+    /// extent of a rotated solid needs a new exact bounds calculation.
+    pub fn placed<K: Kernel<Shape = S>>(
+        &self,
+        k: &K,
+        shape: S,
+        pose: fanshape_kernel::geometry::Frame,
+    ) -> Result<Self> {
+        let mut summary = self.summary.clone();
+        summary.centroid = pose.transform(summary.centroid);
+        if pose.u() == [1., 0., 0.] && pose.v() == [0., 1., 0.] {
+            summary.bbox = summary.bbox.map(|p| pose.transform(p));
+        } else {
+            let bounds = k
+                .analyze(&shape, false)
+                .map_err(|e| classified("E_INVALID_SOLID", e))?;
+            summary.bbox = bounds.bbox;
+            summary.size = bounds.size;
+        }
+        fanshape_inspect::validate(&summary).map_err(|e| classified("E_INVALID_SOLID", e))?;
+        Ok(Self {
+            shape,
+            summary,
+            report: self.report.clone(),
+        })
+    }
+    /// Re-integrating a located shape need not reproduce the low bits of its
+    /// analytic rigid transform. Topology counts must still match exactly.
+    pub fn agrees_after_placement(&self, other: &Self) -> bool {
+        use fanshape_kernel::TOL;
+        let (a, b) = (&self.summary, &other.summary);
+        if (a.solids, a.faces, a.edges) != (b.solids, b.faces, b.edges) {
+            return false;
+        }
+        let same_measure =
+            |x: f64, y: f64, abs: f64| (x - y).abs() <= abs + TOL.relative * x.max(y);
+        same_measure(a.volume, b.volume, TOL.volume)
+            && same_measure(a.area, b.area, TOL.area)
+            && (0..3).all(|i| {
+                let scale = a.bbox[0][i].abs().max(a.bbox[1][i].abs());
+                let tol = TOL.position(scale);
+                (a.size[i] - b.size[i]).abs() <= tol
+                    && (a.centroid[i] - b.centroid[i]).abs() <= tol
+                    && (a.bbox[0][i] - b.bbox[0][i]).abs() <= tol
+                    && (a.bbox[1][i] - b.bbox[1][i]).abs() <= tol
+            })
+    }
     pub fn with_fits(mut self, fits: Vec<fanshape_kernel::FitReport>) -> Self {
-        self.report.fits = fits;
+        Rc::make_mut(&mut self.report).fits = fits;
         self
     }
     pub fn shape(&self) -> &S {

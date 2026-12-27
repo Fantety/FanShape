@@ -60,12 +60,9 @@ fn no_design() -> Error {
         "eval full code or a .iforge file first; inspect topic=core or an external STEP/BREP file without a design",
     )
 }
-const MAX_SOURCE: usize = 1024 * 1024;
+use fanshape_lang::ResourceBudget;
 fn check_source(text: &str) -> Result<()> {
-    if text.len() > MAX_SOURCE {
-        return Err(invalid("source larger than 1 MiB"));
-    }
-    Ok(())
+    ResourceBudget::current().check_source(text.len())
 }
 fn parse<T: serde::de::DeserializeOwned>(args: Json, hint: &str) -> Result<T> {
     if !args.is_object() {
@@ -86,9 +83,8 @@ fn load_source(p: &Path) -> Result<(String, PathBuf)> {
         ));
     }
     let p = p.canonicalize().map_err(|e| invalid(e.to_string()))?;
-    if fs::metadata(&p).map_err(|e| invalid(e.to_string()))?.len() > MAX_SOURCE as u64 {
-        return Err(invalid("source larger than 1 MiB"));
-    }
+    ResourceBudget::current()
+        .check_source(fs::metadata(&p).map_err(|e| invalid(e.to_string()))?.len() as usize)?;
     Ok((
         fs::read_to_string(&p).map_err(|e| invalid(e.to_string()))?,
         p,

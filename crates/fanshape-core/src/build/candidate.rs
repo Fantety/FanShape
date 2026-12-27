@@ -240,11 +240,11 @@ impl<S: Clone> Candidate<S> {
                     cost,
                     features,
                     alignments,
-                    local: Part {
+                    local: Rc::new(Part {
                         solid,
-                        tags,
+                        tags: Rc::new(tags),
                         analysis: Default::default(),
-                    },
+                    }),
                 })
             };
             if let (Some(t), Some(mut row)) = (timing.as_mut(), row) {

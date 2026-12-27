@@ -19,9 +19,14 @@ const MIB: u64 = 1024 * 1024;
 
 /// Optional evidence only for formats and sizes that can be read back.
 pub(crate) fn delivery_digest(path: &Path) -> Option<String> {
-    snapshot(path, None, 64 * MIB, None)
-        .ok()
-        .map(|(hash, _)| hash)
+    snapshot(
+        path,
+        None,
+        fanshape_lang::ResourceBudget::current().file_bytes(),
+        None,
+    )
+    .ok()
+    .map(|(hash, _)| hash)
 }
 
 pub(crate) fn asset_error(e: impl ToString) -> Error {
@@ -205,13 +210,17 @@ pub(super) fn inspect<K: Kernel>(
         }
         return page(k, path, expected, request);
     }
-    let (file, format) = open(path, expected, 64 * MIB)?;
+    let (file, format) = open(
+        path,
+        expected,
+        fanshape_lang::ResourceBudget::current().file_bytes(),
+    )?;
     let shape = k.read(&file.copy, format).map_err(asset_error)?;
     // Validate the aggregate topology first (no stray shells), but perform
     // deep checks per solid: separate members are allowed to touch.
     let count = k.analyze(&shape, false).map_err(asset_error)?.solids;
-    if !(1..=256).contains(&count) {
-        return Err(asset_error("expected 1..256 solids"));
+    if count == 0 {
+        return Err(asset_error("expected at least one solid"));
     }
     let range = match member {
         Some(i) if i > 0 && i <= count => i..=i,
@@ -290,7 +299,11 @@ impl<S: Clone> Catalog<S> {
         expected: Option<&str>,
         remaining: u64,
     ) -> Result<Self> {
-        let (src, format) = open(path, expected, remaining.min(128 * MIB))?;
+        let (src, format) = open(
+            path,
+            expected,
+            remaining.min(fanshape_lang::ResourceBudget::current().file_bytes()),
+        )?;
         let file = k.read_reference(&src.copy, format).map_err(asset_error)?;
         Ok(Self {
             file,
@@ -313,7 +326,12 @@ impl<S: Clone> Catalog<S> {
             "brep" => Format::Brep,
             _ => return Err(asset_error("invalid snapshot format")),
         };
-        let (digest, bytes) = snapshot(path, None, 128 * MIB, None)?;
+        let (digest, bytes) = snapshot(
+            path,
+            None,
+            fanshape_lang::ResourceBudget::current().file_bytes(),
+            None,
+        )?;
         if digest != expected || bytes == 0 {
             return Err(Error::new(
                 "E_ASSET_CHANGED",
@@ -410,7 +428,12 @@ fn page<K: Kernel>(
             "detail requires a shape query, query.member and verification",
         ));
     }
-    let catalog = Catalog::read(k, path, expected, 128 * MIB)?;
+    let catalog = Catalog::read(
+        k,
+        path,
+        expected,
+        fanshape_lang::ResourceBudget::current().file_bytes(),
+    )?;
     let total = catalog.file.members;
     let (start, end) = match q.member {
         Some(i) if (1..=total).contains(&i) => (i - 1, i),

@@ -13,7 +13,7 @@ pub(super) fn file(shape: Option<Shape>, data: &[f64]) -> Result<ReferenceFile<S
     };
     Ok(ReferenceFile {
         catalog: shape.ok_or("missing reference catalog")?,
-        members: integer(members, 4096)?,
+        members: integer(members, u32::MAX)?,
         roots: integer(roots, u32::MAX)?,
         transferred: integer(transferred, u32::MAX)?,
     })
@@ -52,7 +52,7 @@ pub(super) fn member(shape: Option<Shape>, d: &[f64]) -> Result<ReferenceMember<
         .ok_or("invalid occurrence path")?;
     let path = indices
         .iter()
-        .map(|&i| integer(i, 16384))
+        .map(|&i| integer(i, u32::MAX))
         .collect::<Result<_>>()?;
     let bytes = bytes
         .iter()

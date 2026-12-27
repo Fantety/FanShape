@@ -1,7 +1,8 @@
 //! Left increments rotate a body about its own origin in world coordinates.
 //! Each free body contributes [tx,ty,tz,ωx,ωy,ωz], not Euler coordinates.
+use super::sparse::{DENSE, Rank, Row, cost, step};
 use super::*;
-use crate::numeric::{Basis, RESIDUAL, Row, cost, step};
+use crate::numeric::{Basis, RESIDUAL};
 use fanshape_kernel::geometry::{along, cross, dot, norm, sub};
 use std::{collections::BTreeSet, f64::consts::PI};
 
@@ -14,11 +15,20 @@ impl System<'_> {
     fn equations(&self, m: &Mate, poses: &[Frame], out: &mut Vec<Row>) -> usize {
         let (a, b) = (poses[m.a], poses[m.b]);
         let mut row = |f, dir: Vector3, wa: Vector3, wb: Vector3| {
-            let mut j = vec![0.; self.width];
+            let mut j = Vec::with_capacity(2);
             for (body, sign, angular) in [(m.a, -1., wa), (m.b, 1., wb)] {
                 if let Some(col) = self.columns[body] {
-                    j[col..col + 3].copy_from_slice(&dir.map(|x| sign * x));
-                    j[col + 3..col + 6].copy_from_slice(&angular);
+                    j.push((
+                        col,
+                        [
+                            sign * dir[0],
+                            sign * dir[1],
+                            sign * dir[2],
+                            angular[0],
+                            angular[1],
+                            angular[2],
+                        ],
+                    ));
                 }
             }
             out.push(Row { f, j });
@@ -114,6 +124,88 @@ impl System<'_> {
         Some(next)
     }
     fn iterate(&self, poses: &mut [Frame]) -> usize {
+        if self.width <= DENSE {
+            return self.iterate_connected(poses);
+        }
+        // Fixed bodies (including a floating component's gauge) have no columns.
+        // Two mechanisms attached only to the same support can be solved separately.
+        // Keep the original physical component for residual, rank and DOF evidence.
+        let mut adjacent = vec![Vec::new(); poses.len()];
+        for m in self.mates {
+            if self.columns[m.a].is_some() && self.columns[m.b].is_some() {
+                adjacent[m.a].push(m.b);
+                adjacent[m.b].push(m.a);
+            }
+        }
+        let mut block = vec![None; poses.len()];
+        let mut groups = Vec::new();
+        for (root, col) in self.columns.iter().enumerate() {
+            if col.is_none() || block[root].is_some() {
+                continue;
+            }
+            let id = Some(groups.len());
+            let mut stack = vec![root];
+            block[root] = id;
+            let mut bodies = vec![];
+            while let Some(a) = stack.pop() {
+                bodies.push(a);
+                for &b in &adjacent[a] {
+                    if block[b].is_none() {
+                        block[b] = id;
+                        stack.push(b);
+                    }
+                }
+            }
+            bodies.sort_unstable();
+            groups.push((bodies, Vec::new()));
+        }
+        if groups.len() <= 1 {
+            return self.iterate_connected(poses);
+        }
+        for &m in self.mates {
+            if let Some(i) = block[m.a].or(block[m.b]) {
+                groups[i].1.push(m);
+            }
+        }
+        let mut iterations = 0;
+        for (bodies, edges) in groups {
+            let mut ids = BTreeMap::new();
+            let mut local = vec![];
+            for &i in &bodies {
+                ids.insert(i, local.len());
+                local.push(poses[i]);
+            }
+            let mut endpoint = |i: usize| {
+                *ids.entry(i).or_insert_with(|| {
+                    local.push(poses[i]);
+                    local.len() - 1
+                })
+            };
+            let constraints = edges
+                .into_iter()
+                .map(|m| Mate {
+                    a: endpoint(m.a),
+                    b: endpoint(m.b),
+                    ..m.clone()
+                })
+                .collect::<Vec<_>>();
+            let members = constraints.iter().collect::<Vec<_>>();
+            let columns = (0..local.len())
+                .map(|j| (j < bodies.len()).then_some(6 * j))
+                .collect();
+            let system = System {
+                mates: &members,
+                columns,
+                width: bodies.len() * 6,
+            };
+            iterations += system.iterate_connected(&mut local);
+            for (i, pose) in bodies.into_iter().zip(local) {
+                poses[i] = pose;
+            }
+        }
+        iterations
+    }
+    fn iterate_connected(&self, poses: &mut [Frame]) -> usize {
         let seeds = poses.to_vec();
         let mut iterations = self.descend(poses);
         let mut rows = self.rows(poses);
@@ -148,10 +240,10 @@ impl System<'_> {
         // apart. Project once onto the independent rows, without damping or
         // snapping coordinates. Keep it only if the nonlinear residual falls.
         let before = cost(&rows);
-        if before > 0. && rows.iter().all(|r| r.f.abs() <= RESIDUAL) {
+        if self.width <= DENSE && before > 0. && rows.iter().all(|r| r.f.abs() <= RESIDUAL) {
             let mut basis = Basis::default();
             for (i, row) in rows.into_iter().enumerate() {
-                basis.add(i, row, false);
+                basis.add(i, row.dense(self.width), false);
             }
             let mut delta = vec![0.; self.width];
             for q in basis.vectors {
@@ -175,14 +267,14 @@ impl System<'_> {
         if self.width == 0 {
             return 0;
         }
-        let cols = (0..self.width).collect::<Vec<_>>();
+
         let mut damping = 1e-5;
         let mut rows = self.rows(poses);
         for i in 0..80 {
             if rows.iter().all(|r| r.f.abs() < 1e-11) || damping > 1e12 {
                 return i;
             }
-            if let Some(delta) = step(&rows, &cols, damping)
+            if let Some(delta) = step(&rows, self.width, damping)
                 && let Some(next) = self.apply(poses, &delta)
             {
                 let trial = self.rows(&next);
@@ -276,18 +368,13 @@ pub(super) fn solve(
             width += 6;
         }
     }
-    if width > 96 {
-        return Err(Error::new(
-            "E_BUDGET",
-            "at most 16 moving instances per solve component",
-        ));
-    }
     let system = System {
         mates,
         columns,
         width,
     };
-    for (i, m) in mates.iter().enumerate() {
+    let mut pairs: BTreeMap<_, Vec<&Mate>> = BTreeMap::new();
+    for &m in mates {
         if m.ground() {
             continue;
         }
@@ -306,16 +393,18 @@ pub(super) fn solve(
                 ));
             }
         }
-        if let Some(k) = mates[..i].iter().find(|k| incompatible(m, k)) {
+        let prior = pairs.entry((m.a.min(m.b), m.a.max(m.b))).or_default();
+        if let Some(k) = prior.iter().find(|k| incompatible(m, k)) {
             return Err(m.failure(
                 "E_ASSEMBLY_CONFLICT",
                 &format!("incompatible with {}", k.name),
                 std::iter::once(k.name.clone()),
             ));
         }
+        prior.push(m);
     }
     let iterations = system.iterate(poses);
-    let mut basis = Basis::default();
+    let mut basis = Rank::new(width);
     let mut fixed = BTreeSet::new();
     let mut failed = vec![];
     for (i, m) in mates.iter().enumerate() {
@@ -331,11 +420,11 @@ pub(super) fn solve(
         let rank_gain = if m.ground() {
             if fixed.insert(m.a) { 6 } else { 0 }
         } else {
-            let before = basis.vectors.len();
+            let before = basis.len();
             for row in rows {
-                basis.add(i, row, false);
+                basis.add(i, row)?;
             }
-            basis.vectors.len() - before
+            basis.len() - before
         };
         evidence.insert(
             m.name.clone(),
@@ -369,7 +458,7 @@ pub(super) fn solve(
     Ok(Component {
         bodies: group.to_vec(),
         members: group.iter().map(|&i| names[i].clone()).collect(),
-        dof: width - basis.vectors.len() + drift_dof,
+        dof: width - basis.len() + drift_dof,
         drift_dof,
         iterations,
     })

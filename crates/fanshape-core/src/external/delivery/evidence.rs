@@ -79,11 +79,11 @@ pub(super) fn check<K: Kernel>(
     q: &ExportCheck,
     targets: &[Target<'_, K::Shape>],
     readback: &[ValidatedSolid<K::Shape>],
-    candidates: &[Vec<usize>],
+    candidates: &super::Candidates,
     report: &mut Json,
 ) {
     let rules = q.interfaces.as_deref().unwrap_or_default();
-    let edges: usize = candidates.iter().map(Vec::len).sum();
+    let edges: usize = candidates.iter().map(|r| r.len()).sum();
     let mut readings = 0;
     let mut visits = 0;
     for ((part, source), row) in targets.iter().zip(candidates) {
@@ -110,7 +110,7 @@ pub(super) fn check<K: Kernel>(
     for (i, &(part, a)) in targets.iter().enumerate() {
         let selected: Vec<_> = rules.iter().filter(|r| r.part == part).collect();
         let bindings = (!selected.is_empty()).then(|| interface::bind(k, a, &selected));
-        for &j in &candidates[i] {
+        for &j in candidates[i].iter() {
             let b = &readback[j];
             let mut edge = json!({"part":part,"member":j+1});
             let mut decision = Some(true);

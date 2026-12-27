@@ -37,7 +37,7 @@ pub(super) fn definition<S: Clone>(local: &Part<S>) -> Rc<Definition<S>> {
         features: vec![],
         alignments: vec![],
         sketches: Default::default(),
-        local: local.clone(),
+        local: Rc::new(local.clone()),
     })
 }
 pub(crate) fn identity() -> Frame {
@@ -45,14 +45,14 @@ pub(crate) fn identity() -> Frame {
 }
 #[derive(Clone)]
 pub(super) struct Leaf<S> {
-    pub local: Part<S>,
+    pub local: Rc<Part<S>>,
     pub pose: Frame,
     pub definition: String,
     pub key: String,
     pub source: Json,
 }
 impl<S: Clone> Leaf<S> {
-    pub fn native(name: &str, part: &Part<S>) -> Self {
+    pub fn native(name: &str, part: &Rc<Part<S>>) -> Self {
         Self {
             local: part.clone(),
             pose: identity(),
@@ -119,7 +119,7 @@ impl<'a, K: Kernel> Loader<'a, K> {
             if !self.projects.contains_key(hash) {
                 let source = std::fs::read_to_string(path).map_err(asset_error)?;
                 use sha2::Digest;
-                if source.len() > 1 << 20
+                if source.len() > fanshape_lang::ResourceBudget::current().source_bytes()
                     || &format!("{:x}", sha2::Sha256::digest(source.as_bytes())) != hash
                 {
                     return Err(Error::new("E_ASSET_CHANGED", "invalid project snapshot"));
@@ -209,10 +209,8 @@ impl<'a, K: Kernel> Loader<'a, K> {
                 self.conversion_ms += timer.ms();
             }
             let cat = self.catalogs.get_mut(hash).unwrap();
-            if a.assembly && (cat.file.members > 256 || cat.file.transferred != cat.file.roots) {
-                return Err(asset_error(
-                    "assembly requires all roots and at most 256 leaves",
-                ));
+            if a.assembly && cat.file.transferred != cat.file.roots {
+                return Err(asset_error("assembly requires all roots"));
             }
             report["bytes"] = json!(cat.bytes);
             report["members"] = json!(cat.file.members);
@@ -246,11 +244,11 @@ impl<'a, K: Kernel> Loader<'a, K> {
                     report["summary"] = json!(solid.summary());
                 }
                 let leaf = Leaf {
-                    local: Part {
+                    local: Rc::new(Part {
                         solid,
                         tags: Default::default(),
                         analysis: Default::default(),
-                    },
+                    }),
                     pose: identity(),
                     definition: format!("member_{i}"),
                     key: format!("{}:{hash}:{i}", a.format()),
@@ -279,6 +277,19 @@ impl<'a, K: Kernel> Loader<'a, K> {
         Ok(data)
     }
 }
+/// All exact paths and their ancestors. Prefixes must end at a path separator,
+/// so selecting a_10 never selects a_1 or an unrelated sibling.
+pub(super) fn selected_paths<'a>(
+    names: impl Iterator<Item = &'a str>,
+) -> std::collections::BTreeSet<&'a str> {
+    names
+        .flat_map(|name| {
+            name.match_indices('/')
+                .map(|(i, _)| &name[..i])
+                .chain(std::iter::once(name))
+        })
+        .collect()
+}
 pub(crate) fn matches(path: &str, root: &str) -> bool {
     path == root || path.strip_prefix(root).is_some_and(|s| s.starts_with('/'))
 }
@@ -293,8 +304,8 @@ impl<K: Kernel> Engine<K> {
                 .assets
                 .get(name)
                 .and_then(|a| a.leaves.get(path))
-                .map(|l| &l.local),
-            None => self.definitions.get(name).map(|d| &d.local),
+                .map(|l| l.local.as_ref()),
+            None => self.definitions.get(name).map(|d| d.local.as_ref()),
         };
         item.ok_or_else(|| {
             Error::new(
@@ -383,18 +394,36 @@ impl<K: Kernel> Engine<K> {
         part: Option<&str>,
         selection: &[String],
     ) -> Result<Vec<String>> {
-        if selection.len() > 256 {
-            return Err(invalid("selection exceeds 256 entries"));
-        }
         if part.is_some() && !selection.is_empty() {
             return Err(invalid("part and selection are mutually exclusive"));
         }
         let mut result = std::collections::BTreeSet::new();
         for root in part.into_iter().chain(selection.iter().map(String::as_str)) {
-            if !self.parts.keys().any(|n| matches(n, root)) {
-                self.part(root)?;
+            let roots = self.assembly.as_ref().and_then(|a| a.arrays.get(root));
+            for name in roots
+                .into_iter()
+                .flatten()
+                .map(String::as_str)
+                .chain(roots.is_none().then_some(root))
+            {
+                if self.parts.contains_key(name) {
+                    result.insert(name.to_owned());
+                    continue;
+                }
+                let prefix = format!("{name}/");
+                let mut found = false;
+                for (path, _) in self
+                    .parts
+                    .range(prefix.clone()..)
+                    .take_while(|(s, _)| s.starts_with(&prefix))
+                {
+                    found = true;
+                    result.insert(path.clone());
+                }
+                if !found {
+                    self.part(name)?;
+                }
             }
-            result.extend(self.parts.keys().filter(|n| matches(n, root)).cloned());
         }
         Ok(if result.is_empty() {
             self.parts.keys().cloned().collect()

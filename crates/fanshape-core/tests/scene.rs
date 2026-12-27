@@ -150,7 +150,7 @@ fn scene_rebuild_failure_and_rollback_preserve_revision_evidence() {
 }
 
 #[test]
-fn scene_budget_is_explicit_and_can_be_recovered_by_focusing() {
+fn scene_paging_and_full_scene_cross_former_face_budget() {
     let mut e = engine();
     let mut code = String::from("part block=box(40,20,10)|hole(d=3,at=[(-10,0),(0,0),(10,0)]);\n");
     for i in 0..114 {
@@ -161,10 +161,17 @@ fn scene_budget_is_explicit_and_can_be_recovered_by_focusing() {
     }
     code.push_str("let top_face=datum_plane(block,faces(normal=z))");
     e.rebuild(code).unwrap();
-    let error = e
-        .inspect(None, false, Some(&json!({"kind":"scene"})))
-        .unwrap_err();
-    assert_eq!(error.code, "E_BUDGET");
+    let page = e
+        .inspect(
+            None,
+            false,
+            Some(&json!({"kind":"scene","limit":2,"offset":1})),
+        )
+        .unwrap();
+    assert_eq!(page["total"], 114);
+    assert_eq!(page["objects"].as_object().unwrap().len(), 2);
+    let full = scene(&e, None);
+    assert_eq!(full["objects"].as_object().unwrap().len(), 114);
     let direct = e
         .inspect(None, false, Some(&json!({"kind":"datums"})))
         .unwrap();

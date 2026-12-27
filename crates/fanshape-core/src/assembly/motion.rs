@@ -83,14 +83,19 @@ impl Assembly {
         let names = self.instances.keys().cloned().collect::<Vec<_>>();
         let all = engine.parts.keys().cloned().collect::<Vec<_>>();
         let selected = q.instances.as_ref().unwrap_or(&all);
-        if selected.len() > 1024 / q.steps || q.pairs.len() > 128 / q.steps {
-            return Err(Error::new(
-                "E_BUDGET",
-                "motion allows 1024 returned poses and 128 pair checks total",
-            )
-            .with_suggestion(
-                "reduce steps or split instances and pairs across queries; see topic=motion",
-            ));
+        let budget = fanshape_lang::ResourceBudget::current();
+        budget.check(
+            "motion",
+            "pose output",
+            selected.len().saturating_mul(q.steps).saturating_mul(2048),
+            budget.bytes() / 4,
+        )?;
+        if q.pairs.len() > 128 / q.steps {
+            return Err(
+                Error::new("E_BUDGET", "motion allows 128 pair checks total").with_suggestion(
+                    "reduce steps or split instances and pairs across queries; see topic=motion",
+                ),
+            );
         }
         if selected.is_empty() || selected.iter().collect::<BTreeSet<_>>().len() != selected.len() {
             return Err(invalid("expected distinct, nonempty motion instances"));
@@ -163,44 +168,44 @@ impl Assembly {
             }
             let mut poses = last.clone();
             let mut frame = json!({"index":index,"time":time,"values":values});
-            let (state, issue) = match Self::resolve(&groups, &mates, &grounded, &names, &mut poses)
-            {
-                Err(e) => {
-                    frame["error"] = json!(e);
-                    query::add_sample(&mut failures, index);
-                    ("failed", true)
-                }
-                Ok((components, _)) => {
-                    frame["dof"] =
-                        json!(unchanged_dof + components.iter().map(|c| c.dof).sum::<usize>());
-                    frame["poses"] = json!(
-                        selected
-                            .iter()
-                            .map(|n| {
-                                let root = &self.instances[n.split('/').next().unwrap()];
-                                let pose = poses[indices[n]];
-                                (
-                                    n,
-                                    if n.contains('/') {
-                                        pose.compose(
-                                            root.pose.inverse().compose(engine.leaves[n].pose),
-                                        )
-                                    } else {
-                                        pose
-                                    },
-                                )
-                            })
-                            .collect::<BTreeMap<_, _>>()
-                    );
-                    let (state, checks) = self.check_pairs(engine, &q.pairs, &poses, &indices);
-                    frame["interference"] = json!(checks);
-                    last = poses;
-                    (
-                        state.map_or("unchecked", State::label),
-                        matches!(state, Some(State::Uncertain | State::Penetrating)),
-                    )
-                }
-            };
+            let (state, issue) =
+                match Self::resolve(&groups, &mates, &grounded, &names, &mut poses, None) {
+                    Err(e) => {
+                        frame["error"] = json!(e);
+                        query::add_sample(&mut failures, index);
+                        ("failed", true)
+                    }
+                    Ok((components, _, _)) => {
+                        frame["dof"] =
+                            json!(unchanged_dof + components.iter().map(|c| c.dof).sum::<usize>());
+                        frame["poses"] = json!(
+                            selected
+                                .iter()
+                                .map(|n| {
+                                    let root = &self.instances[n.split('/').next().unwrap()];
+                                    let pose = poses[indices[n]];
+                                    (
+                                        n,
+                                        if n.contains('/') {
+                                            pose.compose(
+                                                root.pose.inverse().compose(engine.leaves[n].pose),
+                                            )
+                                        } else {
+                                            pose
+                                        },
+                                    )
+                                })
+                                .collect::<BTreeMap<_, _>>()
+                        );
+                        let (state, checks) = self.check_pairs(engine, &q.pairs, &poses, &indices);
+                        frame["interference"] = json!(checks);
+                        last = poses;
+                        (
+                            state.map_or("unchecked", State::label),
+                            matches!(state, Some(State::Uncertain | State::Penetrating)),
+                        )
+                    }
+                };
             frame["state"] = json!(state);
             *counts.entry(state.into()).or_default() += 1;
             if issue && first_issue.is_none() {

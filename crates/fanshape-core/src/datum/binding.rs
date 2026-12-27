@@ -109,8 +109,7 @@ impl Surfaces {
                 }),
                 hint,
             );
-            e.reason
-                .push_str(&format!("; definition-space selector: {}", json!(rule)));
+            e.reason = format!("{}; definition-space selector: {}", e.reason, json!(rule)).into();
             return Err(e);
         };
         Ok(Selected { face, rule, axis })

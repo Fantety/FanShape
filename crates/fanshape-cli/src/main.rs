@@ -1,4 +1,5 @@
 mod isolation;
+mod obj;
 use clap::{Parser, Subcommand};
 use fanshape_core::{
     Query, QueryScope,
@@ -19,11 +20,21 @@ use std::{
     about = "Parametric B-Rep CAD for agents. Run `fanshape spec` for capabilities and syntax."
 )]
 struct Cli {
+    /// Optional JSON resource policy (memory_mb and/or timeout_ms), overriding the environment.
+    #[arg(long, global = true)]
+    budget: Option<PathBuf>,
     #[command(subcommand)]
     command: Command,
 }
 #[derive(Subcommand, Debug)]
 enum Command {
+    /// Stream a world-space .fscene into a new OBJ/MTL directory (no geometry rebuild).
+    Obj {
+        scene: PathBuf,
+        destination: PathBuf,
+        #[arg(long)]
+        json: bool,
+    },
     /// Probe the isolated CAD kernel and verify STEP/BREP round trips.
     Doctor {
         /// Print a machine-readable runtime report.
@@ -169,6 +180,9 @@ struct EvalArgs {
     /// Include build, feature and output timings in JSON.
     #[arg(long, requires = "json")]
     profile: bool,
+    /// Omit per-occurrence build tables in the JSON receipt; checks and exports still run in full.
+    #[arg(long, requires = "json")]
+    summary: bool,
     /// Print full-precision JSON including validation, exports and any failures.
     #[arg(long)]
     json: bool,
@@ -194,6 +208,7 @@ impl EvalArgs {
             preview,
             size,
             profile,
+            summary,
             part,
             json,
         } = self;
@@ -229,7 +244,7 @@ impl EvalArgs {
         {
             let mut text = String::new();
             io::stdin()
-                .take(1048577)
+                .take(fanshape_lang::ResourceBudget::current().source_bytes() as u64 + 1)
                 .read_to_string(&mut text)
                 .map_err(|e| e.to_string())?;
             code = Some(text);
@@ -245,12 +260,12 @@ impl EvalArgs {
             out.push(p);
         }
         let mut request = json!({
-            "selection":(!selection.is_empty()).then_some(selection), "out":out, "profile":profile, "no_overwrite":no_overwrite,
+            "selection":(!selection.is_empty()).then_some(selection), "out":out, "profile":profile, "summary":summary, "no_overwrite":no_overwrite,
             "view":view, "preview":preview, "size":size, "part":part
         });
         if let Some(fragment) = patch {
             // Load once, with no outputs. Only this invocation owns this revision.
-            let loaded = session.call("eval", json!({"file":source}));
+            let loaded = session.call("eval", json!({"file":source,"summary":true}));
             if loaded.get("error").is_some() {
                 return Ok((loaded, json));
             }
@@ -310,9 +325,22 @@ fn run(cmd: Command) -> Result<Option<(Value, bool)>, String> {
     let mut session = Session::new(Isolated::default());
     let (r, machine) = match cmd {
         Command::Worker => {
-            isolation::worker().map_err(|e| e.to_string())?;
+            // Keep the bounded parser depth independent of the platform main stack.
+            let budget = fanshape_lang::ResourceBudget::current();
+            std::thread::Builder::new()
+                .name("cad-worker".into())
+                .stack_size(16 << 20)
+                .spawn(move || budget.scoped(isolation::worker))
+                .map_err(|e| e.to_string())?
+                .join()
+                .map_err(|_| "worker panic")?
+                .map_err(|e| e.to_string())?;
             return Ok(None);
         }
+        Command::Obj { scene, destination, json } => (
+            obj::convert(&scene, &destination).map_err(|e| e.to_string())?,
+            json,
+        ),
         Command::Doctor { json } => {
             use fanshape_core::session::{Backend, Request};
             let report = match Isolated::default()
@@ -329,6 +357,7 @@ fn run(cmd: Command) -> Result<Option<(Value, bool)>, String> {
                     };
                     probe["platform"] = json!(format!("{}-{arch}", std::env::consts::OS));
                     probe["isolated"] = json!(true);
+                    probe["budget"] = json!(fanshape_lang::ResourceBudget::current());
                     probe
                 }
                 Err(e) => json!({"ok":false,"error":e}),
@@ -382,7 +411,7 @@ fn run(cmd: Command) -> Result<Option<(Value, bool)>, String> {
                 } else {
                     json!({"selection":selection})
                 };
-                let built = session.call("eval", json!({"file":against}));
+                let built = session.call("eval", json!({"file":against,"summary":true}));
                 if built.get("error").is_some() {
                     return Ok(Some((built, json)));
                 }
@@ -446,7 +475,7 @@ fn run(cmd: Command) -> Result<Option<(Value, bool)>, String> {
                     )));
                 }
             }
-            let r = session.call("eval", json!({"file":source}));
+            let r = session.call("eval", json!({"file":source,"summary":true}));
             if r.get("error").is_some() {
                 (r, json)
             } else {
@@ -460,7 +489,7 @@ fn run(cmd: Command) -> Result<Option<(Value, bool)>, String> {
             }
         }
         Command::Lint { source, part, json } => {
-            let r = session.call("eval", json!({"file":source}));
+            let r = session.call("eval", json!({"file":source,"summary":true}));
             if r.get("error").is_some() {
                 (r, json)
             } else {
@@ -496,6 +525,31 @@ fn run(cmd: Command) -> Result<Option<(Value, bool)>, String> {
     };
     Ok(Some((r, machine)))
 }
+fn policy(path: Option<&std::path::Path>) -> Result<fanshape_lang::ResourceBudget, String> {
+    let mut b = fanshape_lang::ResourceBudget::default();
+    b.memory_mb = std::env::var("FANSHAPE_MEMORY_MB")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .filter(|n| (128..=65536).contains(n))
+        .unwrap_or(b.memory_mb);
+    b.timeout_ms = std::env::var("FANSHAPE_TIMEOUT_MS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(b.timeout_ms);
+    if let Some(path) = path {
+        let mut object = json!(b);
+        let data = std::fs::read(path).map_err(|e| format!("--budget: {e}"))?;
+        let v = parse_json(&data).map_err(|e| format!("--budget: {e:?}"))?;
+        for (k, v) in v.as_object().ok_or("--budget expects an object")? {
+            object[k] = v.clone()
+        }
+        b = serde_json::from_value(object).map_err(|e| format!("--budget: {e}"))?;
+        if !(128..=65536).contains(&b.memory_mb) {
+            return Err("--budget memory_mb must be 128..65536".into());
+        }
+    }
+    Ok(b)
+}
 fn main() -> ExitCode {
     let wants_json = std::env::args_os().any(|s| s == "--json");
     let input_error = |reason: String| {
@@ -514,7 +568,11 @@ fn main() -> ExitCode {
         Err(e) if wants_json && e.use_stderr() => return input_error(e.to_string()),
         Err(e) => e.exit(),
     };
-    let (mut result, json) = match run(cli.command) {
+    let budget = match policy(cli.budget.as_deref()) {
+        Ok(b) => b,
+        Err(e) => return input_error(e),
+    };
+    let (mut result, json) = match budget.scoped(|| run(cli.command)) {
         Ok(None) => return ExitCode::SUCCESS,
         Ok(Some(pair)) => pair,
         Err(e) => return input_error(e),
@@ -527,6 +585,9 @@ fn main() -> ExitCode {
         result["error"]["suggestion"] = json!(
             "check exports and failures; retry failed paths only, using the saved .iforge revision or the same inputs and --set overrides in a new CLI call"
         );
+    }
+    if result["profile"].is_object() {
+        result["profile"]["budget"] = json!(budget);
     }
     let code = result["error"]["code"].as_str();
     if json {

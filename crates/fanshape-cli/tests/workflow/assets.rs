@@ -607,3 +607,27 @@ fn two_levels_of_rotated_projects_preserve_leaf_pose_in_step_and_motion() {
     let after = ok(&mut m, "eval", json!({"file":"complete/main.iforge"}));
     assert_eq!(after["parts"], built["parts"]);
 }
+
+#[test]
+fn layout_chooses_one_cached_lod_per_definition_from_the_camera_scale() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut m = TestSession::new(dir.path());
+    let code = "part ball=sphere(11);instance balls=place_array(ball,linear(2,(30,0)),fixed=true)";
+    ok(
+        &mut m,
+        "eval",
+        json!({"code":code,"cache":"lod","out":["design.iforge"]}),
+    );
+    for (span, expected) in [(2000, 0), (40, 1)] {
+        let zoom = ok(
+            &mut m,
+            "eval",
+            json!({"file":"design.iforge","cache":"lod","mode":"layout","summary":true,"preview":{"center":[0,0,0],"span":span},"out":[format!("zoom{span}.png")]}),
+        );
+        assert_eq!(zoom["part_count"], 2);
+        assert!(zoom.get("objects").is_none());
+        assert_eq!(zoom["profile"]["fine_meshes_loaded"], expected);
+        assert_eq!(zoom["profile"]["meshes_loaded"], 1);
+        assert_eq!(zoom["verified"], false);
+    }
+}

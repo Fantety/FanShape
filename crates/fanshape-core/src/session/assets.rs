@@ -86,13 +86,13 @@ impl Pins {
             source.to_owned(),
             BTreeSet::new(),
         )];
+        // Repeated references share file bytes, but not paths, queue entries or parse work.
+        let budget = ResourceBudget::current();
+        let mut expanded = 0usize;
         while let Some((prefix, dir, text, chain)) = pending.pop() {
             for (name, a) in assets(&text)? {
-                if chain.len() >= 16 || pins.targets.len() >= 512 {
-                    return Err(Error::new(
-                        "E_BUDGET",
-                        "project exceeds 16 levels or 512 references",
-                    ));
+                if chain.len() >= 16 {
+                    return Err(Error::new("E_BUDGET", "project exceeds 16 levels"));
                 }
                 let id = format!("{prefix}{name}");
                 let path = dir.join(&a.path);
@@ -138,9 +138,9 @@ impl Pins {
                     b.clone()
                 } else {
                     let cap = if a.format() == "iforge" {
-                        MAX_SOURCE as u64
+                        ResourceBudget::current().source_bytes() as u64
                     } else {
-                        128 << 20
+                        ResourceBudget::current().file_bytes()
                     };
                     refreshed.insert(target.clone());
                     let b = crate::external::pinned_copy_profile(
@@ -157,8 +157,10 @@ impl Pins {
                         .or_else(|| prior.and_then(|p| p.pins.blobs.get(&a.sha256).cloned()))
                         .unwrap_or_else(|| Arc::new(b))
                 };
-                if blob.bytes > MAX_SOURCE as u64 && a.format() == "iforge" {
-                    return Err(invalid("child source larger than 1 MiB"));
+                if blob.bytes > ResourceBudget::current().source_bytes() as u64
+                    && a.format() == "iforge"
+                {
+                    return Err(invalid("child source larger than source budget"));
                 }
                 if blob.copy.extension().is_none_or(|x| x != a.format()) {
                     return Err(invalid("conflicting formats for the same bytes"));
@@ -166,9 +168,22 @@ impl Pins {
                 if pins.blobs.insert(a.sha256.clone(), blob.clone()).is_none() {
                     pins.bytes += blob.bytes;
                 }
-                if pins.bytes > 512 << 20 {
-                    return Err(Error::new("E_BUDGET", "project exceeds 512 MiB"));
+                if pins.bytes > ResourceBudget::current().bytes() as u64 / 2 {
+                    return Err(Error::new(
+                        "E_BUDGET",
+                        "project exceeds dependency byte budget",
+                    ));
                 }
+                expanded = expanded.saturating_add(512 + id.len() + target.as_os_str().len());
+                if a.format() == "iforge" {
+                    expanded = expanded.saturating_add(blob.bytes as usize);
+                }
+                budget.check(
+                    "assets",
+                    "expanded reference bytes",
+                    expanded,
+                    budget.bytes() / 4,
+                )?;
                 pins.by_path.insert(target.clone(), blob.clone());
                 pins.targets.insert(id.clone(), target.clone());
                 if a.format() == "iforge" {
@@ -398,7 +413,12 @@ impl<B: Backend> Session<B> {
             .ok_or_else(|| invalid("unknown asset name"))?;
         let path = candidate.path.unwrap_or_else(|| a.path.clone());
         let candidate_path = base.join(&path);
-        let new = pinned_copy(&candidate_path, None, 128 << 20, a.format())?;
+        let new = pinned_copy(
+            &candidate_path,
+            None,
+            ResourceBudget::current().file_bytes(),
+            a.format(),
+        )?;
         let changes = BTreeMap::from([(
             name.clone(),
             Update {
@@ -505,7 +525,9 @@ fn dependency_rows(
 ) -> Result<BTreeMap<String, Json>> {
     let mut rows = BTreeMap::new();
     let mut checked = BTreeMap::new();
-    let mut remaining = 512u64 << 20;
+    let budget = ResourceBudget::current();
+    let mut remaining = budget.bytes() as u64 / 2;
+    let mut expanded = 0usize;
     let mut pending = vec![(String::new(), source.to_owned(), base.to_owned(), 0)];
     while let Some((prefix, text, dir, depth)) = pending.pop() {
         let design = match active
@@ -522,19 +544,16 @@ fn dependency_rows(
             None => (None, assets(&text)?),
         };
         for (name, a) in refs {
-            if rows.len() >= 512 || depth >= 16 {
-                return Err(Error::new(
-                    "E_BUDGET",
-                    "dependency scan exceeds 512 references or 16 levels",
-                ));
+            if depth >= 16 {
+                return Err(Error::new("E_BUDGET", "dependency scan exceeds 16 levels"));
             }
             let id = format!("{prefix}{name}");
             let target = dir.join(&a.path);
             let result = checked.entry(target.clone()).or_insert_with(|| {
                 let cap = if a.format() == "iforge" {
-                    MAX_SOURCE as u64
+                    ResourceBudget::current().source_bytes() as u64
                 } else {
-                    128 << 20
+                    ResourceBudget::current().file_bytes()
                 };
                 let b = pinned_copy(&target, None, remaining.min(cap), a.format())?;
                 remaining -= b.bytes;
@@ -555,6 +574,17 @@ fn dependency_rows(
                 }
             }
             users.remove(&name);
+            // This supervisor-side query can run without building the design.
+            // Shared file digests do not bound the number of expanded paths.
+            expanded = expanded
+                .saturating_add(2048 + id.len() + target.as_os_str().len())
+                .saturating_add(users.len().saturating_mul(512 + prefix.len()));
+            budget.check(
+                "assets",
+                "dependency evidence",
+                expanded,
+                budget.bytes() / 4,
+            )?;
             let mut row = active
                 .and_then(|old| old.report.assets.get(&id))
                 .cloned()
@@ -600,7 +630,16 @@ fn dependency_rows(
             }
             if let Some(b) = locked {
                 row["locked_bytes"] = json!(b.bytes);
-                if a.format() == "iforge" && b.bytes <= MAX_SOURCE as u64 {
+                if a.format() == "iforge"
+                    && b.bytes <= ResourceBudget::current().source_bytes() as u64
+                {
+                    expanded = expanded.saturating_add(b.bytes as usize);
+                    budget.check(
+                        "assets",
+                        "dependency evidence",
+                        expanded,
+                        budget.bytes() / 4,
+                    )?;
                     let child = fs::read_to_string(&b.copy).map_err(asset_error)?;
                     if let Err(e) = assets(&child) {
                         row["child_error"] = json!(e);

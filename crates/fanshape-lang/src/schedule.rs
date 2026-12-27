@@ -140,7 +140,8 @@ impl SourceGraph {
                                 {
                                     if n == "datum" && role == "owner" {
                                         edge(s, "owned_by", arg, v.line);
-                                    } else if (n == "place" && role == "part")
+                                    } else if (matches!(n.as_str(), "place" | "place_array")
+                                        && role == "part")
                                         || (op.is_some_and(|o| o.output == registry::Output::Mate)
                                             && matches!(role.as_str(), "a" | "b"))
                                     {

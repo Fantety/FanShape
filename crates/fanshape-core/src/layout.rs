@@ -2,8 +2,9 @@
 //! poses and pixels, but cannot issue a build receipt or feed an exact query.
 use super::*;
 use crate::datum::binding::Surfaces;
-use crate::mesh::{COARSE, LIMIT, MeshTarget};
+use crate::mesh::{COARSE, MeshTarget, PlacedMesh, triangle_budget};
 use fanshape_kernel::{CornerNormals, MeshSample, Point3, StyledShape, Triangle, geometry::Frame};
+use fanshape_lang::ResourceBudget;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{fs, path::PathBuf};
@@ -63,6 +64,12 @@ struct Geometry {
     #[serde(default)]
     preview_fallback_corners: usize,
     fine_sha256: String,
+    #[serde(default)]
+    fine_normals_sha256: Option<String>,
+    #[serde(default)]
+    fine_estimated_mm: Option<f64>,
+    #[serde(default)]
+    fine_fallback_corners: usize,
     brep_sha256: String,
 }
 #[derive(Serialize, Deserialize)]
@@ -153,7 +160,7 @@ impl<K: Kernel> Engine<K> {
                         .write(solid.shape(), &brep, Format::Brep)
                         .map_err(|e| error(e.message))?;
                     let save = |bytes: Vec<u8>, suffix: &str| -> Result<String> {
-                        if bytes.len() > 256 << 20 {
+                        if bytes.len() as u64 > ResourceBudget::current().file_bytes() {
                             return Err(error("oversize mesh cache"));
                         }
                         fs::write(root.join(format!("{i}.{suffix}.json")), &bytes)
@@ -187,9 +194,17 @@ impl<K: Kernel> Engine<K> {
                         .map_err(|e| error(e.reason))?;
                     warnings.extend(quality.warnings);
                     let fine_sha256 = save(
-                        serde_json::to_vec(&fine[0].triangles).map_err(error)?,
+                        serde_json::to_vec(&fine[0].local.triangles).map_err(error)?,
                         "fine",
                     )?;
+                    let fine_normals_sha256 = (!fine[0].local.normals.is_empty())
+                        .then(|| {
+                            save(
+                                serde_json::to_vec(&fine[0].local.normals).map_err(error)?,
+                                "fine-normals",
+                            )
+                        })
+                        .transpose()?;
                     let features = leaf
                         .local
                         .analysis
@@ -211,7 +226,10 @@ impl<K: Kernel> Engine<K> {
                         preview_estimated_mm: coarse.estimated_mm,
                         preview_fallback_corners: coarse.fallback_corners,
                         fine_sha256,
-                        brep_sha256: hash(&read(&brep, 256 << 20)?),
+                        fine_normals_sha256,
+                        fine_estimated_mm: fine[0].local.estimated_mm,
+                        fine_fallback_corners: fine[0].local.fallback_corners,
+                        brep_sha256: hash(&read(&brep, ResourceBudget::current().file_bytes())?),
                     });
                     lookup.insert(leaf.key.clone(), i);
                     i
@@ -227,7 +245,7 @@ impl<K: Kernel> Engine<K> {
             index.definitions.insert(name.clone(), def);
         }
         let data = serde_json::to_vec(&index).map_err(error)?;
-        if data.len() > 64 << 20 {
+        if data.len() > ResourceBudget::current().bytes() / 16 {
             return Err(error("oversize layout index"));
         }
         fs::write(root.join("index.json"), &data).map_err(error)?;
@@ -241,6 +259,8 @@ impl<K: Kernel> Engine<K> {
 }
 #[derive(Serialize, Deserialize, Debug)]
 pub struct Layout {
+    #[serde(default)]
+    pub summary: bool,
     pub base: PathBuf,
     pub source: String,
     pub dir: PathBuf,
@@ -255,7 +275,10 @@ pub struct Layout {
 impl Layout {
     pub fn run(self) -> Result<Json> {
         let timer = Timer::start(true);
-        let bytes = read(&self.dir.join("index.json"), 64 << 20)?;
+        let bytes = read(
+            &self.dir.join("index.json"),
+            (ResourceBudget::current().bytes() / 16) as u64,
+        )?;
         if hash(&bytes).as_bytes() != read(&self.dir.join("index.sha256"), 64)? {
             return Err(error("layout index checksum mismatch"));
         }
@@ -332,13 +355,23 @@ impl Layout {
         }
         let datums = datum::named(&frames, &d.datums, &d.graph)?;
         let (warnings, _) = datum::audit(&d, &frames)?;
-        let assembly = assembly::Assembly::solve(&d, &frames)?;
+        let assembly = assembly::Assembly::solve(&d, &frames, None)?;
         let mut objects = BTreeMap::new();
         let mut place = |name: &str, definition: &str, frame: Frame| -> Result<()> {
             let def = index
                 .definitions
                 .get(definition)
                 .ok_or_else(|| error("missing definition"))?;
+            let policy = ResourceBudget::current();
+            policy.check(
+                "layout",
+                "placed envelopes",
+                objects
+                    .len()
+                    .saturating_add(def.leaves.len())
+                    .saturating_mul(1024),
+                policy.bytes() / 4,
+            )?;
             for (child, item) in &def.leaves {
                 let path = if child.is_empty() {
                     name.to_string()
@@ -360,9 +393,6 @@ impl Layout {
                     }
                 }
                 objects.insert(path, (item.geometry, pose, [lo, hi]));
-                if objects.len() > 256 {
-                    return Err(error("layout exceeds 256 leaves"));
-                }
             }
             Ok(())
         };
@@ -381,18 +411,36 @@ impl Layout {
         if let Some(p) = self.part {
             selection.push(p)
         }
-        if selection
-            .iter()
-            .any(|s| !objects.keys().any(|p| assets::matches(p, s)))
-        {
-            return Err(error("unknown layout selection"));
+        let mut selected = std::collections::BTreeSet::new();
+        for root in &selection {
+            let members = assembly.as_ref().and_then(|a| a.arrays.get(root));
+            for name in members
+                .into_iter()
+                .flatten()
+                .chain(members.is_none().then_some(root))
+            {
+                if objects.contains_key(name) {
+                    selected.insert(name.clone());
+                    continue;
+                }
+                let prefix = format!("{name}/");
+                let mut found = false;
+                for (path, _) in objects
+                    .range(prefix.clone()..)
+                    .take_while(|(s, _)| s.starts_with(&prefix))
+                {
+                    found = true;
+                    selected.insert(path.clone());
+                }
+                if !found {
+                    return Err(error("unknown layout selection"));
+                }
+            }
         }
         let mut items = objects
             .iter()
             .enumerate()
-            .filter(|(_, (p, _))| {
-                selection.is_empty() || selection.iter().any(|s| assets::matches(p, s))
-            })
+            .filter(|(_, (p, _))| selected.is_empty() || selected.contains(*p))
             .map(|(i, (name, shape))| StyledShape {
                 name,
                 shape,
@@ -404,28 +452,63 @@ impl Layout {
         let mut loaded = BTreeMap::new();
         let mut meshes = vec![];
         let mut labels = vec![];
-        let mut count = 0;
+        let mut resident = 0usize;
         let mut quality = MeshQuality::new(COARSE);
+        let pixel_mm = preview.pixel_mm(self.size, &self.view);
+        let mut fine_loaded = 0usize;
         if !self.paths.is_empty() {
             for p in &items {
                 let (i, pose, _) = *p.shape;
                 let g = &index.geometry[i];
                 if let std::collections::btree_map::Entry::Vacant(e) = loaded.entry(i) {
-                    let data = read(&self.dir.join(format!("{i}.preview.json")), 256 << 20)?;
-                    if hash(&data) != g.mesh_sha256 {
+                    // An explicit camera span gives a reproducible screen-space
+                    // error estimate. Auto-fit and older caches retain preview LOD.
+                    let use_fine = pixel_mm.is_some_and(|px| {
+                        let coarse = g.preview_estimated_mm.unwrap_or(COARSE);
+                        coarse > px && g.fine_estimated_mm.is_some_and(|d| d < coarse)
+                    });
+                    let (suffix, digest, normal_suffix, normals_hash, estimated_mm, fallback) =
+                        if use_fine {
+                            fine_loaded += 1;
+                            (
+                                "fine",
+                                &g.fine_sha256,
+                                "fine-normals",
+                                &g.fine_normals_sha256,
+                                g.fine_estimated_mm,
+                                g.fine_fallback_corners,
+                            )
+                        } else {
+                            (
+                                "preview",
+                                &g.mesh_sha256,
+                                "normals",
+                                &g.normals_sha256,
+                                g.preview_estimated_mm,
+                                g.preview_fallback_corners,
+                            )
+                        };
+                    let data = read(
+                        &self.dir.join(format!("{i}.{suffix}.json")),
+                        ResourceBudget::current().file_bytes(),
+                    )?;
+                    if &hash(&data) != digest {
                         return Err(error("preview checksum mismatch"));
                     }
                     let triangles =
                         serde_json::from_slice::<Vec<Triangle>>(&data).map_err(error)?;
                     if triangles.is_empty()
-                        || triangles.len() > LIMIT
-                        || g.preview_fallback_corners > triangles.len() * 3
-                        || g.preview_estimated_mm.is_some_and(|d| d < 0.)
+                        || triangles.len() > triangle_budget().saturating_sub(resident)
+                        || fallback > triangles.len() * 3
+                        || estimated_mm.is_some_and(|d| d < 0.)
                     {
                         return Err(error("invalid preview mesh"));
                     }
-                    let normals = if let Some(expected) = &g.normals_sha256 {
-                        let data = read(&self.dir.join(format!("{i}.normals.json")), 256 << 20)?;
+                    let normals = if let Some(expected) = normals_hash {
+                        let data = read(
+                            &self.dir.join(format!("{i}.{normal_suffix}.json")),
+                            ResourceBudget::current().file_bytes(),
+                        )?;
                         if &hash(&data) != expected {
                             return Err(error("normal checksum mismatch"));
                         }
@@ -446,32 +529,26 @@ impl Layout {
                     let fallback_corners = if normals.is_empty() {
                         triangles.len() * 3
                     } else {
-                        g.preview_fallback_corners
+                        fallback
                     };
-                    e.insert(MeshSample {
+                    resident += triangles.len();
+                    e.insert(Rc::new(MeshSample {
                         triangles,
                         normals,
-                        estimated_mm: g.preview_estimated_mm,
+                        estimated_mm,
                         fallback_corners,
-                    });
+                    }));
                 }
                 let local = &loaded[&i];
-                count += local.triangles.len();
-                if count > LIMIT {
-                    return Err(error("layout exceeds one million triangles"));
-                }
                 labels.push((p.name, p.rgb, pose.transform(g.centroid)));
                 quality.record(p.name, local, 0);
-                let mut world = local.clone();
-                for point in world.triangles.iter_mut().flatten() {
-                    *point = pose.transform(*point);
-                }
-                for normal in world.normals.iter_mut().flatten() {
-                    *normal = pose.direction(normal.map(f64::from)).map(|x| x as f32);
-                }
-                meshes.push(world);
+                meshes.push(PlacedMesh {
+                    local: local.clone(),
+                    pose,
+                });
             }
         }
+        quality.unique_meshes = loaded.len();
         preview.displace(&labels, &mut meshes);
         for path in &self.paths {
             let parent = path
@@ -495,14 +572,18 @@ impl Layout {
                 row
             })
             .collect::<Vec<_>>();
-        Ok(
-            json!({"mode":"layout","read_only":true,"verified":false,"unavailable_sources":unavailable,"schema":SCHEMA,"exports":self.paths,
+        let mut result = json!({"mode":"layout","read_only":true,"verified":false,"unavailable_sources":unavailable,"schema":SCHEMA,"exports":self.paths,
             "mesh_quality":mesh_quality,
             "capabilities":{"interfaces":true,"envelope":true,"mesh":true,"exact":false,"interference":false,"exchange":false},
-            "objects":items.iter().map(|p|(p.name,json!({"pose":p.shape.1,"envelope":p.shape.2,"key":index.geometry[p.shape.0].key}))).collect::<BTreeMap<_,_>>(),
-            "datums":datums,"datum_warnings":warnings,"assembly":assembly.map(|s|s.inspect(None)),"mesh_tolerance_mm":COARSE,
-            "profile":{"elapsed_ms":timer.ms(),"cad_transfers":0,"source_bytes_hashed":source_bytes,"meshes_loaded":loaded.len()}}),
-        )
+            "datums":datums,"datum_warnings":warnings,"mesh_tolerance_mm":COARSE,
+            "profile":{"elapsed_ms":timer.ms(),"cad_transfers":0,"source_bytes_hashed":source_bytes,"meshes_loaded":loaded.len(),"fine_meshes_loaded":fine_loaded}});
+        if self.summary {
+            result["part_count"] = json!(items.len());
+        } else {
+            result["objects"] = json!(items.iter().map(|p|(p.name,json!({"pose":p.shape.1,"envelope":p.shape.2,"key":index.geometry[p.shape.0].key}))).collect::<BTreeMap<_,_>>());
+            result["assembly"] = json!(assembly.map(|s| s.inspect(None)));
+        }
+        Ok(result)
     }
 }
 // Stream bytes without importing a B-Rep. A missing file can still be reviewed
@@ -512,7 +593,9 @@ fn check_dependencies(source: &str, dir: &Path) -> Result<(Vec<PathBuf>, u64)> {
     let mut pending = vec![(source.to_owned(), dir.to_owned())];
     let mut seen = BTreeMap::new();
     let mut missing = vec![];
-    let mut budget = 512_u64 << 20;
+    let policy = ResourceBudget::current();
+    let capacity = (policy.bytes() / 2) as u64;
+    let mut budget = capacity;
     while let Some((text, dir)) = pending.pop() {
         for a in fanshape_lang::assets(&text)?.into_values() {
             let path = dir.join(&a.path);
@@ -523,9 +606,12 @@ fn check_dependencies(source: &str, dir: &Path) -> Result<(Vec<PathBuf>, u64)> {
                 }
                 continue;
             }
-            if seen.len() > 512 {
-                return Err(error("too many layout dependencies"));
-            }
+            policy.check(
+                "layout",
+                "dependency paths",
+                seen.len().saturating_mul(512),
+                policy.bytes() / 16,
+            )?;
             let file = match fs::File::open(&path) {
                 Ok(f) => f,
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -538,18 +624,26 @@ fn check_dependencies(source: &str, dir: &Path) -> Result<(Vec<PathBuf>, u64)> {
             let n = if a.format() == "iforge" {
                 let mut text = String::new();
                 let n = file
-                    .take((1 << 20) + 1)
+                    .take(policy.source_bytes() as u64 + 1)
                     .read_to_string(&mut text)
                     .map_err(error)?;
-                if n > 1 << 20 {
-                    return Err(error("child project too large"));
-                }
+                policy.check_source(n)?;
                 hash.update(text.as_bytes());
                 pending.push((text, path.parent().unwrap().to_owned()));
                 n as u64
             } else {
-                std::io::copy(&mut file.take(budget + 1), &mut hash).map_err(error)?
+                std::io::copy(
+                    &mut file.take(budget.min(policy.file_bytes()) + 1),
+                    &mut hash,
+                )
+                .map_err(error)?
             };
+            policy.check(
+                "layout",
+                "file bytes",
+                n as usize,
+                policy.file_bytes() as usize,
+            )?;
             budget = budget
                 .checked_sub(n)
                 .ok_or_else(|| error("layout dependencies exceed byte budget"))?;
@@ -561,5 +655,5 @@ fn check_dependencies(source: &str, dir: &Path) -> Result<(Vec<PathBuf>, u64)> {
             }
         }
     }
-    Ok((missing, (512u64 << 20) - budget))
+    Ok((missing, capacity - budget))
 }

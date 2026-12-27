@@ -194,6 +194,10 @@ pub enum ExportFormat {
 #[serde(deny_unknown_fields)]
 pub struct ExportCheck {
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub offset: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limit: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub format: Option<ExportFormat>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub compare: Option<ExportComparison>,
@@ -276,6 +280,10 @@ pub enum Query {
         file: Option<PathBuf>,
     },
     Bom {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        offset: Option<usize>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        limit: Option<usize>,
         #[serde(default)]
         hierarchical: bool,
     },
@@ -344,10 +352,23 @@ pub enum Query {
     },
     Assembly {
         #[serde(skip_serializing_if = "Option::is_none")]
+        offset: Option<usize>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        limit: Option<usize>,
+        #[serde(skip_serializing_if = "Option::is_none")]
         expanded: Option<bool>,
     },
     /// Agent-oriented scene graph with stable frames and semantic anchors.
-    Scene {},
+    Scene {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        offset: Option<usize>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        limit: Option<usize>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        bounds: Option<[[f64; 3]; 2]>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        interference: bool,
+    },
     Interfaces(InterfaceQuery),
     Datums {
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -426,6 +447,12 @@ impl Query {
             } => Err(invalid(
                 "sketch.instance requires the active assembly; omit draft code/file",
             )),
+            Self::Scene { limit: Some(0), .. }
+            | Self::Assembly { limit: Some(0), .. }
+            | Self::Bom { limit: Some(0), .. }
+            | Self::Export(ExportCheck { limit: Some(0), .. }) => {
+                Err(invalid("limit must be positive"))
+            }
             Self::Thickness { face: Some(0), .. } => Err(invalid("face must be 1-based")),
             Self::Thickness {
                 point: Some(_),

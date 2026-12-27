@@ -1,0 +1,175 @@
+{
+  "samples": 7,
+  "platform": "windows-x64",
+  "budget": {
+    "memory_mb": 16384,
+    "timeout_ms": 1800000
+  },
+  "results": [
+    {
+      "case": "repeat-100",
+      "occurrences": 100,
+      "unique": 1,
+      "definitions_built": 1,
+      "wall_median_ms": 182.84,
+      "wall_p95_ms": 205.1,
+      "build_median_ms": 4.95,
+      "build_p95_ms": 5.54,
+      "max_build_peak_mib": 21.3
+    },
+    {
+      "case": "repeat-1000",
+      "occurrences": 1000,
+      "unique": 1,
+      "definitions_built": 1,
+      "wall_median_ms": 185.29,
+      "wall_p95_ms": 207.98,
+      "build_median_ms": 13.44,
+      "build_p95_ms": 17.89,
+      "max_build_peak_mib": 26.59
+    },
+    {
+      "case": "repeat-5000",
+      "occurrences": 5000,
+      "unique": 1,
+      "definitions_built": 1,
+      "wall_median_ms": 234.91,
+      "wall_p95_ms": 253.44,
+      "build_median_ms": 45.06,
+      "build_p95_ms": 61.54,
+      "max_build_peak_mib": 48.32
+    },
+    {
+      "case": "repeat-10000",
+      "occurrences": 10000,
+      "unique": 1,
+      "definitions_built": 1,
+      "wall_median_ms": 315.73,
+      "wall_p95_ms": 339.04,
+      "build_median_ms": 92.74,
+      "build_p95_ms": 101.2,
+      "max_build_peak_mib": 73.62
+    },
+    {
+      "case": "repeat-12000",
+      "occurrences": 12000,
+      "unique": 1,
+      "definitions_built": 1,
+      "wall_median_ms": 333.21,
+      "wall_p95_ms": 351.86,
+      "build_median_ms": 99.57,
+      "build_p95_ms": 118.32,
+      "max_build_peak_mib": 83.39
+    },
+    {
+      "case": "fasteners",
+      "occurrences": 10000,
+      "unique": 1,
+      "definitions_built": 1,
+      "wall_median_ms": 377.65,
+      "wall_p95_ms": 449.32,
+      "build_median_ms": 139.67,
+      "build_p95_ms": 193.97,
+      "max_build_peak_mib": 76.1
+    },
+    {
+      "case": "distinct",
+      "occurrences": 1000,
+      "unique": 1000,
+      "definitions_built": 1000,
+      "wall_median_ms": 2888.25,
+      "wall_p95_ms": 3065.28,
+      "build_median_ms": 2707.71,
+      "build_p95_ms": 2861.77,
+      "max_build_peak_mib": 40.96
+    },
+    {
+      "case": "mates",
+      "occurrences": 10000,
+      "unique": 1,
+      "definitions_built": 1,
+      "wall_median_ms": 430.86,
+      "wall_p95_ms": 483.03,
+      "build_median_ms": 213.11,
+      "build_p95_ms": 233.59,
+      "max_build_peak_mib": 100.58
+    },
+    {
+      "case": "chain",
+      "occurrences": 101,
+      "unique": 1,
+      "definitions_built": 1,
+      "wall_median_ms": 170.94,
+      "wall_p95_ms": 206.32,
+      "build_median_ms": 8.98,
+      "build_p95_ms": 9.9,
+      "max_build_peak_mib": 21.98
+    },
+    {
+      "case": "modules",
+      "occurrences": 10000,
+      "unique": 1,
+      "definitions_built": 1,
+      "wall_median_ms": 243.96,
+      "wall_p95_ms": 274.52,
+      "build_median_ms": 32.64,
+      "build_p95_ms": 38.62,
+      "max_build_peak_mib": 51.36
+    }
+  ],
+  "large_outputs": {
+    "stl_triangles": 4080000,
+    "stl_components": 10000,
+    "scene_bytes": 35765527,
+    "obj_objects": 16000,
+    "obj_triangles": 192000
+  },
+  "delivery": [
+    {
+      "elapsed_ms": 3008.5294,
+      "export_ms": 3008.5294,
+      "path": "all.step",
+      "triangulation_ms": 0.0,
+      "written": true
+    },
+    {
+      "elapsed_ms": 117.0399,
+      "export_ms": 117.0399,
+      "path": "all.brep",
+      "triangulation_ms": 0.0,
+      "written": true
+    },
+    {
+      "elapsed_ms": 226.18079999999998,
+      "export_ms": 221.44639999999998,
+      "path": "all.png",
+      "triangulation_ms": 4.7344,
+      "written": true
+    },
+    {
+      "elapsed_ms": 117.12480000000001,
+      "export_ms": 116.59970000000001,
+      "path": "all.fscene",
+      "triangulation_ms": 0.5251,
+      "written": true
+    },
+    {
+      "elapsed_ms": 46.324600000000004,
+      "export_ms": 43.1379,
+      "path": "all.stl",
+      "triangulation_ms": 3.1867,
+      "written": true
+    }
+  ],
+  "layout": {
+    "budget": {
+      "memory_mb": 16384,
+      "timeout_ms": 1800000
+    },
+    "cad_transfers": 0,
+    "elapsed_ms": 281.9803,
+    "fine_meshes_loaded": 0,
+    "meshes_loaded": 1,
+    "source_bytes_hashed": 0
+  }
+}

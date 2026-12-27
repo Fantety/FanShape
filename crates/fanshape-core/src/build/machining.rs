@@ -27,7 +27,7 @@ impl Entry {
     }
     fn context(self, mut error: Error) -> Error {
         if let Self::Datum(_, [u, v]) = self {
-            error.reason = format!("at=({u},{v}): {}", error.reason);
+            error.reason = format!("at=({u},{v}): {}", error.reason).into();
         }
         error
     }

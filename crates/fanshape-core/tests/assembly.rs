@@ -284,11 +284,10 @@ fn chained_moving_datums_with_reversed_anchor_and_off_axis_points() {
     assert_eq!(q["dof"], 2, "{q}");
 }
 #[test]
-fn budgets_and_invalid_selection_leave_the_previous_assembly_queryable() {
+fn former_instance_and_solver_limits_are_not_model_caps() {
     let mut e = engine();
     e.rebuild("part p=box(2,2,2);instance a=place(p);instance b=place(p)".into())
         .unwrap();
-    let previous = scene(&e);
     let bad = e
         .inspect(Some("p"), false, Some(&json!("assembly")))
         .unwrap_err();
@@ -297,15 +296,21 @@ fn budgets_and_invalid_selection_leave_the_previous_assembly_queryable() {
     for i in 0..129 {
         src.push_str(&format!("instance i{i}=place(p);"));
     }
-    assert_eq!(e.rebuild(src).unwrap_err().code, "E_BUDGET");
+    assert_eq!(
+        e.rebuild(src).unwrap()["parts"].as_object().unwrap().len(),
+        129
+    );
     let mut src = "part p=cyl(1,3);instance root=place(p);mate g=ground(root);".to_string();
     for i in 0..17 {
         src.push_str(&format!(
             "instance i{i}=place(p);mate m{i}=mate_axis(root,i{i},z,z);"
         ));
     }
-    assert_eq!(e.rebuild(src).unwrap_err().code, "E_BUDGET");
-    assert_eq!(scene(&e), previous);
+    assert_eq!(
+        e.rebuild(src).unwrap()["parts"].as_object().unwrap().len(),
+        18
+    );
+    assert_eq!(scene(&e)["dof"], 34);
 }
 
 fn step_colors(path: &std::path::Path) -> Vec<[u8; 3]> {
@@ -371,4 +376,150 @@ fn instance_and_ordinary_part_styles_survive_pose_changes_and_focused_export() {
     );
     e.export(&all, Some("z"), "iso", 128).unwrap();
     assert_eq!(step_colors(&all), [fanshape_render::color(1)]);
+}
+
+#[test]
+fn arrays_are_individual_addressable_instances_with_stable_indices() {
+    let mut e = engine();
+    let src = "mate g=ground(r_2);part p=box(2,4,6);let base=datum((10,20,1),u=y,v=(-1,0,0));instance r=place_array(p,linear(3,(10,0,0)),frame=base);instance gridset=place_array(p,grid(3,2,10,20),fixed=true);instance ring=place_array(p,radial(4,20));instance free=place_array(p,[(2,3),(4,5,6)])";
+    let report = e.rebuild(src.into()).unwrap();
+    assert_eq!(report["parts"].as_object().unwrap().len(), 15);
+    let before = scene(&e);
+    near(pose(&before, "r_2").origin(), [10., 30., 1.]);
+    near(pose(&before, "gridset_2_2").origin(), [0., 10., 0.]);
+    near(pose(&before, "ring_2").origin(), [0., 20., 0.]);
+    assert_eq!(before["dof"], 48);
+    assert_eq!(before["instances"]["r_2"]["grounded"], true);
+    assert_eq!(query(&e, Some("gridset"), json!("bom"))["quantity"], 6);
+    assert_eq!(
+        query(&e, None, json!({"kind":"assembly","limit":3}))["next_offset"],
+        3
+    );
+    for bad in [
+        src.replace("linear(3", "linear(1"),
+        src.replace("grid(3,2,10", "grid(3,2,0"),
+        src.replace("ground(r_2)", "ground(r)"),
+        format!("{src};let r_1=1"),
+    ] {
+        assert!(e.rebuild(bad).is_err());
+        assert_eq!(scene(&e), before);
+    }
+    let next = e.rebuild(src.replace("linear(3", "linear(5")).unwrap();
+    assert_eq!(next["assembly"]["changed_instances"], json!(["r_4", "r_5"]));
+}
+#[test]
+fn ten_thousand_occurrences_one_definition_and_spatial_culling() {
+    let mut e = engine();
+    let r = e
+        .rebuild(include_str!("../../../examples/large-assembly.iforge").into())
+        .unwrap();
+    assert_eq!(r["assembly"]["instances"], 10000);
+    assert_eq!(r["rebuilt"], json!(["tile"]));
+    let q = query(
+        &e,
+        None,
+        json!({"kind":"scene","limit":1,"interference":true}),
+    );
+    assert_eq!(q["interference"]["candidate_count"], 0);
+    assert_eq!(q["interference"]["selected"], 10000);
+    assert_eq!(q["objects"].as_object().unwrap().len(), 1);
+    let local = query(
+        &e,
+        None,
+        json!({"kind":"scene","bounds":[[-496,-496,-2],[-494,-494,2]]}),
+    );
+    assert_eq!(local["objects"].as_object().unwrap().len(), 1);
+    assert!(local["objects"]["tiles_1_1"].is_object());
+    let q = query(&e, None, json!({"kind":"bom","offset":9998,"limit":5}));
+    assert_eq!(q["quantity"], 2);
+    assert_eq!(q["total"], 10000);
+    assert_eq!(
+        e.rebuild("part p=box(1,1,1);instance batch=place_array(p,linear(1e12,(1,0)))".into())
+            .unwrap_err()
+            .code,
+        "E_BUDGET"
+    );
+}
+#[test]
+fn sparse_chain_moves_a_hundred_bodies_and_closes_redundantly() {
+    let mut e = engine();
+    let mut src="part p=box(1,1,1);instance links=place_array(p,linear(101,(1,0)));mate anchor=ground(links_1);".to_string();
+    for i in 1..=100 {
+        src.push_str(&format!(
+            "mate joint{i}=mate_point(links_{i},links_{},pa=(2,0,0));",
+            i + 1
+        ));
+    }
+    let out = e.rebuild(src.clone()).unwrap();
+    assert_eq!(out["assembly"]["dof"], 300);
+    near(pose(&scene(&e), "links_101").origin(), [200., 0., 0.]);
+    // End-point closure removes two transverse motions; the axial row is
+    // already dependent in this straight configuration. A second closure adds no rank.
+    src.push_str("mate close=mate_point(links_1,links_101,pa=(200,0,0));mate duplicate=mate_point(links_1,links_101,pa=(200,0,0));");
+    let out = e.rebuild(src).unwrap();
+    assert_eq!(out["assembly"]["dof"], 298);
+    assert_eq!(out["assembly"]["redundant"], json!(["duplicate"]));
+}
+
+#[test]
+fn reuse_only_identical_constrained_components_and_recheck_changed_seeds() {
+    let mut s = Session::new(engine());
+    let src = "param gap=5;part p=box(1,1,1);instance a=place(p);instance b=place(p);instance c=place(p,at=(20,0,0));instance d=place(p);mate g1=ground(a);mate g2=ground(c);mate m=mate_point(a,b,pa=(gap,0,0));mate n=mate_point(c,d,pa=(10,0,0))";
+    assert_eq!(s.call("eval", json!({"code":src}))["valid"], true);
+    let edited = s.call(
+        "eval",
+        json!({"code":src.replace("gap=5","gap=9"),"profile":true}),
+    );
+    assert_eq!(edited["profile"]["reused_assembly_components"], 1);
+    near(xyz(&edited["parts"]["b"]["centroid"]), [9., 0., 0.]);
+    near(xyz(&edited["parts"]["d"]["centroid"]), [30., 0., 0.]);
+    let changed = s.call(
+        "eval",
+        json!({"code":src.replace("at=(20","at=(42"),"profile":true}),
+    );
+    assert_eq!(changed["profile"]["reused_assembly_components"], 0);
+    near(xyz(&changed["parts"]["d"]["centroid"]), [52., 0., 0.]);
+}
+#[test]
+fn many_independent_branches_share_a_fixed_anchor_without_sharing_unknowns() {
+    let mut e = engine();
+    let mut src = String::from(
+        "part p=box(1,1,1);instance hub=place(p);mate g=ground(hub);instance arms=place_array(p,linear(100,(1,0)));",
+    );
+    for i in 1..=100 {
+        src.push_str(&format!("mate m{i}=mate_point(hub,arms_{i},pa=({i},2,3));"));
+    }
+    let result = e.rebuild(src).unwrap();
+    assert_eq!(result["assembly"]["dof"], 300);
+    near(xyz(&result["parts"]["arms_99"]["centroid"]), [99., 2., 3.]);
+    assert_eq!(scene(&e)["components"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn lint_remeasures_rigid_instances_without_demanding_bit_identical_integrals() {
+    let mut e = engine();
+    e.rebuild(FIXTURE.into()).unwrap();
+    assert_eq!(e.inspect(None, true, None).unwrap()["lint"], true);
+}
+
+#[test]
+fn broad_phase_rechecks_exact_overlaps_not_just_the_visible_page() {
+    let mut e = engine();
+    let src = "part p=box(2,2,2);instance row=place_array(p,[(0,0),(1,0),(9,0)],fixed=true)";
+    e.rebuild(src.into()).unwrap();
+    let q = json!({"kind":"scene","offset":2,"limit":1,"interference":true});
+    let hit = query(&e, None, q.clone());
+    assert_eq!(hit["interference"]["candidate_count"], 1);
+    assert_eq!(
+        hit["interference"]["pairs"][0],
+        query(
+            &e,
+            None,
+            json!({"kind":"interference","a":"row_1","b":"row_2"})
+        )
+    );
+    assert!(e.rebuild(src.replace("(1,0)", "(0,0)")).is_err());
+    assert_eq!(query(&e, None, q.clone()), hit);
+    e.rebuild(src.replace("(1,0)", "(5,0)")).unwrap();
+    assert_eq!(query(&e, None, q)["interference"]["candidate_count"], 0);
 }

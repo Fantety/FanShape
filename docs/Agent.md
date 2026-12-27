@@ -95,7 +95,7 @@ fanshape inspect examples/plate.iforge --query '{"kind":"faces","type":"plane","
 
 第二步实际应复制第一步返回的 `selector` 或 `refined_selector`，不要把示意方向当成固定安装方向。需要约束唯一性时使用已验证的精化选择器；失败则重新查询场景并依据区别证据处理，不要退化为保存面号。
 
-`scene` 的世界候选是只读几何证据，**不是**永久特征名称。要生成源规则，改查 `interfaces` 的定义空间候选。相对放置可使用显式命名基准 `datum_relative/datum_align`（`profiles` 主题），但不自动绑定这些候选。`face_id` 仅作当前修订证据。场景查询上限为选中对象合计 1024 个面，超过返回 `E_BUDGET`，请用 `part` 聚焦或改用分页几何查询；内核失败正常上报，不伪装为“没有候选”。
+`scene` 的世界候选是只读几何证据，**不是**永久特征名称。要生成源规则，改查 `interfaces` 的定义空间候选。相对放置可使用显式命名基准 `datum_relative/datum_align`（`profiles` 主题），但不自动绑定这些候选。`face_id` 仅作当前修订证据。大场景请用 `part`、`bounds` 或分页聚焦；内核失败正常上报，不伪装为“没有候选”。
 
 ## 静态装配检查
 
@@ -162,7 +162,7 @@ fanshape inspect examples/linear-stage.iforge --query '{"kind":"motion","steps":
 ```
 
 - `steps` 是含首尾的等时间距采样数（2–128），`duration` 是正秒数。`drives` 为 1–16 个不重复的 `(joint,coordinate)`，每个从 `from` 到 `to` 线性插值，或用 `rate`（mm/s 或 °/s）代替 `to`，允许反向。所有驱动共用时间轴，只临时替代对应坐标目标，不取消限位、固定或其他配合。未驱动的坐标继续按设计求解。
-- `instances` 可选，默认返回全部实例的世界位姿，显式给出时须非空且不重复。仅过滤位姿，不影响求解与干涉对。`pairs` 可选，须为不同实例组成的不重复无序对。每次至多返回 1024 个位姿、检查 128 次实例对，即 `steps × 数量` 的上限。勿和 `part`、`file`、`lint` 合用。只在活动装配可用；不改变源文件或已导出结果。
+- `instances` 可选，默认返回全部实例的世界位姿，显式给出时须非空且不重复。仅过滤位姿，不影响求解与干涉对。`pairs` 可选，须为不同实例组成的不重复无序对。返回位姿按字节预算检查，实例对检查总数（`steps × 对数`）最多 128 次。勿和 `part`、`file`、`lint` 合用。只在活动装配可用；不改变源文件或已导出结果。
 - `frames` 每帧给出 `index,time,values`（值按 `drives` 顺序），成功时返回 `poses`、全装配 `dof` 及 `interference`。只解算驱动涉及的连通分量，沿用本次查询上一成功帧的初值，首帧从当前设计开始。`color_rgb` 按实例列一次。欠约束位姿只是可行样本，不能据此认定轨迹唯一。
 - `counts` 按帧汇总 `state`。未指定检查对是 `unchecked`，不是无干涉；多对时按 `penetrating`、`uncertain`、`contact`、`separated` 的优先级汇总，逐对结果保留距离、公共体积或错误。`failed` 表示越限、冲突或求解失败，此帧只提供错误，不发布虚构位姿或间隙。`failed_ranges` 为连续失败的闭区间索引。`first_issue` 指首个穿透、不确定或失败帧，接触单独计数。即使为 `null` 也**不能证明连续运动无碰撞**。若要保存某帧，请用对应设计参数重新 `eval`、核对位姿后再导出。
 
@@ -207,7 +207,7 @@ fanshape eval moved.iforge --asset-updates '{"pin":{"path":"new/rev2.step","sha2
 - `asset_diff` 试构建顶层候选，不修改修订。核对 `candidate_sha256`、`candidate_bytes`、`before/after`、`changes`、`buildable` 或 `diagnostic`；`old_available=false` 时没有可靠的旧几何差异。特征摘要不是完整的拓扑等价证明。成员换序时先查新版 `reference`，核对路径、名称、质心、体积、接口匹配和配合；不要自动接受同一序号。跨项目可传 `part` 试选其他定义。
 - `asset_updates` 只改指定声明的字面量。仅移位时不换摘要；刷新 CAD 单件必须显式给新摘要和成员号，同路径的声明需一并更新。修改嵌套项目应从内到外另存并逐层更新摘要。CLI 对应 `eval source.iforge --asset-updates '{"pin":{"path":"new/old.step"}}' --save moved.iforge`。重建失败不修改原件；重开文件时重新查验磁盘依赖。
 
-**交付和数量。** `assembly` 默认展开刚性组的 `groups`、`leaves` 和 `relationships`，`expanded=false` 只看父级刚体和求解。`bom` 按定义身份统计叶片，`hierarchical=true` 按父路径分组。查看 `quantity`、`paths`、`source`、`volume` 和 `total_volume`；同位实例也逐件计数。`part` 选单件或整组，`selection` 数组可混选组和叶，二者互斥，重叠路径只导出一次。活动摘要、`scene`、`bom` 也支持多选。CLI 可重复 `--selection`，包括 `inspect ... --against ...`。独立回读用 `inspect subset.step --against source.iforge --selection left_unit --selection right_unit/post --json`。PNG 的 `preview.explode`（毫米）、`offsets`、`hide`、`ghost` 不改变正式位姿。`.iforge` 始终另存全部源码并重算相对路径，不复制依赖，不能覆盖当前输入或依赖。离线交付用 `export source.iforge --bundle delivered`，从快照递归生成 `main.iforge`、`assets/`、`projects/` 和 `manifest.json`，子项目路径改写后自底向上重算摘要。目录必须不存在，临时目录重建成功后才交付。加载预算：每份源码 1 MiB、CAD 128 MiB、16 层、512 条引用、累计快照 512 MiB、混合场景最多 256 叶。
+**交付和数量。** `assembly` 默认展开刚性组的 `groups`、`leaves` 和 `relationships`，`expanded=false` 只看父级刚体和求解。`bom` 按定义身份统计叶片，`hierarchical=true` 按父路径分组。查看 `quantity`、`paths`、`source`、`volume` 和 `total_volume`；同位实例也逐件计数。`part` 选单件或整组，`selection` 数组可混选组和叶，二者互斥，重叠路径只导出一次。活动摘要、`scene`、`bom` 也支持多选。CLI 可重复 `--selection`，包括 `inspect ... --against ...`。独立回读用 `inspect subset.step --against source.iforge --selection left_unit --selection right_unit/post --json`。PNG 的 `preview.explode`（毫米）、`offsets`、`hide`、`ghost` 不改变正式位姿。`.iforge` 始终另存全部源码并重算相对路径，不复制依赖，不能覆盖当前输入或依赖。离线交付用 `export source.iforge --bundle delivered`，从快照递归生成 `main.iforge`、`assets/`、`projects/` 和 `manifest.json`，子项目路径改写后自底向上重算摘要。目录必须不存在，临时目录重建成功后才交付。加载时检查源码、CAD、累计快照及展开引用的字节预算，子项目深度最多 16 层。
 
 **性能复核。** `eval` 指定 `--profile --json` 时，`profile.asset_io` 是本次读取原始依赖的文件数、字节、读取与摘要时间；`profile.assets` 记录本次转换目录数、验证成员数、共享定义数及耗时。区分新增工作与 `pinned_files` 仍保有的快照数。
 
@@ -225,7 +225,7 @@ fanshape inspect supplier.step --json
 fanshape inspect supplier.step --query '{"kind":"faces","type":"plane","normal":"z"}' --member 1 --json
 ```
 
-- `inspect` 的位置参数 接受 `.step`、`.stp`、`.brep`，仅处理独立文件。**默认严格模式**限制为 64 MiB、1 至 256 个实体，先检查整体拓扑，不会在失败时自动降级。`eval` 的文件输入仍只接受 `.iforge`。
+- `inspect` 的位置参数 接受 `.step`、`.stp`、`.brep`，仅处理独立文件。**默认严格模式**要求至少一个实体，文件受快照字节预算约束，先检查整体拓扑，不会在失败时自动降级。`eval` 的文件输入仍只接受 `.iforge`。
 - Worker 将输入拷贝到临时目录，读取与计算 SHA-256 相同的字节。`asset` 包含 `format`、`bytes`、`sha256`、`solids` 和结果单位 `units`（毫米；BREP 坐标按毫米解释）。`members` 列出实体编号、`summary` 及单实体深度 `validation`。不保留 STEP 装配树，不自动修复几何，不推断原始特征历史。
 - 可用 `member` 按当前文件的实体顺序从 1 开始指定一个实体。附带 `faces`、`edges`、`section`、`features`、`adjacency`、`structure`、`relations` 或 `thickness` 查询时，多实体必须指定 `member`；不与 `part` 或 `lint` 合用。
 - 离线复查时保留原文件，传入第一次返回的 `asset.sha256`（`--sha256`）。不符时报 `E_ASSET_CHANGED`，文件缺失或无法读取时报 `E_ASSET`。检查不会永久存储原件，也不会把文件加入设计依赖。不要将导出目标设为需保留的原件路径。
@@ -240,7 +240,7 @@ fanshape inspect plate.brep --query '{"kind":"reference"}' --json
 ```
 
 - `total` 统计已转换的成员，不是有效实体数。`asset.roots`、`asset.transferred` 是根对象数与成功转换数；即使相等也不证明原文件所有数据均已转换。`aggregate_verified` 始终为 `false`，不会自动修复、解析外部链接或创建活动零件。
-- `offset` 从 0 开始，`limit` 默认 8。逐页带上同一文件的 `asset.sha256` 和返回的 `next_offset`，直至后者为 `null`。默认逐个深检，每页最多 16 个；`verify:false` 只读目录和包围盒，每页最多 64 个。每文件最多 128 MiB、4096 个成员、16384 个层级节点，深度最多 32；单成员分析前最多遍历 50000 个子形状节点、32 层。读取仍受工作进程内存和时间限制；无法解析的整个文件不能保证局部恢复。
+- `offset` 从 0 开始，`limit` 默认 8。逐页带上同一文件的 `asset.sha256` 和返回的 `next_offset`，直至后者为 `null`。默认逐个深检，每页最多 16 个；`verify:false` 只读目录和包围盒，每页最多 64 个。成员和层级节点受资源预算及索引表示范围约束，层级深度最多 32；单成员分析前最多遍历 50000 个子形状节点、32 层。读取仍受工作进程内存和时间限制；无法解析的整个文件不能保证局部恢复。
 - `members[].member` 是从 1 开始的**参考出现序号**，保留同位重复项，不等于严格模式的实体号。`path` 为转换后层级的子项序号数组，根自身是成员时为空；`name` 为可匹配的 STEP 产品名，缺失或有歧义时为 `null`。`location` 为累计的 3×4 矩阵 `[R|t]`，`bbox` 与测量已在文件坐标内，**不要重复应用位姿**。
 - `verified` 表示这个实体已深检，查看 `summary`、`validation`；`unchecked` 未深检；`reference_only` 如独立壳体、面，只提供参考；`unavailable` 表示读取、验证失败或超预算，查看该行 `error`。不能将后两者当作可用实体。单查用 `query.member`，不与分页或顶层 `member` 混用。`detail` 可嵌入上面八种单体查询之一，只有通过验证才会返回 `members[0].detail`。
 
@@ -464,11 +464,11 @@ fanshape export fixture-lift6.iforge --out cutaway.png --out handoff.fscene --si
 fanshape inspect fixture-lift6.iforge --query '{"kind":"assembly"}' --json
 ```
 
-**外部渲染接口**：`.fscene` 是 UTF-8 JSON，平面场景为 `schema=fanshape.render_scene.v1`，含子级路径时为 `fanshape.render_scene.v2`（`groups_to_world` 记录组位姿，`parent` 给出叶片的父路径），右手系、Z 向上，单位 mm。`objects[]` 按可见名排列，每项含 `name`、`definition`、`color_rgb`、`object_to_world`、精确实体摘要 `summary`，以及独立三角化的 `triangles`（每个三角形为三个 XYZ 点，合计最多 1,000,000 个）。顶点已经在世界坐标系，**不要再次应用位姿**。`relationships` 只保留端点均在导出范围的已声明装配关系，不推断接触。`mesh_tolerance_mm` 是离散化设置，不是实测误差上限。只用于下游表达，不可作为设计源、导入实体或交付合格证明。
+**外部渲染接口**：`.fscene` 是 UTF-8 JSON，平面场景为 `schema=fanshape.render_scene.v1`，含子级路径时为 `fanshape.render_scene.v2`（`groups_to_world` 记录组位姿，`parent` 给出叶片的父路径），右手系、Z 向上，单位 mm。`objects[]` 按可见名排列，每项含 `name`、`definition`、`color_rgb`、`object_to_world`、精确实体摘要 `summary`，以及独立三角化的 `triangles`（每个三角形为三个 XYZ 点，逐对象写出）。顶点已经在世界坐标系，**不要再次应用位姿**。`relationships` 只保留端点均在导出范围的已声明装配关系，不推断接触。`mesh_tolerance_mm` 是离散化设置，不是实测误差上限。只用于下游表达，不可作为设计源、导入实体或交付合格证明。
 
-`objects[].normals` 是可选的世界空间单位法线，`normals[i][j]` 对应 `triangles[i][j]` 的角点。不要把同一位置不同面的法线平均，也不要再次变换。旧场景没有该字段时用三角面法线。随附 `Convert-SceneToObj.ps1` 支持两种场景，存在法线时写 `vn` 和带法线索引的面。PNG 在三角形内部插值并归一化法线；STL 始终写由实际三角形绕向计算的面法线。平滑着色不会圆化锐边，也不会修正源曲面的切向不连续。扫掠的 `smooth=true` 控制截面过渡，不保证路径各段相切。
+`objects[].normals` 是可选的世界空间单位法线，`normals[i][j]` 对应 `triangles[i][j]` 的角点。不要把同一位置不同面的法线平均，也不要再次变换。旧场景没有该字段时用三角面法线。`fanshape obj scene.fscene NEW_DIR --json` 逐对象转换，完成后才发布新目录中的 `scene.obj` 和 `scene.mtl`。随附 `Convert-SceneToObj.ps1` 调用该命令，支持两种场景，存在法线时写 `vn` 和带法线索引的面。PNG 在三角形内部插值并归一化法线；STL 始终写由实际三角形绕向计算的面法线。平滑着色不会圆化锐边，也不会修正源曲面的切向不连续。扫掠的 `smooth=true` 控制截面过渡，不保证路径各段相切。
 
-**曲面离散质量**：正式 PNG、STL、`.fscene` 在独立副本上按对象三角化。以 0.05 mm 为目标，按采样偏差决定是否细化，最多三轮，保留已测偏差最小的有效候选。细化预算按输出合计 100 万个三角形，先为所有可见对象保留初始网格。`.fscene` 另有 100 万硬上限。没有有效网格或违反硬上限时该目标失败；未达标、无法估算、细化失败或使用平面法线回退时检查警告。网格不会回写精确实体或源文件。
+**曲面离散质量**：正式 PNG、STL、`.fscene` 在独立副本上按定义三角化，重复实例复用局部网格并按世界位姿输出。以 0.05 mm 为目标，按采样偏差决定是否细化，最多三轮，保留已测偏差最小的有效候选。细化前先为所有选中的不同定义保留初始网格。`mesh_quality.unique_meshes` 统计局部网格数量，`triangles` 统计实际输出的三角形数量。驻留网格受内存预算约束，二进制 STL 的三角形计数须可用 32 位无符号整数表示。没有有效网格或违反硬上限时该目标失败；未达标、无法估算、细化失败或使用平面法线回退时检查警告。网格不会回写精确实体或源文件。
 
 `eval` / `export` 的 `--json` 响应按成功的网格输出提供 `mesh_quality[]`，无需 `--profile`。核对 `path`、`target_mm`、`estimated_mm`（所选对象最大采样估值，任一未知则为 `null`）、`met_target`、`triangles`、`attempts`（对象中最多尝试次数）、`fallback_corners` 和 `warnings`。估值不是连续曲面的严格误差上界，也不含函数拟合和 STL 坐标量化误差。布局 PNG 仅使用缓存的 0.5 mm 预览网格和法线，`attempts=0`；缺少法线字段的老缓存可读但着色退回平面，新增法线文件校验失败须重建缓存。精细缓存的警告见 `cache.warnings`。
 
@@ -488,14 +488,14 @@ fanshape inspect scene.step --against scene.iforge --json
 fanshape inspect pin.brep --against scene.iforge --part pin_b --json
 ```
 
-`--against` 先构建指定源再对照，隐含 `kind=export` 与 `compare`。默认对照全部可见对象，加 `--part pin_b` 只对照指定对象。不带 `--against` 时只查文件本身。可用 `--sha256` 固定文件版本。`query.format` 可省略，或与扩展名相符（`stl`、`step`/`stp`、`brep`）。单文件快照上限 64 MiB。检查 `asset.sha256`、`asset.bytes` 和 `schema=fanshape.export_check.v1`。
+`--against` 先构建指定源再对照，隐含 `kind=export` 与 `compare`。默认对照全部可见对象，加 `--part pin_b` 只对照指定对象。不带 `--against` 时只查文件本身。可用 `--sha256` 固定文件版本。`query.format` 可省略，或与扩展名相符（`stl`、`step`/`stp`、`brep`）。单文件快照受字节预算约束。检查 `asset.sha256`、`asset.bytes` 和 `schema=fanshape.export_check.v1`。
 
 `verification_scope` 是实际到达的判定层级（`file` 文件、`mesh` 网格、`geometry` 实体、`summary` 摘要、`enhanced` 增强对照），不代表成功。`checks.geometry_valid` 与 `checks.summary_match` 分别保留旧别名 `exact_geometry`、`source_match`。即使摘要通过，`shape_match` 与 `design_intent` 仍为 `null`。检查 `unchecked`：孔位、槽位、内腔和装配接口都可能在摘要不变时移动。按交付要求另查关键位置，不要宣称形状完全一致。
 
 不同 CLI 调用不共享导出记录，`provenance.status` 为 `unknown`。用 `--sha256` 固定要检查的文件字节，并显式指定 `--against` 对照的设计版本。
 
-- **二进制 STL**（最多 1,000,000 个三角形，假定 mm）：核对记录数与文件长度、坐标有限性、零面积、存储法向及绕向。按实际 float32 端点匹配共享边，只归一正负零，不焊接、不按距离合并。报告单次边、多用边、方向冲突和按边连通的分量；仅对单个闭合且边方向一致的分量检查有符号体积。拼缝、空腔和多件装配都可能产生告警，可分别导出单个对象定位。不能用 `compare`，不检查自交或顶点邻域，不证明 B-Rep 有错或制造合格。
-- **STEP/BREP**（最多 256 个出现项）：检查读入、根转换和逐实体深检，STEP 还检查导出结束标记。`compare` 按几何摘要一对一配对，不依赖名称或顺序。实体数须一致；尺寸、世界包围盒与质心各分量绝对差 ≤ 0.001 mm，体积相对差 ≤ 10⁻⁶。检查 `comparison.pairs`、`unmatched` 和 `extra_members`。这些是交换回归阈值，不是配合公差；相符不证明形状、特征树或下游兼容性完全一致。
+- **二进制 STL**（按内存预算检查，假定 mm）：核对记录数与文件长度、坐标有限性、零面积、存储法向及绕向。按实际 float32 端点匹配共享边，只归一正负零，不焊接、不按距离合并。报告单次边、多用边、方向冲突和按边连通的分量；仅对单个闭合且边方向一致的分量检查有符号体积。拼缝、空腔和多件装配都可能产生告警，可分别导出单个对象定位。不能用 `compare`，不检查自交或顶点邻域，不证明 B-Rep 有错或制造合格。
+- **STEP/BREP**：检查读入、根转换和逐实体深检，STEP 还检查导出结束标记。`compare` 按几何摘要一对一配对，不依赖名称或顺序。实体数须一致；尺寸、世界包围盒与质心各分量绝对差 ≤ 0.001 mm，体积相对差 ≤ 10⁻⁶。检查 `comparison.pairs`、`unmatched` 和 `extra_members`。这些是交换回归阈值，不是配合公差；相符不证明形状、特征树或下游兼容性完全一致。
 - **结果**：读取 `verified` 和 `status`，不能只看 CLI 退出码。`verified` 只涵盖实际执行的检查；`warning` 需复核，`failed` 表示检查失败（含源不匹配），`unchecked` 表示分析预算等限制导致检查未完成，后三者均不算通过。查看 `reason`、`checks`（`null` 为未查）及 `limitations`。请求错误、指定 SHA-256 不符、文件不可访问或超过快照上限等返回工具 `error`。不自动修复，不反写源或实体。
 
 先核验，再改孔径、复测旧文件，最后另存复验。旧 STEP 仍可读，但应 `source_match=false`；只有重新导出的文件匹配新修订。这里采用新文件名，避免覆盖输入或历史结果。
@@ -550,7 +550,24 @@ fanshape inspect examples\plate.iforge --query '{"kind":"section","axis":"z","of
 fanshape export examples\flange.iforge --out flange.stp --out flange.png --view top --size 512 --json
 ```
 
-每次 CLI 调用独立。退出码 0 表示成功，2 表示输入、解析、类型或依赖错误，3 表示建模或几何检查失败，4 表示内核或通信故障，5 表示至少一项导出失败。单次请求最多 16 个输出，预览分辨率 128 至 2048，默认 1024。源文件上限 1 MiB、32768 个词法单元。
+每次 CLI 调用独立。退出码 0 表示成功，2 表示输入、解析、类型或依赖错误，3 表示建模或几何检查失败，4 表示内核或通信故障，5 表示至少一项导出失败。单次请求最多 16 个输出，预览分辨率 128 至 2048，默认 1024。
+
+## 装配规模与资源预算
+
+无需开启大装配模式。用 `place_array` 表达重复放置，用 `--selection` 选择阵列根、刚性组或叶路径。以下命令以仓库根目录为工作目录：
+
+```powershell
+fanshape eval examples/large-assembly.iforge --summary --profile --json
+fanshape inspect examples/large-assembly.iforge --selection tiles --query '{"kind":"bom","limit":32}' --json
+fanshape inspect examples/large-assembly.iforge --query '{"kind":"scene","bounds":[[-496,-496,-2],[-494,-494,2]],"interference":true,"limit":4}' --json
+```
+
+- `eval --summary --json` 在成功的精确构建中返回 `part_count`，省略 `parts`、`validation`、`rebuilt`、`reused_features` 和 `assembly.changed_instances`。布局模式加 `--summary` 只统计可见对象数量，不返回 `objects` 和 `assembly` 大表。验证、交付和故障恢复不减项。要检查每件的告警请去掉 `--summary`。`--profile` 增加 `occurrences`、`unique_geometry`、`definitions_built`、`placed_occurrences`、`reused_assembly_components`（复用求解的受约束分量数）、`worker_build_peak_rss_bytes`（构建完成时的进程峰值，不含后续导出，无法读取时为 null）与 `budget`。
+- `scene`、`assembly`、`bom` 和 STEP/BREP `export` 查询可指定从 0 开始的 `offset`、正整数 `limit`；只传 `offset` 时每页 32 项，两者均省略则维持完整结果。用 `total` 和 `next_offset` 翻页，到 `null` 为止。`assembly` 按顶层刚体分页，`bom` 先分页叶片再汇总，`quantity` 是本页数量。`export` 先对全体完成核验再分页 `members` 和 `comparison.pairs`；分页不降低证据要求。
+- `layout` 使用显式 `preview.center` 和 `preview.span` 时，若粗网格估计偏差超过一像素且缓存细网格偏差更小，则按定义加载细网格。`profile.fine_meshes_loaded` 给出数量；自动取景保留粗网格。布局预览始终不是精确验证。
+- `scene.bounds` 为世界空间 `[最小点,最大点]`，筛选包围盒相交的对象；`interference:true` 在分页前对整个筛选集合做包围盒树筛选，再用精确实体检查候选对。`interference.pairs` 不包含包围盒明确分离的对；`candidate_count` 不是穿透对数。没有要求检查时不能推断无碰撞。
+- 默认每个建模工作进程 16384 MiB，每个请求 1800000 ms。`fanshape doctor --budget policy.json --json` 查看实际配置。文件示例 `{"memory_mb":8192,"timeout_ms":600000}`，可只写一个字段。按字段取 `--budget` 文件、环境变量 `FANSHAPE_MEMORY_MB` / `FANSHAPE_TIMEOUT_MS`、默认值，优先级从高到低。`memory_mb` 取 128–65536。预算不是可用物理内存保证，几何复杂度、密集干涉和交换格式也会影响规模。
+- 内存预算的 1/64 用于单份源码字节预检，1/16 用于词法单元存储，1/4 用于单个 CAD 文件，1/2 用于累计依赖快照。装配展开、运动位姿、稀疏秩、网格等另做分阶段检查，并非分别预分配这几块内存。`E_BUDGET` 若含 `error.usage`，读取 `stage`、`resource`、`required_bytes` 和 `budget_bytes`，缩小任务或提高对应预算。进程超时、系统内存限制或通信异常仍可能返回 `E_KERNEL`。单零件造型、递归深度、抽样与加强核验等独立安全约束仍然生效。
 
 ## 出错后
 

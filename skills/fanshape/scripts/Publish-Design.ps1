@@ -35,7 +35,7 @@ foreach ($file in $inputs) {
     $i++
     $folder = (New-Item -ItemType Directory -Path (Join-Path $outputDir ('design-{0:d3}' -f $i))).FullName
     $base = Join-Path $folder 'model'
-    $build = Invoke-Design @('eval',$file,'--no-overwrite','--save',"$base.iforge",'--out',"$base.step",'--out',"$base.stl",'--out',"$base.png",'--out',"$base.fscene")
+    $build = Invoke-Design @('eval',$file,'--summary','--no-overwrite','--save',"$base.iforge",'--out',"$base.step",'--out',"$base.stl",'--out',"$base.png",'--out',"$base.fscene")
     if (!$build.valid -or $build.exports.Count -ne 5) { throw 'Incomplete output set' }
     $step = Invoke-Design @('inspect',"$base.step",'--against',"$base.iforge")
     $stl = Invoke-Design @('inspect',"$base.stl",'--query',$check)

@@ -92,6 +92,9 @@ fn encode_route(
 
 impl Kernel for OcctKernel {
     type Shape = Shape;
+    fn occurrence(&self, local: &Shape, pose: geometry::Frame) -> Result<Shape> {
+        self.located(local, pose)
+    }
     fn make(&self, op: &Op, input: &[&Shape], feature: u32) -> Result<Shape> {
         let (name, v) = match op {
             Op::Member(i) => (Operation::Member, vec![*i as f64]),

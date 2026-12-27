@@ -37,6 +37,7 @@
 #include <STEPControl_Reader.hxx>
 #include <STEPControl_Writer.hxx>
 #include <TopoDS_Compound.hxx>
+#include <tuple>
 #include <TopoDS_Solid.hxx>
 #include <TopoDS_Wire.hxx>
 #include <gp_Circ.hxx>
@@ -348,6 +349,7 @@ void dispatch(Reply *res, Operation op, const Shape *const *input, size_t n,
     // Use the same location datum for tags so IsSame still finds each edge.
     const TopLoc_Location location(t);
     result = shape(0);
+    result.strictMembers.reset(); // the imported index uses the original locations
     result.body.Move(location);
     for (auto &entry : result.tags)
       entry.first.Move(location);
@@ -367,10 +369,15 @@ void dispatch(Reply *res, Operation op, const Shape *const *input, size_t n,
   else if (op == Operation::edges)
     data = edges(shape(0), policy);
   else if (op == Operation::member) {
-    auto list = indexOf(shape(0).body, TopAbs_SOLID);
-    check(v(0) >= 0 && v(0) < list.Extent(), Status::Topology,
-          "invalid solid index");
-    s = list(int(v(0)) + 1);
+    const auto &members = shape(0).strictMembers;
+    if (members) {
+      check(v(0) >= 0 && v(0) < members->size(), Status::Topology, "invalid solid index");
+      s = members->at(static_cast<size_t>(v(0)));
+    } else {
+      auto list = indexOf(shape(0).body, TopAbs_SOLID);
+      check(v(0) >= 0 && v(0) < list.Extent(), Status::Topology, "invalid solid index");
+      s = list(int(v(0)) + 1);
+    }
     auto edges = indexOf(s, TopAbs_EDGE);
     for (auto &entry : shape(0).tags)
       if (edges.Contains(entry.first))
@@ -425,6 +432,10 @@ void dispatch(Reply *res, Operation op, const Shape *const *input, size_t n,
     const auto root = shapes->NewShape();
     TDataStd_Name::Set(root, "FanShape");
     std::map<std::string, TDF_Label> groups;
+    // Reuse only the same local topology, orientation and style. The component
+    // label and parent-relative transform still belong to each occurrence.
+    using Product = std::tuple<const TopoDS_TShape *, TopAbs_Orientation, double, double, double>;
+    std::map<Product, TDF_Label> products;
     size_t cursor = 0;
     auto integer = [&](double max) {
       const auto x = v(cursor++);
@@ -443,14 +454,17 @@ void dispatch(Reply *res, Operation op, const Shape *const *input, size_t n,
         check(ch != 0, "invalid STEP label");
         name.push_back(static_cast<char>(ch));
       }
-      const auto item = shapes->NewShape();
       auto solids = indexOf(shape(i).body, TopAbs_SOLID);
       check(solids.Extent() == 1, "expected one solid per STEP component");
       const auto& body = solids.FindKey(1);
-      // Shared TShapes would collapse distinct occurrence styles in the STEP
-      // transfer map. Copy topology only; leave analytic geometry shared.
-      BRepBuilderAPI_Copy local(body.Located(TopLoc_Location()), false, false);
-      shapes->SetShape(item, local.Shape());
+      const Product key{body.TShape().get(), body.Orientation(), red, green, blue};
+      auto [product, fresh] = products.try_emplace(key);
+      auto &item = product->second;
+      if (fresh) {
+        item = shapes->NewShape();
+        BRepBuilderAPI_Copy local(body.Located(TopLoc_Location()), false, false);
+        shapes->SetShape(item, local.Shape());
+      }
       // Group transforms arrive in world space. XCAF components instead
       // need the local transform relative to the immediately enclosing group.
       TopLoc_Location parentWorld;
@@ -483,9 +497,10 @@ void dispatch(Reply *res, Operation op, const Shape *const *input, size_t n,
         start = sep + 1;
       }
       const TCollection_ExtendedString label(name.substr(start).c_str(), true);
-      TDataStd_Name::Set(item, label);
-      colors->SetColor(item, Quantity_Color(red, green, blue, Quantity_TOC_sRGB),
-                       XCAFDoc_ColorSurf);
+      if (fresh) {
+        TDataStd_Name::Set(item, label);
+        colors->SetColor(item, Quantity_Color(red, green, blue, Quantity_TOC_sRGB), XCAFDoc_ColorSurf);
+      }
       const auto child = shapes->AddComponent(parent, item, parentWorld.Inverted() * body.Location());
       TDataStd_Name::Set(child, label);
     }
@@ -513,6 +528,14 @@ void dispatch(Reply *res, Operation op, const Shape *const *input, size_t n,
     check(BRepTools::Read(s, path, b), "BREP read failed");
   } else
     throw std::runtime_error("unknown bridge operation");
+  if (!s.IsNull() && (op == Operation::read_step || op == Operation::read_brep)) {
+    const auto list = indexOf(s, TopAbs_SOLID);
+    auto members = std::make_shared<std::vector<TopoDS_Shape>>();
+    members->reserve(list.Extent());
+    for (int i = 1; i <= list.Extent(); ++i)
+      members->push_back(list(i));
+    result.strictMembers = members;
+  }
   if (!s.IsNull())
     res->shape = new Shape(std::move(result));
   if (!data.empty()) {

@@ -69,7 +69,9 @@ impl Asset {
             match (key, &v.kind) {
                 ("path", Kind::Text(s)) => a.path = s.clone(),
                 ("sha256", Kind::Text(s)) => a.sha256 = s.to_ascii_lowercase(),
-                ("member", Kind::Number(n)) if n.fract() == 0. && (1.0..=4096.).contains(n) => {
+                ("member", Kind::Number(n))
+                    if n.fract() == 0. && (1.0..=f64::from(u32::MAX)).contains(n) =>
+                {
                     a.member = Some(*n as u32)
                 }
                 ("part", Kind::Text(s))

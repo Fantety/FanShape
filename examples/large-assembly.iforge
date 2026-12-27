@@ -1,0 +1,6 @@
+# 100 x 100 independent occurrences. Grid spans, not pitches, are in mm.
+param columns=100
+param rows=100
+param pitch=10
+part tile=box(4,6,2)
+instance tiles=place_array(tile,positions=grid(columns,rows,(columns-1)*pitch,(rows-1)*pitch),fixed=true)

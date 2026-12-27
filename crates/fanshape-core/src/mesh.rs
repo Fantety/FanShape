@@ -1,11 +1,42 @@
-//! Only export copies pass through this policy. Reserve every occurrence's
+//! Only export copies pass through this policy. Reserve every definition's
 //! first mesh before spending the scene's remaining budget on refinements.
 use crate::{Engine, Kernel, MESH_TOL};
 use fanshape_kernel::{KernelErrorKind, MeshSample, MeshSettings, StyledShape};
 use fanshape_lang::{Error, Result};
 use serde::{Deserialize, Serialize};
 
-pub(crate) const LIMIT: usize = 1_000_000;
+use fanshape_kernel::geometry::Frame;
+use std::rc::Rc;
+pub(crate) fn triangle_budget() -> usize {
+    (fanshape_lang::ResourceBudget::current().bytes() / 4 / 128).min(u32::MAX as usize)
+}
+#[cfg(test)]
+const LIMIT: usize = 1_000_000;
+// One immutable shaded selection per revision; the cache cannot outlive its geometry.
+// STL uses different precision/normal checks and is never satisfied by this entry.
+pub(crate) struct Shaded {
+    names: Vec<String>,
+    budget: usize,
+    meshes: Vec<PlacedMesh>,
+    quality: MeshQuality,
+}
+#[derive(Clone)]
+pub(crate) struct PlacedMesh {
+    pub local: Rc<MeshSample>,
+    pub pose: Frame,
+}
+impl PlacedMesh {
+    pub fn world(&self) -> MeshSample {
+        let mut m = (*self.local).clone();
+        for p in m.triangles.iter_mut().flatten() {
+            *p = self.pose.transform(*p);
+        }
+        for n in m.normals.iter_mut().flatten() {
+            *n = self.pose.direction(n.map(f64::from)).map(|v| v as f32);
+        }
+        m
+    }
+}
 pub(crate) const COARSE: f64 = 0.5;
 // Keep the established first-pass boundary sampling on mating circular rims.
 const BOUNDARY: f64 = 0.25_f64.to_degrees();
@@ -25,6 +56,8 @@ pub(crate) enum MeshTarget {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct MeshQuality {
+    #[serde(default)]
+    pub unique_meshes: usize,
     pub target_mm: f64,
     pub estimated_mm: Option<f64>,
     pub triangles: usize,
@@ -38,6 +71,7 @@ pub struct MeshQuality {
 impl MeshQuality {
     pub(crate) fn new(target_mm: f64) -> Self {
         Self {
+            unique_meshes: 0,
             target_mm,
             estimated_mm: Some(0.),
             triangles: 0,
@@ -144,11 +178,7 @@ impl Candidate {
                 }
             }
             self.attempts += 1;
-            let options = settings(
-                level,
-                matches!(target, MeshTarget::Png | MeshTarget::Scene),
-                limit,
-            );
+            let options = settings(level, !matches!(target, MeshTarget::Stl), limit);
             let result = sample(options).and_then(|mesh| {
                 let mesh = checked(mesh, options)?;
                 if matches!(target, MeshTarget::Stl)
@@ -202,43 +232,89 @@ impl<K: Kernel> Engine<K> {
         &self,
         items: &[StyledShape<'_, K::Shape>],
         target: MeshTarget,
-    ) -> Result<(Vec<MeshSample>, MeshQuality)> {
-        let mut quality = MeshQuality::new(MESH_TOL);
-        let mut candidates = Vec::with_capacity(items.len());
-        let mut total = 0;
-        let hard_limit = matches!(target, MeshTarget::Scene | MeshTarget::FineCache);
-        for p in items {
-            let limit = if hard_limit { LIMIT } else { u32::MAX as usize } - total;
-            if limit == 0 {
-                return Err(Error::new("E_BUDGET", "mesh triangle budget exceeded"));
+    ) -> Result<(Vec<PlacedMesh>, MeshQuality)> {
+        let shaded = matches!(target, MeshTarget::Png | MeshTarget::Scene);
+        let budget = triangle_budget();
+        if shaded {
+            if let Some(cache) = self.shaded.borrow().as_ref()
+                && cache.budget == budget
+                && cache
+                    .names
+                    .iter()
+                    .map(String::as_str)
+                    .eq(items.iter().map(|p| p.name))
+            {
+                return Ok((cache.meshes.clone(), cache.quality.clone()));
             }
-            let mut candidate = Candidate::default();
-            candidate.advance(p.name, limit, target, &mut quality, |s| {
-                self.kernel.mesh_sample(p.shape, s)
-            })?;
-            total += candidate.best.as_ref().unwrap().triangles.len();
-            candidates.push(candidate);
+            self.shaded.take();
         }
+        let mut quality = MeshQuality::new(MESH_TOL);
+        let mut lookup = std::collections::BTreeMap::new();
+        let mut unique = Vec::new();
+        let mut instances = Vec::with_capacity(items.len());
+        for p in items {
+            // Cache generation passes definition-local shapes, never world placements.
+            let leaf = if matches!(target, MeshTarget::FineCache) {
+                None
+            } else {
+                self.leaves.get(p.name)
+            };
+            let key = leaf.map_or(p.name, |l| l.key.as_str());
+            let index = *lookup.entry(key).or_insert_with(|| {
+                let shape = leaf.map_or(p.shape, |l| l.local.solid.shape());
+                unique.push((p.name, shape, Candidate::default()));
+                unique.len() - 1
+            });
+            instances.push((index, leaf.map_or_else(crate::assets::identity, |l| l.pose)));
+        }
+        let mut resident = 0usize;
+        for _ in 0..2 {
+            for (name, shape, candidate) in &mut unique {
+                resident -= candidate.best.as_ref().map_or(0, |m| m.triangles.len());
+                let limit = budget.saturating_sub(resident);
+                if limit == 0 {
+                    return Err(Error::new(
+                        "E_BUDGET",
+                        "mesh resident triangle budget exceeded",
+                    ));
+                }
+                candidate.advance(name, limit, target, &mut quality, |s| {
+                    self.kernel.mesh_sample(shape, s)
+                })?;
+                resident += candidate.best.as_ref().unwrap().triangles.len();
+            }
+        }
+        let samples = unique
+            .into_iter()
+            .map(|(_, _, c)| (Rc::new(c.best.unwrap()), c.attempts))
+            .collect::<Vec<_>>();
         let mut meshes = Vec::with_capacity(items.len());
-        for (p, mut candidate) in items.iter().zip(candidates) {
-            total -= candidate.best.as_ref().unwrap().triangles.len();
-            candidate.advance(
-                p.name,
-                LIMIT.saturating_sub(total),
-                target,
-                &mut quality,
-                |s| self.kernel.mesh_sample(p.shape, s),
-            )?;
-            let mesh = candidate.best.unwrap();
-            total += mesh.triangles.len();
-            quality.record(p.name, &mesh, candidate.attempts);
-            meshes.push(mesh);
+        for (p, (index, pose)) in items.iter().zip(instances) {
+            let (mesh, attempts) = &samples[index];
+            quality.record(p.name, mesh, *attempts);
+            meshes.push(PlacedMesh {
+                local: mesh.clone(),
+                pose,
+            });
+        }
+        quality.unique_meshes = samples.len();
+        if shaded {
+            self.shaded.replace(Some(Shaded {
+                names: items.iter().map(|p| p.name.to_owned()).collect(),
+                budget,
+                meshes: meshes.clone(),
+                quality: quality.clone(),
+            }));
         }
         Ok((meshes, quality))
     }
 
     pub(crate) fn coarse_mesh(&self, shape: &K::Shape) -> fanshape_kernel::Result<MeshSample> {
-        let options = settings((COARSE, BOUNDARY, 0.5_f64.to_degrees()), true, LIMIT);
+        let options = settings(
+            (COARSE, BOUNDARY, 0.5_f64.to_degrees()),
+            true,
+            triangle_budget(),
+        );
         checked(self.kernel.mesh_sample(shape, options)?, options)
     }
 }

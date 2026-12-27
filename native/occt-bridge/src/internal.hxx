@@ -26,6 +26,7 @@ struct Shape {
   std::set<unsigned> deleted;
   std::string warning;
   std::shared_ptr<const Catalog> catalog;
+  std::shared_ptr<const std::vector<TopoDS_Shape>> strictMembers;
 };
 using Data = std::vector<double>;
 Data meshSample(const TopoDS_Shape &, const Data &);

@@ -101,8 +101,10 @@ pub(super) struct Options {
 impl Options {
     pub fn set_selection(&mut self, names: Option<Vec<String>>) -> Result<()> {
         if let Some(v) = names {
-            if self.part.is_some() || v.is_empty() || v.len() > 256 {
-                return Err(invalid("selection needs 1..256 names and excludes part"));
+            if self.part.is_some() || v.is_empty() {
+                return Err(invalid(
+                    "selection needs at least one name and excludes part",
+                ));
             }
             self.selection = v;
         }

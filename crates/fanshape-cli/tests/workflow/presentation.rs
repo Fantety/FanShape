@@ -170,3 +170,31 @@ fn cli_and_session_match_for_fixed_camera_keyframes() {
     assert_eq!(read("a.png"), read("cli.png"));
     assert_ne!(read("a.png"), read("b.png"));
 }
+
+#[test]
+fn obj_rejects_late_errors_without_publishing_partial_files() {
+    let root = tempfile::tempdir().unwrap();
+    let file = root.path().join("parts.fscene");
+    let dest = root.path().join("converted");
+    let run = || {
+        Command::new(EXE)
+            .arg("obj")
+            .arg(&file)
+            .arg(&dest)
+            .arg("--json")
+            .output()
+            .unwrap()
+    };
+    let item = json!({"name":"one","color_rgb":[0,1,255],"triangles":[[[0,0,0],[1,0,0],[0,1,0]]]});
+    let mut scene = json!({"schema":"fanshape.render_scene.v2","up":"z","units":"mm","handedness":"right","geometry_space":"world","objects":[item,item]});
+    scene["objects"][1]["normals"] = json!([[[0, 0, 1], [0, 0, 1], [0, 0, 0]]]);
+    fs::write(&file, scene.to_string()).unwrap();
+    assert!(!run().status.success() && !dest.exists());
+    scene["objects"][1]["normals"][0][2][2] = json!(1);
+    fs::write(&file, scene.to_string()).unwrap();
+    assert!(run().status.success());
+    let obj = fs::read_to_string(dest.join("scene.obj")).unwrap();
+    assert!(obj.contains("f -3 -2 -1\n") && obj.contains("f -3//-3 -2//-2 -1//-1"));
+    assert!(!run().status.success());
+    assert_eq!(obj, fs::read_to_string(dest.join("scene.obj")).unwrap());
+}

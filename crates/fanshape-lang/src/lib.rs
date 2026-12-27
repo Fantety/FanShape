@@ -1,3 +1,6 @@
+mod budget;
+pub use budget::{ResourceBudget, ResourceUsage};
+mod arrays;
 mod assets;
 pub use assets::{Asset, assets};
 mod dimensions;
@@ -54,7 +57,7 @@ pub struct Error {
     pub code: String,
     pub line: usize,
     pub feature: String,
-    pub reason: String,
+    pub reason: Box<str>,
     pub suggestion: Box<str>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub argument: Option<Box<ArgumentDiagnostic>>,
@@ -62,6 +65,8 @@ pub struct Error {
     pub selection: Option<Box<Selection>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assembly: Option<Box<MateDiagnostic>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<Box<ResourceUsage>>,
 }
 impl Error {
     pub fn new(code: &str, reason: impl Into<String>) -> Self {
@@ -109,11 +114,12 @@ impl Error {
             code: code.into(),
             line: 0,
             feature: String::new(),
-            reason: reason.into(),
+            reason: reason.into().into_boxed_str(),
             suggestion: suggestion.into(),
             argument: None,
             selection: None,
             assembly: None,
+            usage: None,
         }
     }
     pub fn with_suggestion(mut self, suggestion: &str) -> Self {
@@ -686,11 +692,12 @@ pub fn compile_with_radii(
     let mut params = Params::new();
     let mut parts = BTreeMap::new();
     let mut instances = BTreeMap::new();
+    let mut arrays = vec![];
     let mut datums = BTreeMap::new();
     let mut paths = BTreeMap::new();
     let mut sketches = BTreeMap::new();
     let mut mates = vec![];
-    let graph = SourceGraph::collect(&g);
+    let mut graph = SourceGraph::collect(&g);
     for (key, driven) in graph.order(None, &g)? {
         if let Some(&binding) = g.radii.get(key.as_str()) {
             let selector = g
@@ -742,32 +749,25 @@ pub fn compile_with_radii(
                 };
                 if v.output() != Some(expected) {
                     return Err(invalid(
-                        "instance requires place(...); mate requires a mate operation",
+                        "instance requires place(...) or place_array(...); mate requires a mate operation",
                     )
                     .at(d.expr.line, key));
                 }
                 let call = v.call()?;
-                let refs: &[&str] = if instance {
-                    &["part"]
-                } else if call.name == "ground" {
-                    &["a"]
-                } else {
-                    &["a", "b"]
-                };
-                let kind = if instance { "part" } else { "instance" };
-                for field in refs {
-                    let name = call.arg(field)?.symbol()?;
-                    if !defs.get(name).is_some_and(|def| {
-                        def.decl == kind || (kind == "part" && def.decl == "external")
-                    }) {
-                        return Err(
-                            Error::new("E_DEPENDENCY", format!("expected {kind}: {name}"))
-                                .at(d.expr.line, key),
-                        );
-                    }
-                }
                 if instance {
-                    instances.insert(key.clone(), v);
+                    let name = call.arg("part")?.symbol()?;
+                    if !defs
+                        .get(name)
+                        .is_some_and(|def| matches!(def.decl.as_str(), "part" | "external"))
+                    {
+                        return Err(Error::new("E_DEPENDENCY", format!("expected part: {name}"))
+                            .at(d.expr.line, key));
+                    }
+                    if call.name == "place_array" {
+                        arrays.push((key.clone(), v));
+                    } else {
+                        instances.insert(key.clone(), v);
+                    }
                 } else {
                     if call.args.get("b") == call.args.get("a") {
                         return Err(
@@ -792,6 +792,25 @@ pub fn compile_with_radii(
                 paths.insert(key.clone(), v);
             }
             _ => (),
+        }
+    }
+    for (key, v) in arrays {
+        let call = v.call()?;
+        arrays::expand(&key, call, &mut instances, &defs, &mut graph)
+            .map_err(|e| e.at(call.line, &key))?;
+    }
+    for (key, mate) in &mates {
+        let c = mate.call()?;
+        for field in ["a", "b"] {
+            if let Some(v) = c.args.get(field) {
+                let name = v.symbol()?;
+                if !instances.contains_key(name) {
+                    return Err(
+                        Error::new("E_DEPENDENCY", format!("expected instance: {name}"))
+                            .at(c.line, key),
+                    );
+                }
+            }
         }
     }
     mates.sort_by_key(|(key, _)| defs[key].expr.span.start);

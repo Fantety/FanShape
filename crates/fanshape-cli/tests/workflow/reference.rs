@@ -105,7 +105,10 @@ fn paged_reference_has_independent_resource_limits() {
     k.write(&group, &root.join("large.brep"), Format::Brep)
         .unwrap();
     let mut m = TestSession::new(root);
-    assert!(m.call("inspect", json!({"file":"large.brep"}))["error"].is_object());
+    assert_eq!(
+        m.call("inspect", json!({"file":"large.brep"}))["asset"]["solids"],
+        257
+    );
     let page=m.call("inspect",json!({"file":"large.brep","query":{"kind":"reference","verify":false,"offset":254,"limit":2}}));
     assert_eq!(page["total"], 257, "{page}");
     assert_eq!(page["next_offset"], 256);
@@ -143,7 +146,7 @@ fn paged_reference_has_independent_resource_limits() {
         "inspect",
         json!({"file":"too-many.brep","query":{"kind":"reference"}}),
     );
-    assert!(error["error"]["reason"].as_str().unwrap().contains("4096"));
+    assert_eq!(error["total"], 4097, "{error}");
     fs::File::create(root.join("too-big.step"))
         .unwrap()
         .set_len(128 * 1024 * 1024 + 1)

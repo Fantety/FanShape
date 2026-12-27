@@ -16,14 +16,14 @@ enum Kind {
     Spherical,
     Planar,
 }
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub(super) struct Joint {
     kind: Kind,
     pub fa: Frame,
     pub fb: Frame,
     pub coordinates: Vec<Coordinate>,
 }
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub(super) struct Coordinate {
     pub name: &'static str,
     pub target: Option<f64>,
@@ -284,18 +284,31 @@ pub(super) fn seed(
     }
     let old = poses.to_vec();
     let mut known = grounded.to_vec();
+    let mut adjacency = vec![vec![]; poses.len()];
+    for (i, (m, _)) in joints.iter().enumerate() {
+        adjacency[m.a].push(i);
+        adjacency[m.b].push(i);
+    }
+    let mut queue = std::collections::VecDeque::new();
+    queue.extend(group.iter().copied().filter(|&i| known[i]));
+    let mut roots = group.iter().copied();
     loop {
-        let mut progress = false;
-        for (m, j) in &joints {
-            if known[m.a] == known[m.b] {
+        let parent = if let Some(i) = queue.pop_front() {
+            i
+        } else if let Some(i) = roots.find(|&i| !known[i]) {
+            known[i] = true;
+            i
+        } else {
+            break;
+        };
+        for &index in &adjacency[parent] {
+            let (m, j) = joints[index];
+            let child = if parent == m.a { m.b } else { m.a };
+            if known[child] {
                 continue;
             }
             let t = j.transform(j.relative(m, &old));
-            let (parent, child, delta) = if known[m.a] {
-                (m.a, m.b, t)
-            } else {
-                (m.b, m.a, t.inverse())
-            };
+            let delta = if parent == m.a { t } else { t.inverse() };
             let p = poses[parent].compose(delta);
             if p.origin().iter().any(|v| v.abs() > 1e9) {
                 return Err(invalid("joint pose outside ±1e9 mm").at(m.line, &m.name));
@@ -303,13 +316,7 @@ pub(super) fn seed(
             poses[child] = Frame::new(p.origin(), p.u(), p.v())
                 .ok_or_else(|| invalid("invalid joint pose"))?;
             known[child] = true;
-            progress = true;
-        }
-        if !progress {
-            let Some(&i) = group.iter().find(|&&i| !known[i]) else {
-                break;
-            };
-            known[i] = true;
+            queue.push_back(child);
         }
     }
     Ok(())
