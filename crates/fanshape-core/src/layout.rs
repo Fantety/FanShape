@@ -210,6 +210,7 @@ pub struct Layout {
     pub source: String,
     pub dir: PathBuf,
     pub paths: Vec<PathBuf>,
+    pub no_overwrite: bool,
     pub selection: Vec<String>,
     pub part: Option<String>,
     pub size: usize,
@@ -404,7 +405,7 @@ impl Layout {
                 .map_err(error)?
                 .into_temp_path();
             preview.draw(&temp, &labels, &mut meshes.clone(), &self.view, self.size)?;
-            temp.persist(path).map_err(error)?;
+            crate::session::publish_file(temp, path, self.no_overwrite).map_err(error)?;
         }
         Ok(
             json!({"mode":"layout","read_only":true,"verified":false,"unavailable_sources":unavailable,"schema":SCHEMA,"exports":self.paths,

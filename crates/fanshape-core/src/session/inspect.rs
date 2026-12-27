@@ -91,15 +91,30 @@ impl<B: Backend> Session<B> {
                     "external inspection accepts member, sha256 and faces/edges/section/features/adjacency/structure/relations/thickness, reference or export queries only",
                 ).with_suggestion("inspect file alone to list external members; see topic=inspection"));
             }
-            return self
+            let mut report = self
                 .backend
                 .request(Request::External {
-                    path,
+                    path: path.clone(),
                     sha256,
                     member,
                     query,
                 })?
-                .report();
+                .report()?;
+            if report["mode"] == "export_check"
+                && let Some(output) = self.outputs.get(&export::target_key(&path))
+                && let Some(digest) = &output.digest
+            {
+                let matches = report["asset"]["sha256"].as_str() == Some(digest);
+                let status = if !matches {
+                    "unknown"
+                } else if output.revision == self.revision {
+                    "current_revision"
+                } else {
+                    "stale_revision"
+                };
+                report["provenance"] = json!({"status":status,"last_export_revision":output.revision,"digest_match":matches});
+            }
+            return Ok(report);
         }
         if matches!(query, Some(Query::Export(_))) {
             return Err(invalid("export checks require a file; see topic=export"));
@@ -118,6 +133,12 @@ impl<B: Backend> Session<B> {
                     .with_suggestion("use inspect with topic=core for the topic index")
             })?;
             return Ok(json!({"spec":guide}));
+        }
+        if let Some(Query::Trial { candidates, checks }) = query {
+            if lint || part.is_some() {
+                return Err(invalid("trial requires only candidates and shared checks"));
+            }
+            return self.trial(&candidates, &checks);
         }
         if let Some(Query::Source { name, offset }) = query {
             if lint || part.is_some() {

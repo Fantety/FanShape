@@ -8,11 +8,23 @@ For mixed topology use `{"kind":"reference","offset":0,"limit":8}`. Choose a ver
 
 ## Check written files
 
-Use fresh output paths in existing directories. `export SOURCE --out part.step --out part.brep --json` rebuilds from the saved file. `--part` or repeated `--selection` filters geometry, never the editable source. Match the same selection on readback. Use `export SOURCE --bundle NEW_DIR --json` for locked dependencies and reopen `NEW_DIR/main.iforge` after moving the directory.
+Use fresh output paths in existing directories. `export SOURCE --out part.step --out part.brep --no-overwrite --json` rebuilds from the saved file. Use `--no-overwrite` on `eval` too: it protects each `--out` and `--save` independently; otherwise files may be replaced. Use distinct paths outside cache and bundle directories. Check `exports` and `failures` before retrying only failed targets from the newly saved source. `--part` or repeated `--selection` filters geometry, never the editable source. Match the same selection on readback. Use `export SOURCE --bundle NEW_DIR --json` for locked dependencies and reopen `NEW_DIR/main.iforge` after moving the directory.
 
-- STEP/BREP: `inspect part.step --against SOURCE --json` checks solid counts, size, position and volume. Require `verified` and `checks.source_match`; this is not a proof of shape identity.
-- Binary STL: `inspect part.stl --query '{"kind":"export"}' --json`. Check status, triangles, normals and boundary edges. `warning`, `failed` and `unchecked` are not verified results.
+- STEP/BREP: `inspect part.step --against SOURCE --json` checks solid counts, size, position and volume. Require `verified`, `verification_scope=summary` and `checks.summary_match` (legacy `source_match`). Read `unchecked`. Matching summaries can hide relocated holes, slots or cavities. Use the additional checks below as needed and pin `asset.sha256` with `--sha256` on follow-ups. A new invocation does not know which edit produced the bytes.
+- Binary STL: `inspect part.stl --query '{"kind":"export"}' --json`. Check status, triangles, normals and `mesh_class`. For `multiple_components` inspect separate solids; for `edge_defects` review boundary, nonmanifold and orientation counts. A `single_closed_component` is not manufacturing certification. `warning`, `failed` and `unchecked` are not verified results.
 - PNG is a preview. Keep center, span, direction and size fixed across comparisons. A `.fscene` already has world-space triangles: do not reapply transforms or use the triangles as exact geometry.
+
+## Compare material and critical interfaces
+
+For example, compare a prior STEP with a saved design containing part `p` and a right-hand cylindrical face centered at x=24 mm:
+
+```powershell
+fanshape inspect old.step --against changed.iforge --query '{"kind":"export","material":true,"interfaces":[{"id":"right","part":"p","face":{"type":"cylinder","radius":3,"x":24},"tolerance":0.01}]}' --json
+```
+
+- Keep either option or both. `--against` sets the comparison; match the exported selection. `material` checks both directional volume differences from the common solid (mm³), not fit. Read `source_only` and `readback_only`, ranges and thresholds. A tiny difference can hide an important feature. An empty intersection without independent separation remains unresolved.
+- For `interfaces`, use 1–64 distinct IDs. Find a unique world-space source face with `inspect SOURCE --part NAME --query '{"kind":"faces"}' --json`. Use `type` plane or cylinder, `normal` or `axis`, `radius`, `area`, `wires` and/or face centroid `x/y/z` as appropriate, never face numbers. `tolerance` (mm, at least 0.000001) bounds centroid distance and, for cylinders, radius and axis-end differences. Direction, area, wire count and cylinder side also matter. This does not compare complete trimmed boundaries.
+- Require `verified`, `verification_scope=enhanced` and `checks.evidence_match=true`. Inspect `evidence.candidates` for failures and `evidence.pairs` for unique assignments, not `comparison.pairs`. When `unchecked`, refine ambiguous selectors or export and check a smaller selection. A summary pass alone is insufficient. See `spec --topic export` for limits.
 
 ## Optional PowerShell batch tools
 

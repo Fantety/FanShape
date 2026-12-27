@@ -1,4 +1,5 @@
 //! Independent delivery checks. Only the immutable snapshot reaches a reader.
+mod evidence;
 mod stl;
 use super::{MIB, Member, Snapshot, asset_error, eligible, pinned_copy};
 use crate::{Engine, ExportCheck, ExportFormat, ValidatedSolid};
@@ -15,7 +16,7 @@ pub(super) fn check<K: Kernel>(
     engine: &Engine<K>,
     path: &Path,
     expected: Option<&str>,
-    q: ExportCheck,
+    mut q: ExportCheck,
 ) -> Result<Json> {
     let (kind, ext) = match path
         .extension()
@@ -53,7 +54,7 @@ pub(super) fn check<K: Kernel>(
                 .parts
                 .iter()
                 .filter(|(name, _)| names.binary_search(name).is_ok())
-                .map(|(name, p)| (name.as_str(), p.solid.summary())),
+                .map(|(name, p)| (name.as_str(), &p.solid)),
         );
         if targets.is_empty() {
             return Err(invalid(
@@ -67,18 +68,72 @@ pub(super) fn check<K: Kernel>(
             ));
         }
     }
+    evidence::validate(&mut q, &targets)?;
     let file = pinned_copy(path, expected, 64 * MIB, ext)?;
     let mut report = match kind {
         ExportFormat::Stl => stl::check_stl(&fs::read(&file.copy).map_err(asset_error)?),
-        ExportFormat::Step => exact(engine.kernel.as_ref(), &file, Format::Step, &targets)?,
-        ExportFormat::Brep => exact(engine.kernel.as_ref(), &file, Format::Brep, &targets)?,
+        ExportFormat::Step => exact(engine.kernel.as_ref(), &file, Format::Step, &targets, &q)?,
+        ExportFormat::Brep => exact(engine.kernel.as_ref(), &file, Format::Brep, &targets, &q)?,
     };
     report["schema"] = json!("fanshape.export_check.v1");
     report["mode"] = json!("export_check");
     report["format"] = json!(ext);
     report["verified"] = json!(report["status"] == "verified");
     report["asset"] = json!({"sha256":file.digest,"bytes":file.bytes,"format":ext,"units":"mm"});
+    annotate_scope(&mut report, kind);
     Ok(report)
+}
+
+// The deepest decision actually reached, not the requested level or a
+// promise of success. Preserve v1 aliases even on early exits.
+fn annotate_scope(report: &mut Json, kind: ExportFormat) {
+    let interfaces = if report["checks"]["evidence_match"] == true
+        && report["evidence"]["interfaces"].is_array()
+    {
+        "other_interface_positions"
+    } else {
+        "interface_positions"
+    };
+    let mut unchecked = vec!["local_geometry", interfaces, "design_intent"];
+    let scope = if kind == ExportFormat::Stl {
+        unchecked.extend(["exact_geometry", "summary_match", "manufacturability"]);
+        if report["checks"]["triangle_data"] == true {
+            "mesh"
+        } else {
+            "file"
+        }
+    } else {
+        report["checks"]["geometry_valid"] = report["checks"]["exact_geometry"].clone();
+        report["checks"]["summary_match"] = report["checks"]["source_match"].clone();
+        if report["checks"]["summary_match"].is_boolean() {
+            "summary"
+        } else {
+            unchecked.push("summary_match");
+            if report["checks"]["geometry_valid"].is_boolean() {
+                "geometry"
+            } else {
+                unchecked.push("exact_geometry");
+                "file"
+            }
+        }
+    };
+    let scope = if let Some(request) = report.get("evidence") {
+        if report["checks"]["evidence_match"].is_null() {
+            unchecked.push("requested_evidence");
+        }
+        if request["candidates"].is_array() {
+            "enhanced"
+        } else {
+            scope
+        }
+    } else {
+        scope
+    };
+    report["checks"]["shape_match"] = Json::Null;
+    report["checks"]["design_intent"] = Json::Null;
+    report["verification_scope"] = json!(scope);
+    report["unchecked"] = json!(unchecked);
+    report["provenance"] = json!({"status":"unknown"});
 }
 
 // A permissive STEP reader can salvage a truncated transfer. Require the
@@ -93,17 +148,23 @@ fn step_terminated(file: &Snapshot) -> Result<bool> {
     Ok(tail.trim_ascii_end().ends_with(b"END-ISO-10303-21;"))
 }
 
-type Target<'a> = (&'a str, &'a ShapeSummary);
+type Target<'a, S> = (&'a str, &'a ValidatedSolid<S>);
 fn exact<K: Kernel>(
     k: &K,
     file: &Snapshot,
     format: Format,
-    targets: &[Target<'_>],
+    targets: &[Target<'_, K::Shape>],
+    q: &ExportCheck,
 ) -> Result<Json> {
     let mut report = json!({"status":"failed", "checks":{"file_read":false,"transfer":null,"exact_geometry":null,"source_match":null},
         "comparison_requested":!targets.is_empty(),
         "limitations":["Per-occurrence solid checks, not inter-part clearance, metadata or downstream import certification.",
             "Matching dimensions, placement and volume does not prove shape identity or feature equivalence."]});
+    let enhanced = q.material || q.interfaces.is_some();
+    if enhanced {
+        report["checks"]["evidence_match"] = Json::Null;
+        report["evidence"] = evidence::request(q);
+    }
     if file.bytes == 0 || (matches!(format, Format::Step) && !step_terminated(file)?) {
         report["reason"] = json!("empty file or missing final STEP terminator");
         return Ok(report);
@@ -131,6 +192,7 @@ fn exact<K: Kernel>(
         return Ok(report);
     }
     let mut members = Vec::new();
+    let mut readback = Vec::new();
     let mut failures = Vec::new();
     let mut budget_only = true;
     for member in 1..=catalog.members {
@@ -142,11 +204,16 @@ fn exact<K: Kernel>(
                 ValidatedSolid::check(k, item.shape, 0)
             });
         match checked {
-            Ok(s) => members.push(Member {
-                member,
-                summary: s.summary().clone(),
-                validation: s.report().clone(),
-            }),
+            Ok(s) => {
+                members.push(Member {
+                    member,
+                    summary: s.summary().clone(),
+                    validation: s.report().clone(),
+                });
+                if enhanced {
+                    readback.push(s);
+                }
+            }
             Err(e) => {
                 budget_only &= e.code == "E_BUDGET";
                 failures.push(json!({"member":member,"error":e}));
@@ -178,13 +245,17 @@ fn exact<K: Kernel>(
     }
     report["summary"] = json!({"bbox":[lo,hi],"size":sub(hi,lo),"summed_volume":volume});
     if !targets.is_empty() {
-        let comparison = compare(targets, &members);
+        let (comparison, candidates) = compare(targets, &members);
         report["checks"]["source_match"] = comparison["matches"].clone();
         report["comparison"] = comparison;
         if report["checks"]["source_match"] != true {
             report["reason"] = json!(
                 "solid count, dimensions, position or volume differ from the selected design"
             );
+            return Ok(report);
+        }
+        if enhanced {
+            evidence::check(k, q, targets, &readback, &candidates, &mut report);
             return Ok(report);
         }
     }
@@ -228,7 +299,7 @@ fn assign(
     }
     false
 }
-fn compare(targets: &[Target<'_>], members: &[Member]) -> Json {
+fn compare<S>(targets: &[Target<'_, S>], members: &[Member]) -> (Json, Vec<Vec<usize>>) {
     let candidates: Vec<Vec<usize>> = targets
         .iter()
         .map(|(_, a)| {
@@ -236,7 +307,7 @@ fn compare(targets: &[Target<'_>], members: &[Member]) -> Json {
                 .iter()
                 .enumerate()
                 .filter_map(|(j, b)| {
-                    let (len, vol) = delta(a, &b.summary);
+                    let (len, vol) = delta(a.summary(), &b.summary);
                     (len <= LENGTH && vol <= REL_VOLUME).then_some(j)
                 })
                 .collect()
@@ -248,7 +319,8 @@ fn compare(targets: &[Target<'_>], members: &[Member]) -> Json {
     }
     let mut pairs = Vec::new();
     let mut unmatched = Vec::new();
-    for (i, &(part, a)) in targets.iter().enumerate() {
+    for (i, &(part, solid)) in targets.iter().enumerate() {
+        let a = solid.summary();
         if let Some(j) = owners.iter().position(|o| *o == Some(i)) {
             let b = &members[j];
             let (len, vol) = delta(a, &b.summary);
@@ -263,8 +335,11 @@ fn compare(targets: &[Target<'_>], members: &[Member]) -> Json {
         .zip(owners)
         .filter_map(|(m, o)| o.is_none().then_some(m.member))
         .collect();
-    json!({"matches":unmatched.is_empty() && extra.is_empty(),"expected_solids":targets.len(),"actual_solids":members.len(),
-        "length_tolerance":LENGTH,"relative_volume_tolerance":REL_VOLUME,"pairs":pairs,"unmatched":unmatched,"extra_members":extra})
+    (
+        json!({"matches":unmatched.is_empty() && extra.is_empty(),"expected_solids":targets.len(),"actual_solids":members.len(),
+        "length_tolerance":LENGTH,"relative_volume_tolerance":REL_VOLUME,"pairs":pairs,"unmatched":unmatched,"extra_members":extra}),
+        candidates,
+    )
 }
 
 #[cfg(test)]

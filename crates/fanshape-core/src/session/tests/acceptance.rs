@@ -22,6 +22,34 @@ fn gap(min: f64) -> Clearance {
 fn session() -> Session<Engine<OcctKernel>> {
     Session::new(Engine::new(OcctKernel::new().unwrap()))
 }
+
+#[test]
+fn inspection_rechecks_solved_poses_without_installing_commit_rules() {
+    let mut s = session();
+    let q = json!({"query":{"kind":"acceptance","checks":[{"id":"fit","type":"clearance","a":"installed","b":"moving","minimum":0.5}]}});
+    assert!(s.call("inspect", q.clone())["error"].is_object());
+    s.call("eval", json!({"code":FIT}));
+    s.call("tx", json!({"action":"checkpoint","tag":"start"}));
+    for (shift, expected) in [
+        (0., "pass"),
+        (0.1, "unresolved"),
+        (0.42, "violation"),
+        (0.7, "violation"),
+    ] {
+        let built = s.call("eval", json!({"set":{"shift":shift}}));
+        assert_eq!(built["valid"], true);
+        let history = s.history.len();
+        let r = s.call("inspect", q.clone());
+        assert_eq!(r["revision"], built["revision"]);
+        assert_eq!(r["status"], expected, "{r}");
+        assert_eq!(s.history.len(), history);
+        if shift == 0.42 {
+            assert!((r["results"][0]["shortfall"].as_f64().unwrap() - 0.32).abs() < 1e-6);
+        }
+    }
+    s.call("tx", json!({"action":"rollback","tag":"start"}));
+    assert_eq!(s.call("inspect", q)["status"], "pass");
+}
 fn design(args: Json, checks: Vec<Clearance>) -> eval::Eval {
     let mut args: eval::Eval = serde_json::from_value(args).unwrap();
     args.rules.checks = checks.into();
@@ -369,3 +397,5 @@ fn layout_is_not_an_acceptance_receipt() {
     assert_eq!(exact["error"]["code"], "E_CLEARANCE");
     assert_eq!(exact["revision"], 1);
 }
+
+mod trial;

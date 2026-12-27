@@ -107,10 +107,10 @@ fn patch_mcp_discovery_feedback_and_selection_recovery() {
     assert_eq!(props["patch"]["type"], "string");
     assert_eq!(props["base_revision"]["type"], "integer");
     assert!(
-        tools["tools"][1]["description"]
-            .as_str()
+        tools["tools"][1]["inputSchema"]["properties"]["query"]["properties"]["kind"]["enum"]
+            .as_array()
             .unwrap()
-            .contains("source")
+            .contains(&json!("source"))
     );
     let initial = "part p=box(60,30,10) | hole(d=4,at=(-10,0)) | hole(d=6,at=(10,0))";
     m.call("eval", json!({"code":initial}));

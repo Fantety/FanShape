@@ -25,7 +25,7 @@
 | 读取外部 CAD、识别机械特征、面邻接和测量 | `inspection` | 先确认零件或文件成员，再逐页读取 `features`、`adjacency` 等结果 |
 | 读取混合拓扑、对齐外部成员、跨文件或与当前模型测距 | `reference` | 用参考编号和摘要锁定成员，核对[检查对象、坐标和未决结果](#跨模型空间检查) |
 | 识别同轴段、孔系、对称与重复结构，设计配套件 | `structure` | 先查 `structure`，再用 `relations` 追查证据、`thickness` 复测局部壁厚 |
-| 检查拓扑、自交、误差和固定姿态间隙 | `validation` | 单独运行 `lint`；活动模型中用 `distance` 测距、`interference` 区分接触与穿透 |
+| 检查拓扑、自交、误差和固定姿态间隙 | `validation` | 单独运行 `lint`；`interference` 区分接触与穿透，`acceptance` 批量复查命名要求，`trial` 先试算多组参数 |
 | 对比方案、观察内部、向渲染器交接 | `views` | [同视角关键帧、剖切与场景](#工程视图与场景交接)；视觉辅助不能替代测量 |
 | 交付可编辑源、精确实体、网格和预览 | `export` | 查看 `exports`、`failures`、`stale`，[独立回读文件](#导出与交付验证) |
 
@@ -48,6 +48,8 @@
 ```
 
 `eval` 的 `code` 和 `file` 互斥，每次表示完整设计。`set` 可以与二者之一合用，也能单独修改当前设计。`part` 只限定几何导出和预览，`.iforge` 始终保存全部源文件。当前加载的源文件路径不接受覆盖。`export` 每个目标单独用同目录临时文件替换。版本变化后，原有导出会在 `stale` 里提示，直至对应路径重新生成或会话重置。
+
+`eval` 和 `export` 可带 `base_revision`，`patch` 仍然必填。它是**当前修订的前置条件**，不是从历史中选一个版本。首次提交可指定 0；过期返回 `E_REVISION`，不提交、不写文件。不要给两个不同请求复用同一旧修订，也不要在失败后盲目递增。若编辑已提交但写文件失败，用返回的 `revision` 单独重试，例如 `{"name":"export","arguments":{"base_revision":2,"paths":["recovered.step"],"no_overwrite":true}}`。没有前置条件的同值 `set` 仍是新编辑。
 
 `inspect` 传 `{}` 可获得当前完整摘要，包含参数、尺寸、包围盒、体积、面积、质心和拓扑数量。`lint=true` 重新验证几何并对照缓存，不能与 `query` 同用。除下述草图查询外，`query` 还支持以下形式。
 
@@ -139,6 +141,47 @@ fanshape eval next.iforge --set width=110 --save wide.iforge --json
 - PNG 和 STEP 对可见实例自动分色。MCP 的实例行附 `#RRGGBB`，与 `color_rgb` 对应；PNG 表面另有明暗着色。单独导出同名实例沿用全景颜色。不要用颜色代替名称或推断零件定义。
 - `dof` 是当前线性化的剩余自由度，包含 `drift_dof`（每个无固定件的分量 6）。两销各留一个轴向自转，夹具 `dof=2,drift_dof=0`。先消除不需要的整体漂移，再检查相对运动。`mates` 提供源行、方程数、独立秩增量 `rank_gain` 和最大绝对残差 `residual_mm`、`residual_rad`。先计入固定件，再按声明顺序计算。`redundant` 表示局部秩增量为零；部分重合时增量小于方程数但非零。奇异位姿下的秩不证明全局冗余或唯一性。
 - `E_ASSEMBLY_CONFLICT` 表示检测到刚体不变量矛盾或固定件之间的冲突。`E_ASSEMBLY_CONVERGENCE` 仅表示未在迭代预算内满足残差；调整初值、方向、`flip` 或分步加约束。两者均不提交，检查 `error.assembly.object_path`、`error.assembly.mates`（至多 8 条相关配合，非最小冲突集）和行号。上次有效设计可直接继续改参。
+
+## 一次性工程验收
+
+用 `acceptance` 在同一已求解的世界姿态下批量复查。以下两项是**抬起后**的要求：`pin_a` 仍与基座接触，`pin_b` 与基座的最小净距至少 0.1 mm。对 `examples/fixture.iforge` 原姿态执行时第二项违反，改参后应两项通过。
+
+```powershell
+fanshape eval examples/fixture.iforge --set lift=6 --save lifted.iforge --no-overwrite --json
+fanshape inspect lifted.iforge --query '{"kind":"acceptance","checks":[{"id":"seat","type":"contact","a":"base","b":"pin_a"},{"id":"lifted_gap","type":"clearance","a":"base","b":"pin_b","minimum":0.1}]}' --json
+```
+
+独立协议会话用 `eval` 载入夹具后，分别在改参前后发送相同的 `inspect`。实际改参使用当前返回的修订号。
+
+```jsonl
+{"name":"inspect","arguments":{"query":{"kind":"acceptance","checks":[{"id":"seat","type":"contact","a":"base","b":"pin_a"},{"id":"lifted_gap","type":"clearance","a":"base","b":"pin_b","minimum":0.1}]}}}
+```
+
+- `checks` 包含 1–128 个不同 `id`（非空、最多 128 字节、无控制字符），最多 64 对不同的无序对象对。`a,b` 为不同的可见单实体名或装配叶路径，不传 `part`、`selection`、`lint` 或外部 `file`。反向对象对复用一次测量，`evidence.closest` 仍按各项 `a,b` 顺序排列。
+- `clearance` 必须指定 `minimum`（0–10⁹ mm）。分离距离在阈值的 `length_tolerance` 带内为未决；0 允许接触或分离，不允许穿透。`contact` 不传 `minimum`，只接受明确接触，不能证明接触位于指定安装面。`measured` 是距离而非穿透深度；分离但间隙不足时给 `shortfall`。
+- 按 `results[].id` 读取 `status` 和 `evidence`。有任何违反则总状态 `violation`，否则有未决为 `unresolved`，只有全部明确满足才是 `pass`。`passed`、`violations`、`unresolved` 各自计数，`unchecked` 是未决中缺对象或测量不完整的子集。请求非法返回工具错误；要求不满足不是调用错误。
+- 结果只对应本次输入和 `revision`，不改设计、历史或输出，也不写入源。改参、移位、回滚后应重新执行。不能替代运动采样、指定面定位或已导出文件的检查。
+
+### 批量参数试算
+
+用 `trial` 对同一份已能构建的设计试算多组参数。每组从原始参数与锁定依赖独立重建精确实体，再复用同一份 `checks`。不保存候选、不替换当前设计，不改变历史、检查点或输出记录。下例故意在两种姿态之间插入一个无效直径，验证后续方案不继承它。
+
+文件工作流在夹具所在目录执行：
+
+```powershell
+fanshape inspect fixture.iforge --query '{"kind":"trial","candidates":[{"id":"rest","set":{"lift":0}},{"id":"bad","set":{"diameter":0}},{"id":"lifted","set":{"lift":6}}],"checks":[{"id":"seat","type":"contact","a":"base","b":"pin_a"},{"id":"lifted_gap","type":"clearance","a":"base","b":"pin_b","minimum":0.1}]}' --json
+```
+
+协议工作流先用 `eval` 载入原始夹具，再发送：
+
+```jsonl
+{"name":"inspect","arguments":{"query":{"kind":"trial","candidates":[{"id":"rest","set":{"lift":0}},{"id":"bad","set":{"diameter":0}},{"id":"lifted","set":{"lift":6}}],"checks":[{"id":"seat","type":"contact","a":"base","b":"pin_a"},{"id":"lifted_gap","type":"clearance","a":"base","b":"pin_b","minimum":0.1}]}}}
+```
+
+- `candidates` 为 1–16 项，`id` 规则与要求名相同，`set` 是非空的数值参数表。只接受这两个字段。共享的 `checks` 遵守上述单次限制，另有整批上限：候选数 × 要求数 ≤ 512，候选数 × 不同无序对象对数 ≤ 256。按完整计划预检，不因预期某些构建失败而放宽。
+- `counts` 统计候选，不是要求。`candidates` 按请求顺序返回 `id`、`set`、`status`。本例为 `rest` 违反、`bad` 构建失败、`lifted` 通过。`build_failed` 给出 `error`，所有要求均未检查，无 `results`；未知参数或普通建模失败不影响其余候选。工作进程故障或回执不一致会中止整次调用，不推断候选结果。
+- 成功构建的 `valid:true` 不等于验收通过。读取每项的 `results`、`unchecked`、可能的 `warnings` 和 `datum_warnings`；仅 `status:pass` 表示全部命名要求通过。`geometry.solids` 是可见实体数；`changed_summaries` 是相对基线摘要不同的数量，`samples` 最多列出其中 8 项的尺寸、体积与质心。摘要相同不证明形状或接口相同。
+- 选定后再显式改参，随后重新验收。文件方式核对原文件未变后用上文 `--set`、`--save` 另存；协议方式将该项的 `set` 和试算返回的 `base_revision` 一起交给 `eval`。收到 `E_REVISION` 时先检查新设计并重新试算，不要直接换成新修订号重试。
 
 ## 只读运动采样
 
@@ -474,6 +517,8 @@ fanshape inspect examples/sketch-sector.iforge --query '{"kind":"sketch","name":
 
 `exports` 说明写入成功，不代表文件合格。用只读 `inspect` 检查**已写出的文件**，不改修订、撤销历史、源或导出跟踪。CLI 示例：
 
+写文件时优先给 `eval`、`export` 传 `--no-overwrite`（协议 `no_overwrite:true`）。保护每个 `--save`、`--out` 或 `paths` 目标，含布局预览；省略时为兼容旧工作流仍允许替换非输入文件。精确构建按文件独立发布，已有目标会失败，其他目标仍可成功；检查 `exports`、`failures`、`delivery_failures` 和 `state_changed`，不要将整批当作原子操作。缓存和项目包使用不同的新目录，文件目标不得重复或与这些目录嵌套。`--set` 可多次传入不同名称；重复名称（包括同值）和同一 JSON 对象内的重复键在执行前被拒绝。
+
 ```powershell
 fanshape inspect body.stl --query '{"kind":"export"}' --json
 fanshape inspect scene.step --against scene.iforge --json
@@ -482,9 +527,13 @@ fanshape inspect pin.brep --against scene.iforge --part pin_b --json
 
 `--against` 先构建指定源再对照，隐含 `kind=export` 与 `compare`。MCP 用 `compare:{}` 对照当前全部可见零件或实例，`compare:{"part":"pin_b"}` 仅对照指定对象。省略 `compare` 时只查文件本身。可传顶层 `sha256` 固定文件版本；`query.format` 可省略，或与扩展名相符（`stl`、`step`/`stp`、`brep`）。单文件快照上限 64 MiB。检查 `asset.sha256`、`asset.bytes` 和 `schema=fanshape.export_check.v1`。
 
+`verification_scope` 是实际到达的判定层级（`file` 文件、`mesh` 网格、`geometry` 实体、`summary` 摘要、`enhanced` 增强对照），不代表成功。`checks.geometry_valid` 与 `checks.summary_match` 分别保留旧别名 `exact_geometry`、`source_match`。即使摘要通过，`shape_match` 与 `design_intent` 仍为 `null`。检查 `unchecked`：孔位、槽位、内腔和装配接口都可能在摘要不变时移动。按交付要求另查关键位置，不要宣称形状完全一致。
+
+`provenance.status` 只反映本会话最后写到该路径的字节。回读快照与写入时的 SHA-256 相同才报告 `current_revision` 或 `stale_revision` 及 `last_export_revision`；内容变化（`digest_match:false`）、新进程、重置或缺证据时为 `unknown`。`stale` 仍是会话路径提示，不是几何判据。STL 的 `mesh_class` 只描述已查边拓扑：`single_closed_component`、`multiple_components`、`edge_defects` 或 `unchecked`，不替代 `status`。
+
 - **二进制 STL**（最多 1,000,000 个三角形，假定 mm）：核对记录数与文件长度、坐标有限性、零面积、存储法向及绕向。按实际 float32 端点匹配共享边，只归一正负零，不焊接、不按距离合并。报告单次边、多用边、方向冲突和按边连通的分量；仅对单个闭合且边方向一致的分量检查有符号体积。拼缝、空腔和多件装配都可能产生告警，可分别导出单个对象定位。不能用 `compare`，不检查自交或顶点邻域，不证明 B-Rep 有错或制造合格。
 - **STEP/BREP**（最多 256 个出现项）：检查读入、根转换和逐实体深检，STEP 还检查导出结束标记。`compare` 按几何摘要一对一配对，不依赖名称或顺序。实体数须一致；尺寸、世界包围盒与质心各分量绝对差 ≤ 0.001 mm，体积相对差 ≤ 10⁻⁶。检查 `comparison.pairs`、`unmatched` 和 `extra_members`。这些是交换回归阈值，不是配合公差；相符不证明形状、特征树或下游兼容性完全一致。
-- **结果**：读取 `verified` 和 `status`，不能只看 CLI 退出码或 MCP `isError`。`verified` 只涵盖实际执行的检查；`warning` 需复核，`failed` 表示检查失败（含源不匹配），`unchecked` 表示分析预算等限制导致检查未完成，后三者均不算通过。查看 `reason`、`checks`（`null` 为未查）及 `limitations`。请求错误、摘要不符、文件不可访问或超过快照上限等返回工具 `error`。不自动修复，不反写源或实体。
+- **结果**：读取 `verified` 和 `status`，不能只看 CLI 退出码或 MCP `isError`。`verified` 只涵盖实际执行的检查；`warning` 需复核，`failed` 表示检查失败（含源不匹配），`unchecked` 表示分析预算等限制导致检查未完成，后三者均不算通过。查看 `reason`、`checks`（`null` 为未查）及 `limitations`。请求错误、指定 SHA-256 不符、文件不可访问或超过快照上限等返回工具 `error`。不自动修复，不反写源或实体。
 
 同一 MCP 会话中，先核验，再改孔径、复测旧文件，最后另存复验。旧 STEP 仍可读，但应 `source_match=false`；只有重新导出的文件匹配新修订。这里采用新文件名，避免覆盖输入或历史结果。
 
@@ -498,6 +547,28 @@ fanshape inspect pin.brep --against scene.iforge --part pin_b --json
 {"name":"export","arguments":{"paths":["delivery-v2.iforge","delivery-v2.brep"],"profile":true}}
 {"name":"inspect","arguments":{"file":"delivery-v2.brep","query":{"kind":"export","compare":{"part":"plate"}}}}
 ```
+
+### 按需对照材料与接口
+
+仅对照 STEP/STP/BREP 与设计时支持。在 `query` 中选择 `material:true`、`interfaces` 或两者；不指定时仍只做摘要对照，不额外求交或取面。CLI 的 `--against` 负责填入 `compare`，不要在 `--query` 重复指定。对照使用同一世界坐标系，不自动对齐或修改任何一侧。
+
+```powershell
+fanshape inspect old.step --against changed.iforge --query '{"kind":"export","material":true,"interfaces":[{"id":"right","part":"p","face":{"type":"cylinder","radius":3,"x":24},"tolerance":0.01}]}' --json
+```
+
+MCP 可在新会话中直接复验：先导出孔距 32 mm 的板，再将孔距改为 48 mm。两版摘要相符，但旧件右孔偏差 8 mm，双向材料差各约 452.39 mm³；新件应通过。首次检查的 `checks.summary_match=true` 不会覆盖 `checks.evidence_match=false`。
+
+<!-- exchange-evidence -->
+```jsonl
+{"name":"eval","arguments":{"code":"param pitch=32;part p=box(80,50,8)|hole(d=6,at=(-pitch/2,0))|hole(d=6,at=(pitch/2,0))","out":["old.step"],"no_overwrite":true}}
+{"name":"eval","arguments":{"base_revision":1,"set":{"pitch":48},"out":["changed.brep"],"no_overwrite":true}}
+{"name":"inspect","arguments":{"file":"old.step","query":{"kind":"export","compare":{},"material":true,"interfaces":[{"id":"right","part":"p","face":{"type":"cylinder","radius":3,"x":24},"tolerance":0.01}]}}}
+{"name":"inspect","arguments":{"file":"changed.brep","query":{"kind":"export","compare":{},"material":true,"interfaces":[{"id":"right","part":"p","face":{"type":"cylinder","radius":3,"x":24},"tolerance":0.01}]}}}
+```
+
+- **材料差**：对每条摘要候选边执行精确实体求交。`evidence.candidates[].material` 记录公共体积 `common_volume`、积分误差 `common_error`，以及 `source_only` 与 `readback_only` 两个方向的 `difference`（本侧体积减公共体积，mm³）。`error` 合计本侧和求交的积分误差估计及 `numerical_floor`（10⁻¹⁰ mm³ + 10⁻¹⁰ × 本侧与公共体积中较大者）；`range` 取非负区间。每侧的 `threshold` 为 10⁻¹⁰ mm³ + 10⁻⁶ × 本侧体积。区间上界不超过阈值才通过，下界超出则违反；跨阈值、公共量不合理或求交失败为未决。重合曲面可能意外返回空交集，此时还须独立测得间距 > 10⁻⁶ mm 才能据此判为不同，否则未决。误差估计不覆盖布尔容差或制造误差，不能用小体积差替代孔位、薄壁和配合面复核。
+- **命名接口**：1–64 项，`id` 唯一、非空白、无控制字符且不超过 128 字节。`part` 是所选范围中的可见零件或实例。先用 `faces` 查世界坐标，`face` 必须给出 `type:plane|cylinder`，可按 `normal` 或 `axis`、`area`、`wires`、圆柱 `radius` 和面质心 `x/y/z` 筛选。只在源上应用选择器，始终要求命中唯一面，不依赖临时面号。`tolerance` 必填，单位 mm，至少 10⁻⁶，限制两侧面质心距离、圆柱半径差以及轴段对应端点距离的最大值。轴段来自解析轴线和轴向区间，不能用局部柱面的质心替代。还要求同类、同环数、面积差 ≤ 10⁻¹⁰ mm² + 10⁻⁶ × 源面面积、方向相符（约 10⁻⁶ rad，平面外法向有向，柱轴无向）且柱面材料侧相同。查看 `interfaces.items` 中的 `source`、`nearest`、`max_length_delta` 与 `candidate_count`。没有符合签名的面为违反，源面不唯一、回读多解或测量不完整为未决。分面或合面可使签名失配；通过不代表裁剪边界相同。
+- **装配归属**：`comparison.pairs` 仍只是摘要的一种配对。增强检查对所有摘要候选重新筛选，任一明确违反即排除该边。即使保留未决边仍无完整一一配对则 `failed`；存在多个可能配对或唯一配对仍需未决边则 `unchecked`。仅在唯一完整配对的所有请求均通过时，`verified` 和 `checks.evidence_match` 才为 `true`，读取 `evidence.pairs`。只查接口时，未指定接口的零件仍只按摘要参与。候选超过 64 对、接口对照超过 256 次或面扫描量超过 1,048,576 时不执行增强检查，返回 `unchecked`；可缩小导出范围并用同一选择复查。若摘要已失败，保留 `failed`，不再加强检查。`null` 表示未查或未决，`shape_match` 和 `design_intent` 不作推断。
 
 ## 性能统计与增量复用
 

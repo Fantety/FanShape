@@ -51,6 +51,28 @@ fn fit() -> eval::Eval {
 }
 
 #[test]
+fn parameter_trials_reselect_measured_dimensions_and_keep_existing_rules() {
+    let mut s = session();
+    s.eval(fit()).unwrap();
+    let pin = s.backend.definitions["pin"].clone();
+    let r = s.call(
+        "inspect",
+        json!({"query":{"kind":"trial","candidates":[
+        {"id":"rejected","set":{"shift":0.35}},
+        {"id":"larger","set":{"bore":24}}
+    ],"checks":[{"id":"margin","type":"clearance","a":"moving","b":"installed","minimum":0.1}]}}),
+    );
+    let rows = &r["candidates"];
+    assert_eq!(rows[0]["status"], "build_failed", "{r}");
+    assert_eq!(rows[0]["error"]["code"], "E_CLEARANCE");
+    assert_eq!(rows[1]["status"], "pass");
+    near(&rows[1]["geometry"]["samples"]["moving"]["size"][0], 22.8);
+    near(&rows[1]["results"][0]["measured"], 0.6);
+    assert!(Rc::ptr_eq(&pin, &s.backend.definitions["pin"]));
+    assert_eq!(s.current.unwrap().report.readings["inner"].face.radius, 10.);
+}
+
+#[test]
 fn same_axis_new_radius_invalidates_definitions_and_only_changed_feature_suffixes() {
     let mut s = session();
     let initial = s.eval(fit()).unwrap();

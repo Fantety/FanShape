@@ -2,7 +2,7 @@ mod isolation;
 use clap::{Parser, Subcommand};
 use fanshape_core::{
     Query, QueryScope,
-    session::{Session, text},
+    session::{Session, parse_json, text},
 };
 use fanshape_lang::{Params, cli_spec};
 use isolation::Isolated;
@@ -42,7 +42,7 @@ enum Command {
     Inspect {
         /// .iforge, .step/.stp/.brep or binary .stl (kind=export). Omit only for file-to-file compare or reach.
         source: Option<PathBuf>,
-        /// Check a STEP/BREP against this .iforge (optionally --part), implies kind=export.
+        /// Compare STEP/BREP summaries; add material or interfaces via --query (see spec --topic export).
         #[arg(long)]
         against: Option<PathBuf>,
         /// Strict mode only: select one external solid (1-based). Reference uses query.member.
@@ -82,6 +82,9 @@ enum Command {
         /// Write .iforge, .step/.stp, .brep, .stl, .fscene or .png. Repeat up to 16; parent must exist.
         #[arg(long = "out", required_unless_present = "bundle")]
         out: Vec<PathBuf>,
+        /// Refuse to replace existing files. Each output succeeds or fails independently.
+        #[arg(long)]
+        no_overwrite: bool,
         /// Select a leaf path or rigid group. Repeat for multiple objects.
         #[arg(long, conflicts_with = "part")]
         selection: Vec<String>,
@@ -135,7 +138,7 @@ struct EvalArgs {
     /// JSON object keyed by external declaration name; use --save for the updated source.
     #[arg(long)]
     asset_updates: Option<String>,
-    /// Replace a param expression with NAME=NUMBER; repeat for multiple parameters.
+    /// Replace a param expression with NAME=NUMBER; repeat for distinct names only.
     #[arg(long="set",value_parser=parse_set)]
     set: Vec<(String, f64)>,
     /// Write .iforge, .step/.stp, .brep, .stl, .fscene or .png; repeat up to 16 including --save.
@@ -144,6 +147,9 @@ struct EvalArgs {
     /// Save full edited .iforge to a new path. CLI calls do not share a session.
     #[arg(long)]
     save: Option<PathBuf>,
+    /// Refuse to replace existing --save and --out files, including layout previews.
+    #[arg(long)]
+    no_overwrite: bool,
     /// PNG view: quad, front, back, left, right, top or iso.
     #[arg(long, default_value = "quad")]
     view: String,
@@ -185,6 +191,7 @@ impl EvalArgs {
             set,
             mut out,
             save,
+            no_overwrite,
             view,
             preview,
             size,
@@ -209,6 +216,14 @@ impl EvalArgs {
         if source.is_some() && code.is_some() {
             return Err("use either code or file".into());
         }
+        let mut changes = Params::new();
+        for (name, value) in set {
+            if changes.insert(name.clone(), value).is_some() {
+                return Err(format!(
+                    "duplicate --set for {name}; supply each parameter once"
+                ));
+            }
+        }
         if code.is_none()
             && source
                 .as_deref()
@@ -232,7 +247,7 @@ impl EvalArgs {
             out.push(p);
         }
         let mut request = json!({
-            "selection":(!selection.is_empty()).then_some(selection), "out":out, "profile":profile,
+            "selection":(!selection.is_empty()).then_some(selection), "out":out, "profile":profile, "no_overwrite":no_overwrite,
             "view":view, "preview":preview, "size":size, "part":part
         });
         if let Some(fragment) = patch {
@@ -251,10 +266,10 @@ impl EvalArgs {
             request["cache"] = json!(cache);
             request["bundle"] = json!(bundle);
             request["asset_updates"] = asset_updates
-                .map(|s| serde_json::from_str::<Value>(&s).map_err(|e| e.to_string()))
+                .map(|s| parse_json(s.as_bytes()).map_err(|e| e.to_string()))
                 .transpose()?
                 .unwrap_or_default();
-            request["set"] = json!(set.into_iter().collect::<Params>());
+            request["set"] = json!(changes);
         }
         let mut result = session.call("eval", request);
         if result.get("more").is_some() && result.get("base_revision").is_some() {
@@ -272,7 +287,7 @@ impl EvalArgs {
 }
 
 fn parse_preview(s: &str) -> Result<Value, String> {
-    serde_json::from_str::<Value>(s)
+    parse_json(s.as_bytes())
         .map_err(|e| e.to_string())
         .and_then(|v| {
             if v.is_object() {
@@ -347,7 +362,7 @@ fn run(cmd: Command) -> Result<Option<(Value, bool)>, String> {
             json,
         } => {
             let mut query = query
-                .map(|s| serde_json::from_str::<Value>(&s))
+                .map(|s| parse_json(s.as_bytes()))
                 .transpose()
                 .map_err(|e| {
                     format!("invalid --query JSON: {e}; see `fanshape spec --topic inspection`")
@@ -463,6 +478,7 @@ fn run(cmd: Command) -> Result<Option<(Value, bool)>, String> {
         }
         Command::Export {
             source,
+            no_overwrite,
             selection,
             bundle,
             out,
@@ -477,7 +493,7 @@ fn run(cmd: Command) -> Result<Option<(Value, bool)>, String> {
                 "eval",
                 json!({
                     "file":source,"selection":(!selection.is_empty()).then_some(selection),
-                    "bundle":bundle,"part":part,"out":out,"profile":profile,
+                    "bundle":bundle,"part":part,"out":out,"profile":profile,"no_overwrite":no_overwrite,
                     "view":view,"preview":preview,"size":size
                 }),
             ),
@@ -523,6 +539,13 @@ fn main() -> ExitCode {
         println!("{result}")
     } else if code.is_some() {
         eprintln!("{result:#}")
+    } else if result["mode"] == "trial" {
+        println!(
+            "{}\nUse --json for each check, warning and diagnostic.",
+            text::trial(&result)
+        );
+    } else if result["mode"] == "export_check" {
+        println!("{}\n{result:#}", text::export_check(&result));
     } else if result.get("base_revision").is_some()
         || (result["source"].is_string() && result["span"].is_array())
     {

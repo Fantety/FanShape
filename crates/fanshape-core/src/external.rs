@@ -17,6 +17,13 @@ use std::{
 
 const MIB: u64 = 1024 * 1024;
 
+/// Optional evidence only for formats and sizes that can be read back.
+pub(crate) fn delivery_digest(path: &Path) -> Option<String> {
+    snapshot(path, None, 64 * MIB, None)
+        .ok()
+        .map(|(hash, _)| hash)
+}
+
 pub(crate) fn asset_error(e: impl ToString) -> Error {
     Error::new("E_ASSET", e.to_string())
 }

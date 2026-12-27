@@ -253,29 +253,44 @@ fn sketch(data: &Value) -> Option<String> {
 }
 
 pub(super) fn inspect(data: &Value) -> Option<String> {
-    if data["mode"] == "export_check" {
-        let scope = if data["format"] == "stl" {
-            format!(
-                "binary mesh only: triangles={}, degenerate={}, boundary={}, nonmanifold={}, conflicts={}, components={}",
-                data["triangles"],
-                data["degenerate_triangles"],
-                data["boundary_edges"],
-                data["nonmanifold_edges"],
-                data["orientation_conflicts"],
-                data["connected_components"]
-            )
-        } else {
-            format!(
-                "solids={}, source_match={} (null: not checked)",
-                data["solids"], data["checks"]["source_match"]
-            )
-        };
+    if data["mode"] == "trial" {
         return Some(format!(
-            "{} export check: {}. {}. {} See structuredContent for limits and evidence.",
-            data["format"].as_str()?,
+            "{}\nReview structuredContent.candidates before applying a set via eval with base_revision={}. Recheck after edits.",
+            fanshape_core::session::text::trial(data),
+            data["base_revision"]
+        ));
+    }
+    if data["mode"] == "acceptance" {
+        let mut text = format!(
+            "Acceptance {} rev={}: {} passed, {} violations, {} unresolved ({} unchecked). One pose; contact anywhere, not a specified face.",
             data["status"].as_str()?,
-            scope,
-            data["reason"].as_str().unwrap_or_default()
+            data["revision"],
+            data["passed"],
+            data["violations"],
+            data["unresolved"],
+            data["unchecked"]
+        );
+        for row in data["results"]
+            .as_array()?
+            .iter()
+            .filter(|r| r["status"] != "pass")
+            .take(6)
+        {
+            text.push_str(&format!(
+                "\n{}: {} ({}), distance={} mm",
+                row["id"],
+                row["status"].as_str()?,
+                row["evidence"]["state"].as_str()?,
+                row["measured"]
+            ));
+        }
+        text.push_str("\nSee structuredContent for all requirements and evidence.");
+        return Some(text);
+    }
+    if data["mode"] == "export_check" {
+        return Some(format!(
+            "{}. See structuredContent for limits and evidence.",
+            fanshape_core::session::text::export_check(data)
         ));
     }
     if data["mode"] == "reach" {

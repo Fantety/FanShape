@@ -18,7 +18,7 @@ Resolve paths relative to **this SKILL.md**, not the project directory.
 ## Choose the task
 
 - Recreating a physical object from images? Follow [reconstruction](references/reconstruction.md) before modeling. Default to evidence-backed visible detail (LOD 3) unless the requested use calls for simplification. [Compare views](references/visual-review.md), correct differences and recheck the result.
-- For connections, fit or coupled parameters, [verify design intent](references/quality.md). For a simple original part, check the stated dimensions and build without a reconstruction checklist.
+- For connections, fit or coupled parameters, [verify design intent](references/quality.md). Use `inspect` with `kind=trial` to compare parameter sets before saving. For a simple original part, check the stated dimensions and build without a reconstruction checklist.
 
 ## Design and edit
 
@@ -34,20 +34,20 @@ part plate = box(width,50,8)
   | chamfer(top_outer,1)
 ```
 
-Each invocation starts fresh. Use a new filename for every saved edit and reopen the last verified file to undo a change. Run from the project directory:
+Each invocation starts fresh. Use new names and `--no-overwrite` for every saved edit or export. Check `eval --help` for this flag on a source-only installation; if missing, ask for a compatible CLI rather than dropping protection. Reopen the last verified file to undo a change. Run from the project directory:
 
 ```sh
 fanshape eval plate.iforge --json
-fanshape eval plate.iforge --set width=100 --save wide.iforge --json
-fanshape eval wide.iforge --patch 'extend plate | hole(d=8)' --save drilled.iforge --json
+fanshape eval plate.iforge --set width=100 --save wide.iforge --no-overwrite --json
+fanshape eval wide.iforge --patch 'extend plate | hole(d=8)' --save drilled.iforge --no-overwrite --json
 fanshape inspect drilled.iforge --query '{"kind":"source","name":"plate"}' --json
 fanshape lint drilled.iforge --json
-fanshape export drilled.iforge --out drilled.step --json
+fanshape export drilled.iforge --out drilled.step --no-overwrite --json
 fanshape inspect drilled.step --against drilled.iforge --json
 ```
 
 - Change independent numbers with `--set`; add declarations or append features with `--patch`. For replacements edit a copy of the full source. See [edits and error recovery](references/editing.md).
-- Read exit status and full-precision JSON. Check `valid`, `validation`, sizes and volumes, not just file creation. After edits check affected interfaces, dependent parts, poses and clearances. For comparisons require `verified` and `checks.source_match`.
+- Read exit status and full-precision JSON. Check `valid` and `validation`. Recheck interfaces, poses and named `acceptance` requirements after edits. On readback `checks.summary_match` does not prove shape or intent. For critical deliveries request `material` and/or `interfaces`; require `verified` and `checks.evidence_match`.
 - Report assumptions, measured results, warnings and unverified requirements separately. Deliver only requested files. See [inspection and delivery](references/delivery.md) for external CAD, mesh checks, bundles and optional batch scripts.
 
 ## Look up only what you need
@@ -75,4 +75,4 @@ Run `fanshape spec --topic NAME` without a model. The installed registry gives t
 | `structure` | Repetition, coaxiality, symmetry and local thickness |
 | `validation` | Topology, warnings, distance and interference |
 | `views` | Camera, clipping, markers, keyframes and scenes |
-| `export` | Formats and independent file checks |
+| `export` | File checks, material and interfaces |

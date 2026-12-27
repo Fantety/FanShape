@@ -334,11 +334,138 @@ fn skill_spatial_queries_run_as_written_on_the_linked_examples() {
 }
 
 #[test]
+fn named_acceptance_is_read_only_and_distinguishes_contact_from_zero_clearance() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut m = Mcp::new(dir.path());
+    let src = "part a=box(2,2,2);part b=box(2,2,2,at=(2,0,0));part c=box(2,2,2,at=(5,0,0));part d=box(1,1,1)";
+    let q = json!({"kind":"acceptance","checks":[
+        {"id":"seat","type":"contact","a":"a","b":"b"},
+        {"id":"gap","type":"clearance","a":"a","b":"c","minimum":0},
+        {"id":"lift","type":"contact","a":"a","b":"c"},
+        {"id":"unknown","type":"contact","a":"missing","b":"c"},
+        {"id":"overlap","type":"contact","a":"a","b":"d"}
+    ]});
+    let built = m.call("eval", json!({"code":src,"out":["body.iforge"]}));
+    let r = m.rpc(
+        "tools/call",
+        json!({"name":"inspect","arguments":{"query":q}}),
+    );
+    assert_eq!(r["isError"], false, "{r}");
+    assert!(
+        r["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("2 violations, 1 unresolved")
+    );
+    let report = &r["structuredContent"];
+    assert_eq!(report["revision"], built["revision"]);
+    assert_eq!(report["passed"], 2);
+    assert_eq!(report["distinct_pairs"], 4);
+    assert_eq!(report["results"][3]["evidence"]["state"], "unchecked");
+    assert_eq!(report["results"][4]["evidence"]["state"], "penetrating");
+    let cli = skill_cli(
+        dir.path(),
+        &[
+            "inspect",
+            "body.iforge",
+            "--query",
+            &q.to_string(),
+            "--json",
+        ],
+    );
+    assert_eq!(cli["results"], report["results"]);
+    for args in [
+        json!({"query":q,"part":"a"}),
+        json!({"query":q,"file":"body.step"}),
+        json!({"query":{"kind":"acceptance","checks":[{"id":"x","type":"contact","a":"a","b":"b","minimum":0}]}}),
+        json!({"query":{"kind":"acceptance","checks":[{"id":"x","type":"clearance","a":"a","b":"b"}]}}),
+    ] {
+        let r = m.call("inspect", args);
+        assert_eq!(r["error"]["code"], "E_TYPE", "{r}");
+        assert_eq!(r["revision"], built["revision"]);
+    }
+}
+
+#[test]
+fn trial_is_a_read_only_design_query_in_both_adapters() {
+    let src =
+        "param span=6;param edge=4;part fixed=box(edge,4,4);part cap=box(4,4,4,at=(span,0,0))";
+    let q = json!({"kind":"trial","candidates":[
+        {"id":"seated","set":{"span":4}},
+        {"id":"bad","set":{"edge":-1}},
+        {"id":"limit","set":{"span":5}},
+        {"id":"safe","set":{"edge":3}}
+    ],"checks":[{"id":"space","type":"clearance","a":"fixed","b":"cap","minimum":1}]});
+    let verify = |data: &Json| {
+        assert_eq!(data["mode"], "trial", "{data}");
+        assert_eq!(
+            data["counts"],
+            json!({"pass":1,"violation":1,"unresolved":1,"build_failed":1})
+        );
+        assert_eq!(data["candidates"][3]["results"][0]["measured"], 2.5);
+        assert_eq!(data["base_revision"], data["revision"]);
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("model.iforge");
+    fs::write(&file, src).unwrap();
+    let query = q.to_string();
+    verify(&skill_cli(
+        dir.path(),
+        &["inspect", "model.iforge", "--query", &query, "--json"],
+    ));
+    let output = Command::new(EXE)
+        .current_dir(dir.path())
+        .args(["inspect", "model.iforge", "--query", &query])
+        .output()
+        .unwrap();
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        output.status.success()
+            && text.contains("Read-only trial")
+            && text.contains("build_failed")
+            && text.contains("--json"),
+        "{text}"
+    );
+    assert_eq!(fs::read_to_string(file).unwrap(), src);
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+
+    let session = tempfile::tempdir().unwrap();
+    let mut m = Mcp::new(session.path());
+    let base = m.call("eval", json!({"code":src}));
+    let reply = m.rpc(
+        "tools/call",
+        json!({"name":"inspect","arguments":{"query":q}}),
+    );
+    assert_eq!(reply["isError"], false, "{reply}");
+    verify(&reply["structuredContent"]);
+    let text = reply["content"][0]["text"].as_str().unwrap();
+    assert!(
+        text.contains("base_revision=1")
+            && text.contains("nothing committed")
+            && !text.contains("--json")
+    );
+    let after = m.call("inspect", json!({}));
+    assert_eq!(after["revision"], base["revision"]);
+    assert_eq!(after["parts"], base["parts"]);
+}
+
+#[test]
 fn advertised_queries_work_and_report_their_scope() {
     let dir = tempfile::tempdir().unwrap();
     let mut m = Mcp::new(dir.path());
     let tools = m.rpc("tools/list", json!({}));
-    let description = tools["tools"][1]["description"].as_str().unwrap();
+    let query = &tools["tools"][1]["inputSchema"]["properties"]["query"];
+    let kinds = &query["properties"]["kind"]["enum"];
+    assert_eq!(query["required"], json!(["kind"]));
+    assert_eq!(
+        kinds,
+        &json!(
+            fanshape_core::Query::CATALOG
+                .iter()
+                .map(|s| s.kind)
+                .collect::<Vec<_>>()
+        )
+    );
     let docs = ["inspection", "structure", "sketches", "assembly", "motion"]
         .map(|topic| fanshape_lang::spec(topic).unwrap())
         .join("\n");
@@ -391,12 +518,7 @@ fn advertised_queries_work_and_report_their_scope() {
         ),
     ] {
         let kind = args["query"]["kind"].as_str().unwrap();
-        assert!(
-            description
-                .split(|ch: char| !ch.is_ascii_alphabetic())
-                .any(|word| word == kind),
-            "{kind}"
-        );
+        assert!(kinds.as_array().unwrap().contains(&json!(kind)), "{kind}");
         assert!(
             docs.contains(&format!("kind:{kind}")) || docs.contains(&format!(r#""kind":"{kind}""#)),
             "{kind}"
@@ -431,8 +553,9 @@ fn end_to_end_session() {
     let root = dir.path();
     let mut m = Mcp::new(root);
     let list = m.rpc("tools/list", json!({}));
-    // Prior published baseline for all four tools; put lengthy help behind topics.
-    assert!(list["tools"].to_string().len() <= 2064);
+    // Budget includes the query enum, argument example and delivery guards.
+    let bytes = list["tools"].to_string().len();
+    assert!(bytes <= 3072, "{bytes} bytes of tool schema");
     assert_eq!(
         list["tools"]
             .as_array()

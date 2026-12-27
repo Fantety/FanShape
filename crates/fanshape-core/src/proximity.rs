@@ -94,15 +94,22 @@ impl Facts {
     }
 
     /// Reconstruct the classification at the worker boundary, not just a pass flag.
-    pub fn proves(&self, a: &ShapeSummary, b: &ShapeSummary, min: f64) -> bool {
+    fn consistent(&self, a: &ShapeSummary, b: &ShapeSummary) -> bool {
+        let apart = disjoint(a, b);
+        if apart && self.common_volume != 0. {
+            return false;
+        }
         Self::classify(
             self.distance,
             self.common_volume,
             self.volume_error,
-            disjoint(a, b),
+            apart,
             a.volume.min(b.volume),
         )
-        .is_ok_and(|f| f.state == self.state && f.meets(min) == Some(true))
+        .is_ok_and(|f| f.state == self.state)
+    }
+    pub fn proves(&self, a: &ShapeSummary, b: &ShapeSummary, min: f64) -> bool {
+        self.consistent(a, b) && self.meets(min) == Some(true)
     }
 
     pub fn report(&self, (a, b): (&str, &str)) -> Json {
@@ -145,12 +152,39 @@ pub(crate) fn interference<K: Kernel>(
     with_distance(k, a, b, distance)
 }
 
+#[derive(Debug, Serialize, Deserialize)]
 pub(crate) enum Measurement {
     Complete(Facts, [Point3; 2]),
     // A failed overlap still contributes to the measured minimum, never a pass.
     Unchecked(Error, Option<Closest>),
 }
 impl Measurement {
+    /// A missing solid can only have an unchecked reading, never a distance.
+    pub(crate) fn consistent(&self, parts: [Option<&ShapeSummary>; 2]) -> bool {
+        let (distance, points) = match self {
+            Self::Unchecked(e, _) if e.code.is_empty() || e.reason.is_empty() => return false,
+            Self::Unchecked(_, None) => return true,
+            Self::Unchecked(_, Some(c)) => (c.distance, c.points),
+            Self::Complete(f, points) => {
+                let [Some(a), Some(b)] = parts else {
+                    return false;
+                };
+                if !f.consistent(a, b) {
+                    return false;
+                }
+                (f.distance, *points)
+            }
+        };
+        valid_distance(distance, points)
+            && parts.into_iter().zip(points).all(|(part, point)| {
+                part.is_some_and(|p| {
+                    point.iter().enumerate().all(|(axis, &x)| {
+                        let tol = TOL.position(x.abs());
+                        p.bbox[0][axis] - tol <= x && x <= p.bbox[1][axis] + tol
+                    })
+                })
+            })
+    }
     fn witnessed(closest: Closest, facts: Result<Facts>) -> Self {
         match facts {
             Ok(facts) => Self::Complete(facts, closest.points),
@@ -170,7 +204,12 @@ impl Measurement {
         }
     }
     pub fn report(&self, (a, b): (&str, &str), clearance: f64) -> Json {
-        let mut pair = match self {
+        let mut pair = self.evidence((a, b));
+        pair["meets_clearance"] = json!(self.meets(clearance));
+        pair
+    }
+    pub fn evidence(&self, (a, b): (&str, &str)) -> Json {
+        match self {
             Self::Complete(facts, points) => {
                 let mut pair = facts.report((a, b));
                 pair["closest"] = json!(points);
@@ -186,10 +225,13 @@ impl Measurement {
                 }
                 pair
             }
-        };
-        pair["meets_clearance"] = json!(self.meets(clearance));
-        pair
+        }
     }
+}
+
+fn valid_distance(distance: f64, [p, q]: [Point3; 2]) -> bool {
+    let delta = norm(sub(p, q)) - distance;
+    distance >= 0. && delta.is_finite() && delta.abs() <= TOL.position(distance)
 }
 
 pub(crate) fn measure<K: Kernel>(
@@ -202,9 +244,7 @@ pub(crate) fn measure<K: Kernel>(
         Err(e) => return Measurement::Unchecked(query_error(e), None),
     };
     let distance = closest.distance;
-    let [p, q] = closest.points;
-    let delta = norm(sub(p, q)) - distance;
-    if distance < 0. || !delta.is_finite() || delta.abs() > TOL.position(distance) {
+    if !valid_distance(distance, closest.points) {
         return Measurement::Unchecked(
             Error::new(
                 "E_MEASUREMENT",

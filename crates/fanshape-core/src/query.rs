@@ -197,6 +197,19 @@ pub struct ExportCheck {
     pub format: Option<ExportFormat>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub compare: Option<ExportComparison>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub material: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub interfaces: Option<Vec<ExportInterface>>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExportInterface {
+    pub id: String,
+    pub part: String,
+    pub face: FaceQuery,
+    pub tolerance: f64,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -221,6 +234,13 @@ pub struct PathQuery {
     pub neighbors: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub clearance: Option<f64>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TrialCandidate {
+    pub id: String,
+    pub set: fanshape_lang::Params,
 }
 
 /// The same schema is used for direct calls, active models and external files.
@@ -264,6 +284,13 @@ pub enum Query {
     Reach(Reach),
     Path(PathQuery),
     Export(ExportCheck),
+    Acceptance {
+        checks: Vec<crate::AcceptanceCheck>,
+    },
+    Trial {
+        candidates: Vec<TrialCandidate>,
+        checks: Vec<crate::AcceptanceCheck>,
+    },
     Faces(FaceQuery),
     Adjacency {
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -603,6 +630,23 @@ pub(super) enum ShapeReport {
     },
 }
 impl FaceQuery {
+    pub(crate) fn validate_interface(&mut self) -> Result<()> {
+        if !matches!(
+            self.surface,
+            Some(SurfaceKind::Plane | SurfaceKind::Cylinder)
+        ) || (self.surface == Some(SurfaceKind::Cylinder) && self.normal.is_some())
+            || (self.surface == Some(SurfaceKind::Plane) && self.radius.is_some())
+            || self.wires == Some(0)
+        {
+            return Err(invalid(
+                "interface face requires type plane or cylinder and compatible filters",
+            ));
+        }
+        self.candidates(&[], "interface")?;
+        // The effective selector in the evidence receipt is always unique.
+        self.unique = true;
+        Ok(())
+    }
     /// Bind ForgeScript face criteria to the same typed filters as inspect.
     pub(crate) fn opening(c: &fanshape_lang::Call) -> Result<Self> {
         use fanshape_lang::Value;
@@ -768,6 +812,7 @@ mod tests {
             json!({"kind":"reach","objects":[],"moving":["body"],"trajectory":{"type":"poses","poses":[{"origin":[0,0,0]}]}}),
             json!({"kind":"path","name":"route","min_radius":5}),
             json!({"kind":"export","format":"stl"}),
+            json!({"kind":"export","compare":{},"material":true,"interfaces":[{"id":"seat","part":"p","face":{"type":"plane","normal":"z"},"tolerance":0.01}]}),
             json!({"kind":"export","format":"stp","compare":{"part":"body"}}),
             json!("edges"),
             json!({"kind":"assembly"}),
@@ -793,6 +838,8 @@ mod tests {
             json!({"kind":"section","axis":"y","offset":0.3}),
             json!({"kind":"distance","a":"a","b":"b"}),
             json!({"kind":"interference","a":"a","b":"b"}),
+            json!({"kind":"acceptance","checks":[{"id":"seat","type":"contact","a":"a","b":"b"},{"id":"gap","type":"clearance","a":"c","b":"a","minimum":1.0}]}),
+            json!({"kind":"trial","candidates":[{"id":"wide","set":{"w":15.0}}],"checks":[{"id":"seat","type":"contact","a":"a","b":"b"}]}),
             json!({"kind":"sketch","name":"s"}),
         ] {
             let query = Query::parse(q).unwrap();
@@ -812,6 +859,8 @@ mod tests {
         for q in [
             json!({"kind":"motion","steps":2,"duration":1,"drives":[{"joint":"j","coordinate":"travel","from":0,"to":1,"rate":null}]}),
             json!({"kind":"export","format":"png"}),
+            json!({"kind":"export","material":"true"}),
+            json!({"kind":"export","interfaces":[{"id":"a","part":"p","face":{"id":2},"tolerance":0.01}]}),
             json!({"kind":"export","compare":{"file":"x"}}),
             json!({"kind":"path","name":"route","samples":null}),
             json!({"kind":"path","name":"route","file":"x"}),

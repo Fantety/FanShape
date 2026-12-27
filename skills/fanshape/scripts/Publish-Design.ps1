@@ -35,7 +35,7 @@ foreach ($file in $inputs) {
     $i++
     $folder = (New-Item -ItemType Directory -Path (Join-Path $outputDir ('design-{0:d3}' -f $i))).FullName
     $base = Join-Path $folder 'model'
-    $build = Invoke-Design @('eval',$file,'--save',"$base.iforge",'--out',"$base.step",'--out',"$base.stl",'--out',"$base.png",'--out',"$base.fscene")
+    $build = Invoke-Design @('eval',$file,'--no-overwrite','--save',"$base.iforge",'--out',"$base.step",'--out',"$base.stl",'--out',"$base.png",'--out',"$base.fscene")
     if (!$build.valid -or $build.exports.Count -ne 5) { throw 'Incomplete output set' }
     $step = Invoke-Design @('inspect',"$base.step",'--against',"$base.iforge")
     $stl = Invoke-Design @('inspect',"$base.stl",'--query',$check)
@@ -49,7 +49,8 @@ foreach ($file in $inputs) {
     $report = [ordered]@{source=$file; step=$step; stl=$stl; envelope_mm=$EnvelopeMm; world_size_check=$fit}
     $report | ConvertTo-Json -Depth 30 | Set-Content -LiteralPath "$folder/checks.json" -Encoding UTF8
     @('# Design review', '', '![Orthographic views](model.png)', '',
-        "- STEP vs [editable source](model.iforge): $($step.status)", "- Binary STL: $($stl.status)",
+        "- STEP vs [editable source](model.iforge): $($step.verification_scope) check $($step.status); local geometry and interface positions unchecked.",
+        "- Binary STL: $($stl.status) ($($stl.mesh_class))",
         "- World-axis size (mm): $($step.summary.size -join ' x ')",
         "- Requested envelope (mm): $($EnvelopeMm -join ' x ') ($fit)", '',
         'See [checks and limitations](checks.json). No process or physical-performance certification.') |

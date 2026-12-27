@@ -1,13 +1,19 @@
-//! Hard requirements on a solved candidate, not constraints for the solver.
-//! The prototype receives typed requirements internally, never from tool JSON.
+//! Requirements on solved geometry, not constraints for the solver. Read-only
+//! inspection reports every result; the internal commit gate remains separate.
+pub(crate) mod inspection;
 use crate::proximity::{self, Facts, Measurement, State};
 use fanshape_kernel::{ShapeSummary, TOL};
 use fanshape_lang::{Error, Result, invalid};
+pub use inspection::AcceptanceCheck;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
 const MAX_CHECKS: usize = 128;
 const MAX_PAIRS: usize = 64;
+
+pub(crate) fn valid_id(id: &str) -> bool {
+    !id.trim().is_empty() && id.len() <= 128 && !id.chars().any(char::is_control)
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -117,31 +123,29 @@ impl<'a> Plan<'a> {
         if checks.len() > MAX_CHECKS {
             return Err(Error::new(
                 "E_BUDGET",
-                format!("maximum {MAX_CHECKS} clearance requirements"),
+                format!("maximum {MAX_CHECKS} requirements"),
             ));
         }
         let mut names = BTreeMap::new();
         let mut pairs = BTreeSet::new();
         for c in checks {
             let at = |e: Error| e.at(c.line, &c.name);
-            if c.name.trim().is_empty()
-                || c.name.len() > 128
-                || c.name.chars().any(char::is_control)
-                || names.insert(c.name.as_str(), c).is_some()
-            {
+            if !valid_id(&c.name) || names.insert(c.name.as_str(), c).is_some() {
                 return Err(at(invalid(
                     "expected distinct nonempty check names up to 128 bytes",
                 )));
             }
             proximity::check_clearance(c.min).map_err(at)?;
-            if c.a == c.b {
-                return Err(at(invalid("clearance requires two distinct instances")));
+            if c.a == c.b || c.a.trim().is_empty() || c.b.trim().is_empty() {
+                return Err(at(invalid(
+                    "a check requires two distinct, nonempty object names",
+                )));
             }
             pairs.insert(c.pair());
             if pairs.len() > MAX_PAIRS {
                 return Err(at(Error::new(
                     "E_BUDGET",
-                    format!("maximum {MAX_PAIRS} distinct clearance pairs"),
+                    format!("maximum {MAX_PAIRS} distinct object pairs"),
                 )));
             }
         }

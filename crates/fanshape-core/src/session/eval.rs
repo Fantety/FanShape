@@ -20,6 +20,8 @@ pub(super) struct Eval {
     set: Option<Params>,
     #[serde(default)]
     out: Vec<PathBuf>,
+    #[serde(default)]
+    no_overwrite: bool,
     part: Option<String>,
     selection: Option<Vec<String>>,
     bundle: Option<PathBuf>,
@@ -29,10 +31,10 @@ pub(super) struct Eval {
 }
 impl<B: Backend> Session<B> {
     pub(super) fn eval(&mut self, mut args: Eval) -> Result<Json> {
+        if let Some(error) = self.revision_conflict(args.base_revision) {
+            return Ok(error);
+        }
         let Some(fragment) = args.patch.take() else {
-            if args.base_revision.is_some() {
-                return Err(invalid("base_revision requires patch"));
-            }
             return self.evaluate(args, None);
         };
         if args.code.is_some()
@@ -52,11 +54,6 @@ impl<B: Backend> Session<B> {
             .base_revision
             .ok_or_else(|| invalid("patch requires base_revision"))?;
         let current = self.current.as_ref().ok_or_else(no_design)?;
-        if base != self.revision {
-            let err = Error::new("E_REVISION", format!("expected revision {base}, active revision {}", self.revision))
-                .with_suggestion("inspect the current declaration (query kind=source, name), then edit against its revision; do not blindly retry");
-            return Ok(json!({"error":err,"base_revision":base}));
-        }
         // The trace lives for this request only. A snapshot is never an edit log.
         let mut map = PatchMap::default();
         let result = apply_patch(&current.snapshot.input.source, &fragment, &mut map)
@@ -88,8 +85,10 @@ impl<B: Backend> Session<B> {
             args.size,
             &args.out,
             args.profile,
+            args.no_overwrite,
         )?;
         options.set_selection(args.selection)?;
+        export::validate_targets(&args.out, args.cache.as_deref(), args.bundle.as_deref())?;
         if args.base_dir.is_some() && args.code.is_none() {
             return Err(invalid("base_dir requires code"));
         }
@@ -164,14 +163,17 @@ impl<B: Backend> Session<B> {
                     if let Some(active) = &self.current {
                         active.snapshot.protect(path)?;
                     }
-                    // A proxy preview cannot be tracked as an export of the active revision.
-                    self.outputs.remove(path);
+                    // A failed no-clobber write cannot replace an exact preview.
+                    if !args.no_overwrite {
+                        self.outputs.remove(&export::target_key(path));
+                    }
                 }
                 let layout = crate::layout::Layout {
                     base,
                     source,
                     dir,
                     paths: args.out,
+                    no_overwrite: args.no_overwrite,
                     part: options.part,
                     selection: options.selection,
                     view: options.view,

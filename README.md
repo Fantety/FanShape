@@ -18,12 +18,14 @@ FanShape is a headless parametric CAD tool for AI agents. Create, inspect, and e
 - **Inspection:** Measure dimensions, area, and volume. Check geometry validity and [inspect](docs/Agent.md) coaxial segments, hole layouts, symmetry, repeated geometry, and local wall thickness on active parts or read-only STEP/BREP files.
 - **Cross-model checks:** Page mixed STEP/BREP files, align verified occurrences with parts or instances, and check pairs for interference and required clearance without importing them. See `fanshape spec --topic reference`.
 - **Path analysis:** Sample temporary rigid motion without mates, inspect analytic bends and section frames, and measure a swept body's clearance to its neighbors. See `fanshape spec --topic paths`.
-- **[Delivery checks](docs/Agent.md#导出与交付验证):** Verify binary STL files or compare STEP/BREP to an editable source with `inspect file.step --against design.iforge --json`. Use `eval --profile --json` to diagnose rebuild and export costs.
+- **[Delivery checks](docs/Agent.md#导出与交付验证):** Check binary STL files or compare STEP/BREP summaries with `inspect file.step --against design.iforge --json`. Matching summaries do not establish local shape or interface positions. Add `material` or named `interfaces` to the export query for stronger evidence.
 - **[Reconstruct from references](docs/Design.md#从照片或尺寸图还原实物):** `fanshape spec --topic reconstruction` or `inspect {"topic":"reconstruction"}` guides an image-capable agent through interpreting views, checking connections and testing a parameter change. Not automatic image conversion.
 - **[Engineering views](docs/Agent.md#工程视图与场景交接):** Compare poses at fixed scale, clip or isolate objects, and hand off colored world meshes via `.fscene`. See `fanshape spec --topic views`.
 - **Editing and export:** Change parameters in an `.iforge` source file, rebuild the model, and export STEP/BREP solids, STL meshes, or PNG previews.
 
 **New in 0.3.1:** Use a second view to spot missing features, check where parts connect, and retest the fit after a parameter change. [Release notes](docs/releases/v0.3.1.md).
+
+**In the working tree, not in the downloads below:** [Named acceptance checks](docs/Agent.md#一次性工程验收) for clearances and contact at one pose, [read-only parameter trials](docs/Agent.md#批量参数试算), explicit verification scope and optional `--no-overwrite` protection.
 
 ## Downloads
 

@@ -388,11 +388,15 @@ fn multiple_delivery_errors_retain_every_outcome_after_one_commit() {
     let mut s = session();
     let root = tempfile::tempdir().unwrap();
     let existing = root.path();
+    let cache = existing.join("cache");
+    let bundle = existing.join("bundle");
+    fs::create_dir(&cache).unwrap();
+    fs::create_dir(&bundle).unwrap();
     let saved = existing.join("good.iforge");
     let bad = existing.join("missing/out.step");
     let r = s.call(
         "eval",
-        json!({"code":BASE,"cache":existing,"bundle":existing,"out":[bad,saved]}),
+        json!({"code":BASE,"cache":cache,"bundle":bundle,"out":[bad,saved]}),
     );
     assert_eq!(r["revision"], 1, "{r}");
     assert_eq!(r["state_changed"], true);
@@ -401,12 +405,12 @@ fn multiple_delivery_errors_retain_every_outcome_after_one_commit() {
     assert_eq!(r["failures"][0]["path"], json!(bad));
     for kind in ["cache", "bundle"] {
         let failed = &r["delivery_failures"][kind];
-        assert_eq!(failed["path"], json!(existing));
+        assert_eq!(failed["path"], json!(existing.join(kind)));
         assert!(failed["error"]["reason"].is_string());
     }
     assert_eq!(fs::read_to_string(saved).unwrap(), BASE);
     let untouched = existing.join("untouched.iforge");
-    let rejected = s.call("export", json!({"bundle":existing,"paths":[untouched]}));
+    let rejected = s.call("export", json!({"bundle":bundle,"paths":[untouched]}));
     assert_eq!(rejected["state_changed"], false);
     assert!(!untouched.exists());
     assert_eq!(s.history.len(), 1);

@@ -11,7 +11,7 @@ node scripts/agent-baseline.mjs --exe $oldExe > target/before.json
 node scripts/agent-baseline.mjs --exe $newExe --against target/before.json > target/after.json
 ```
 
-`--against` 核对平台、Node、套件、运行库、工具清单和调用顺序。0.3 的对照只对 `eval` 的 `patch/base_revision` 和对应的两条工具描述做兼容归一化；除 `topic/core` 索引和 `topic/paths` 分入口调用示例外，逐项核对整个 MCP `result` 的摘要，包含错误。错误另验错误码、修订与未提交状态；选择错误还验匹配数。`actionBytes` 是调用参数对象，`textBytes` 为第一段原文，`structuredBytes` 和 `resultBytes` 为解析后按 `JSON.stringify` 重编码的 UTF-8 字节。`resultBytes` 已含两种通道，不再相加；不含 JSON-RPC 外壳。评估首个正确动作前的阅读及真实修复率仍需独立参与者。
+`--against` 核对平台、Node、套件、运行库、工具清单和调用顺序。请用同一脚本分别运行两个程序。`legacyToolsSha256` 将补丁与修订保护、防覆盖、参数约束和说明、查询枚举及 `acceptance`、`trial` 归一到旧清单；`toolsSha256` 和 `toolsBytes` 仍记录实际工具清单，没有扣除新增字段。除 `topic/core` 索引和 `topic/paths` 分入口调用示例外，逐项核对整个 MCP `result` 的摘要，包含错误。错误另验错误码、修订与未提交状态；选择错误还验匹配数。`actionBytes` 是调用参数对象，`textBytes` 为第一段原文，`structuredBytes` 和 `resultBytes` 为解析后按 `JSON.stringify` 重编码的 UTF-8 字节。`resultBytes` 已含两种通道，不再相加；不含 JSON-RPC 外壳。评估首个正确动作前的阅读及真实修复率仍需独立参与者。
 
 **P5.E 增量对照**：`node scripts/agent-incremental.mjs` 回放创建、局部编辑、失败恢复、共享定义、关联草图、锁定依赖、长管道和改参。另用 `--baseline --exe <旧程序>` 对照未支持补丁的版本。记录实际文件写入、请求和回执字节、重建、特征复用、失败次数、单独采集的构建时间及端到端时间；每个场景检查最终几何和参数。基线详情见[工程记录](../../docs/IncrementalEditing.md)。重新编译可能改变本机桥接库摘要；固定回执比较时先使用同一套兼容运行库，再以各自运行库复核，不略过摘要检查。
 

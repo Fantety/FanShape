@@ -1,6 +1,6 @@
 #Requires -Version 5.1
 [CmdletBinding()]
-param([ValidateSet('All','Portable','Skill')][string]$Package = 'All')
+param([ValidateSet('All','Portable','Skill')][string]$Package = 'All', [switch]$CheckOnly)
 
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
@@ -95,6 +95,10 @@ try {
         Write-ReleaseManifest $skill $info 'skill' "bin/$exe"
         New-VerifiedArchive $stage 'fanshape' "$name-skill" 'skill' $root
         Test-SourceZip $root $source "$stage/check source"
+    }
+    if ($CheckOnly) {
+        Write-Host 'Package checks passed. Existing distribution archives and installations were not replaced.'
+        return
     }
     if ($Package -in 'All','Portable') { Publish-VerifiedDirectory $stage $dist 'portable' $name }
     if ($Package -in 'All','Skill') { Publish-VerifiedDirectory $stage $dist 'skill' 'fanshape' }

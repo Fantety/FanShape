@@ -64,7 +64,7 @@ cargo test --locked --offline --workspace
 
 ### 发布产物
 
-`./scripts/package.ps1` 默认 `-Package All`，也支持 `Skill` 或 `Portable`。脚本执行工作区回归、Release 编译、`doctor` 及独立解压验收。基准与压力测试是可选的 Windows 开发工具，不是安装依赖。
+`./scripts/package.ps1` 默认 `-Package All`，也支持 `Skill` 或 `Portable`。脚本执行工作区回归、Release 编译、`doctor` 及独立解压验收。开发中用 `./scripts/package.ps1 -CheckOnly` 完成相同检查而不替换 `target/dist` 中的历史压缩包和安装目录。基准与压力测试是可选的 Windows 开发工具，不是安装依赖。
 
 - `target/dist/FanShape-<版本>-<平台>[-skill].zip`（Windows）或 `.tar.gz`（Unix，保留可执行权限），另有同名 `.sha256`；`target/dist/skills/fanshape` 可直接复制。
 - `FanShape-<版本>-source.zip` 是独立的项目源码快照，仅包含重建和使用所需文件。`OCCT-8.0.2-source.tar.gz` 是单独的上游归档，两者均不嵌入 Skill。

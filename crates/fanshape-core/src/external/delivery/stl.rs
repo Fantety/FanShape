@@ -60,6 +60,13 @@ fn topology(report: &mut Json, mut edges: Vec<Edge>, count: usize) -> bool {
     let ok = boundary == 0 && nonmanifold == 0 && conflicts == 0;
     report["checks"]["edge_topology"] = json!(ok);
     report["checks"]["single_component"] = json!(components == 1);
+    report["mesh_class"] = json!(if !ok {
+        "edge_defects"
+    } else if components > 1 {
+        "multiple_components"
+    } else {
+        "single_closed_component"
+    });
     ok && components == 1
 }
 
@@ -69,7 +76,7 @@ fn read_point(record: &[u8]) -> [f64; 3] {
 
 pub(super) fn check_stl(bytes: &[u8]) -> Json {
     let mut report = json!({
-        "status":"failed", "bytes": bytes.len(),
+        "status":"failed", "bytes": bytes.len(), "mesh_class":"unchecked",
         "checks":{"file_length":false,"triangle_data":null,"finite_coordinates":null,
             "nondegenerate":null,"normals":null,"edge_topology":null,"single_component":null},
         "edge_matching":"exact_float32", "normal_tolerance":NORMAL_TOL,
@@ -240,6 +247,7 @@ mod tests {
         ]);
         let report = check_stl(&bytes);
         assert_eq!(report["nonmanifold_edges"], 1);
+        assert_eq!(report["mesh_class"], "edge_defects");
         assert_eq!(report["status"], "warning");
         assert_eq!(report["checks"]["edge_topology"], false);
     }

@@ -25,6 +25,9 @@ pub(crate) const GENERAL: &str =
 const SOURCE: &str =
     "supply a local param, let or part name and optional byte offset; see topic=parameters";
 const EXPORT: &str = "supply file and query.kind=export; see topic=export";
+const ACCEPTANCE: &str =
+    "provide checks with id, type, a, b and minimum for clearance only; see topic=validation";
+const TRIAL: &str = "provide candidates with id and numeric set, plus shared acceptance checks; see topic=validation";
 const PATH: &str = "check trajectory, path and clearance fields; see topic=paths";
 const REFERENCE: &str = "check occurrence ids, file digests and frame fields in topic=reference";
 const SCENE: &str = "check definition, name, instance and pagination in topic=scene";
@@ -77,6 +80,8 @@ catalog! {
     Compare => "compare", Standalone, REFERENCE;
     Reach => "reach", Standalone, PATH;
     Export => "export", External, EXPORT;
+    Acceptance => "acceptance", Design, ACCEPTANCE;
+    Trial => "trial", Design, TRIAL;
 }
 
 impl Query {

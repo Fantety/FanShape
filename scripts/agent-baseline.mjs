@@ -35,6 +35,39 @@ await withMcp(exe,async (call,tools,server) => {
   const legacy = structuredClone(tools);
   const evalTool = legacy.find(t => t.name === 'eval'), inspectTool = legacy.find(t => t.name === 'inspect');
   const fields = evalTool.inputSchema.properties;
+  if (fields.no_overwrite) {
+    const exportTool = legacy.find(t => t.name === 'export');
+    const output = exportTool.inputSchema.properties, inspect = inspectTool.inputSchema.properties;
+    const kinds = inspect.query.properties.kind.enum;
+    assert.deepEqual(inspect.query.required,['kind']);
+    assert.match(inspect.query.description,/"kind":"interference"/);
+    const additions = kinds.at(-1) === 'trial' ? ['acceptance','trial'] : ['acceptance'];
+    assert.deepEqual(kinds.slice(-additions.length),additions);
+    assert.deepEqual(output.base_revision,fields.base_revision);
+    for (const props of [fields,output]) {
+      assert.equal(props.no_overwrite.type,'boolean');
+      delete props.no_overwrite;
+      delete props.size.minimum;
+      delete props.size.maximum;
+      const paths = props.paths ?? props.out;
+      assert.equal(paths.uniqueItems,true);
+      delete paths.uniqueItems;
+    }
+    for (const props of [fields,output,inspect]) {
+      assert.deepEqual(props.selection.items,{type:'string'});
+      delete props.selection.items;
+      delete props.selection.minItems;
+      delete props.selection.maxItems;
+    }
+    delete fields.base_revision.description;
+    delete output.base_revision;
+    assert.deepEqual(fields.set.additionalProperties,{type:'number'});
+    delete fields.set.additionalProperties;
+    delete inspect.topic.description;
+    inspectTool.description = `kind: ${kinds.slice(0,-additions.length).join('|')}. topic=core.`;
+    inspect.query = {type:'object'};
+    exportTool.description = 'Save paths or bundle.';
+  }
   if (fields.patch || fields.base_revision || server.version === '0.3.0') {
     assert.deepEqual(fields.patch,{type:'string'});
     assert.deepEqual(fields.base_revision,{type:'integer',minimum:0});

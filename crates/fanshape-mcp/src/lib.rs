@@ -11,9 +11,23 @@ use std::{
 };
 fn tools() -> Value {
     let string = json!({"type":"string"});
-    let paths = json!({"type":"array","items":string,"minItems":1,"maxItems":16});
-    let view = string.clone();
-    let size = json!({"type":"integer"});
+    let paths =
+        json!({"type":"array","items":string,"minItems":1,"maxItems":16,"uniqueItems":true});
+    let mut outputs = json!({
+        "base_revision":{"type":"integer","minimum":0,"description":"Require this active revision."},
+        "no_overwrite":{"type":"boolean","description":"Create new files only."},
+        "selection":{"type":"array","items":string,"minItems":1,"maxItems":256},
+        "bundle":string,
+        "part":string,"profile":{"type":"boolean"},"view":string,"preview":{"type":"object"},
+        "size":{"type":"integer","minimum":128,"maximum":2048}
+    });
+    let mut eval = outputs.clone();
+    eval.as_object_mut().unwrap().extend(json!({
+        "base_dir":string,"cache":string,"mode":string,"asset_updates":{"type":"object"},
+        "code":string,"patch":string,
+        "file":string,"set":{"type":"object","additionalProperties":{"type":"number"}},"out":paths
+    }).as_object().unwrap().clone());
+    outputs["paths"] = paths;
     let tool = |name: &str, description: &str, properties: Value, required: &[&str]| {
         let mut schema =
             json!({"type":"object","properties":properties,"additionalProperties":false});
@@ -25,13 +39,18 @@ fn tools() -> Value {
     let kinds = fanshape_core::Query::CATALOG
         .iter()
         .map(|s| s.kind)
-        .collect::<Vec<_>>()
-        .join("|");
+        .collect::<Vec<_>>();
+    let inspect = json!({
+        "selection":outputs["selection"],"file":string,"sha256":string,"member":{"type":"integer","minimum":1,"maximum":256},
+        "part":string,"lint":{"type":"boolean"},"topic":{"type":"string","description":"Use alone; core lists topics."},
+        "query":{"type":"object","required":["kind"],"properties":{"kind":{"enum":kinds}},
+            "description":"E.g. {\"kind\":\"interference\",\"a\":\"base\",\"b\":\"lid\"}. Keep file/member/sha256 outside query for external solids. See topic=inspection."}
+    });
     json!({"tools":[
-    tool("eval","ForgeScript code/file, set or patch + base_revision (add param/let/part or extend part; topic=parameters). mm/deg Z up.",json!({"base_dir":string,"cache":string,"mode":string,"asset_updates":{"type":"object"},"selection":{"type":"array"},"bundle":string,"code":string,"patch":string,"base_revision":{"type":"integer","minimum":0},"file":string,"set":{"type":"object"},"out":paths,"profile":{"type":"boolean"},"view":view,"preview":{"type":"object"},"size":size,"part":string}),&[]),
-    tool("inspect",&format!("kind: {kinds}. topic=core."),json!({"selection":{"type":"array"},"file":string,"sha256":string,"member":{"type":"integer","minimum":1,"maximum":256},"part":string,"lint":{"type":"boolean"},"query":{"type":"object"},"topic":string}),&[]),
-    tool("tx","checkpoint/rollback: tag; undo/reset.",json!({"action":{"enum":["checkpoint","rollback","undo","reset"]},"tag":string}),&["action"]),
-    tool("export","Save paths or bundle.",json!({"selection":{"type":"array"},"bundle":string,"paths":paths,"part":string,"profile":{"type":"boolean"},"view":view,"preview":{"type":"object"},"size":size}),&[])
+        tool("eval","Replace with ForgeScript code/file, edit via set or patch + base_revision. mm/deg Z up. See topic=parameters.",eval,&[]),
+        tool("inspect","Read active design, external file or topic. Export compares summaries; optional material/interfaces (topic=export).",inspect,&[]),
+        tool("tx","checkpoint/rollback: tag; undo/reset.",json!({"action":{"enum":["checkpoint","rollback","undo","reset"]},"tag":string}),&["action"]),
+        tool("export","Save paths or new bundle. Retry failed outputs, not edits.",outputs,&[])
     ]})
 }
 // Keep full precision in structuredContent. Only the agent-facing text is rounded.
@@ -204,8 +223,11 @@ pub fn run<B: Backend>(session: &mut Session<B>) -> io::Result<()> {
                 json!({"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"request exceeds 8 MiB"}}),
             )
         } else {
-            match serde_json::from_slice(&line) {
+            match fanshape_core::session::parse_json(&line) {
                 Ok(r) => response(session, r),
+                Err(e) if e.is_data() => Some(
+                    json!({"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":e.to_string()}}),
+                ),
                 Err(_) => Some(
                     json!({"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"parse error"}}),
                 ),

@@ -54,6 +54,10 @@ pub enum Response {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         details: Option<AssetDetails>,
     },
+    Measured {
+        build: BuildReport,
+        pairs: super::PairReadings,
+    },
     Cleared,
     Exported(Option<f64>),
     // Read-only presentation payloads are never used to recover model state.

@@ -1,4 +1,5 @@
 mod acceptance;
+pub use acceptance::AcceptanceCheck;
 mod analysis;
 mod assembly;
 mod assets;
@@ -17,8 +18,9 @@ use profile::Timer;
 mod scene;
 pub use query::{
     Alignment, AnalysisMode, Axis, Compare, CompareObject, DependencyDirection, Drive, ExportCheck,
-    ExportComparison, ExportFormat, FaceQuery, FeatureType, InterfaceQuery, Motion, PathQuery,
-    Query, QueryScope, QuerySpec, Reach, Reference, RelationType, Trajectory,
+    ExportComparison, ExportFormat, ExportInterface, FaceQuery, FeatureType, InterfaceQuery,
+    Motion, PathQuery, Query, QueryScope, QuerySpec, Reach, Reference, RelationType, Trajectory,
+    TrialCandidate,
 };
 use session::BuildReport;
 mod sketch;
@@ -425,6 +427,13 @@ impl<K: Kernel> Engine<K> {
             }
             Query::Reference(_) => Err(invalid("reference requires an external file")),
             Query::Export(_) => Err(invalid("export checks require an external file")),
+            Query::Trial { .. } => Err(invalid("trial requires a session with a committed design")),
+            Query::Acceptance { checks } => {
+                if part.is_some() {
+                    return Err(invalid("acceptance uses checks[].a and b instead of part"));
+                }
+                self.acceptance_report(&checks)
+            }
             Query::Path(request) => self.path_report(part, request),
             Query::Reach(request) => {
                 if part.is_some() {

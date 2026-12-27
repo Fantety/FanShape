@@ -38,6 +38,19 @@ fn restart_replays_the_checked_input_not_the_last_attempt_or_trial() {
         assert_eq!(worker.request(build(x, false)).unwrap_err().code, code);
     }
     worker.request(build(15., true)).unwrap();
+    let mut measured = json!(build(17., true));
+    measured["Build"]["mode"] = json!(BuildMode::Trial(TrialEvidence::Pairs(std::sync::Arc::new(
+        [["base".into(), "slider".into()],]
+    ))));
+    let measured = json!(
+        worker
+            .request(serde_json::from_value(measured).unwrap())
+            .unwrap()
+    );
+    assert_eq!(
+        measured["Measured"]["pairs"][0][1]["Complete"][0]["distance"],
+        7.
+    );
     let replay = json!(worker.restart(exe).unwrap().unwrap());
     assert_eq!(&replay["Built"]["checks"], checks);
     assert!(replay["Built"].get("profile").is_none());

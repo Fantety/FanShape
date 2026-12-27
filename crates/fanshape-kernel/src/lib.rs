@@ -306,6 +306,8 @@ pub struct ReferenceMember<S> {
     pub bbox: Option<[Point3; 2]>,
     pub within_budget: bool,
 }
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Closest {
     pub distance: f64,
     pub points: [Point3; 2],

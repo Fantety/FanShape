@@ -6,13 +6,18 @@ mod delta;
 mod eval;
 mod export;
 mod history;
+mod input;
 mod inspect;
+mod trial;
+pub use input::parse_json;
 #[cfg(test)]
 mod tests;
 pub mod text;
+pub use crate::acceptance::inspection::PairReadings;
 pub use backend::{Backend, BuildReport, Request, Response};
 pub(crate) use build::Rules;
 pub use build::{AssetDetails, BuildInput, BuildMode, BuildRequest, TrialEvidence};
+pub(crate) use export::publish_file;
 use fanshape_lang::{Error, Result, invalid};
 use serde::Deserialize;
 use serde_json::{Value as Json, json};
@@ -41,7 +46,7 @@ pub struct Session<B> {
     history: VecDeque<Option<Snapshot>>,
     tags: BTreeMap<String, Snapshot>,
     revision: u64,
-    outputs: BTreeMap<PathBuf, u64>,
+    outputs: BTreeMap<PathBuf, export::Output>,
 }
 
 fn exact_dimensions_only() -> Error {
@@ -103,13 +108,12 @@ impl<B: Backend> Session<B> {
     pub fn call(&mut self, name: &str, arguments: Json) -> Json {
         let old = self.revision;
         let result = match name {
-            "eval"
-                if ["patch", "base_revision"]
-                    .iter()
-                    .any(|k| arguments.get(*k).is_some_and(Json::is_null)) =>
+            "eval" | "export"
+                if arguments.get("base_revision").is_some_and(Json::is_null)
+                    || arguments.get("patch").is_some_and(Json::is_null) =>
             {
                 Err(invalid(
-                    "omit unused patch fields; null is not a patch or revision",
+                    "omit unused fields; null is not a patch or revision",
                 ))
             }
             "eval" => parse(
@@ -143,12 +147,19 @@ impl<B: Backend> Session<B> {
         }
         let stale: Vec<_> = self
             .outputs
-            .iter()
-            .filter_map(|(p, r)| (*r != self.revision).then_some(p))
+            .values()
+            .filter_map(|o| (o.revision != self.revision).then_some(&o.path))
             .collect();
         if !stale.is_empty() {
             response["stale"] = json!(stale)
         }
         response
+    }
+
+    fn revision_conflict(&self, expected: Option<u64>) -> Option<Json> {
+        let base = expected.filter(|&base| base != self.revision)?;
+        let err = Error::new("E_REVISION", format!("expected revision {base}, active revision {}", self.revision))
+            .with_suggestion("inspect the active design (query kind=source for a declaration) before editing or exporting; do not blindly retry");
+        Some(json!({"error":err,"base_revision":base}))
     }
 }

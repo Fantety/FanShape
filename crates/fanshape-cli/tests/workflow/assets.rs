@@ -181,6 +181,10 @@ mate fit=mate_frame(shaft,end,fa=mount,fb=local)"#;
         json!({"file":"design.iforge","set":{"gap":9},"cache":"lod","mode":"layout","out":["layout.png"]}),
     );
     assert_eq!(layout["verified"], false);
+    let before = fs::read(dir.path().join("layout.png")).unwrap();
+    let protected = m.call("eval",json!({"file":"design.iforge","cache":"lod","mode":"layout","out":["layout.png"],"no_overwrite":true}));
+    assert_eq!(protected["error"]["code"], "E_LAYOUT");
+    assert_eq!(fs::read(dir.path().join("layout.png")).unwrap(), before);
     assert_eq!(layout["unavailable_sources"].as_array().unwrap().len(), 1);
     fs::write(dir.path().join("pin.brep"), "replacement").unwrap();
     assert_eq!(

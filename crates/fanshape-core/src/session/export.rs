@@ -3,6 +3,9 @@ use super::*;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Export {
+    base_revision: Option<u64>,
+    #[serde(default)]
+    no_overwrite: bool,
     #[serde(default)]
     profile: bool,
     #[serde(default)]
@@ -14,6 +17,78 @@ pub(super) struct Export {
     preview: Option<Box<crate::Preview>>,
     size: Option<usize>,
 }
+pub(super) struct Output {
+    pub path: PathBuf,
+    pub revision: u64,
+    pub digest: Option<String>,
+}
+
+// Compare directory entries, not the objects currently behind them: publishing
+// replaces the final entry. Resolve parent aliases even for new destinations.
+pub(super) fn target_key(path: &Path) -> PathBuf {
+    let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
+    let mut key = absolute.clone();
+    for parent in absolute.ancestors().skip(1) {
+        if let Ok(root) = parent.canonicalize() {
+            key = root;
+            for component in absolute.strip_prefix(parent).unwrap().components() {
+                if component == std::path::Component::ParentDir {
+                    key.pop();
+                } else {
+                    key.push(component);
+                }
+            }
+            break;
+        }
+    }
+    #[cfg(windows)]
+    if let Some(s) = key.to_str() {
+        return PathBuf::from(s.to_lowercase());
+    }
+    key
+}
+
+pub(super) fn validate_targets(
+    paths: &[PathBuf],
+    cache: Option<&Path>,
+    bundle: Option<&Path>,
+) -> Result<()> {
+    let mut targets = Vec::<PathBuf>::new();
+    for path in paths
+        .iter()
+        .map(PathBuf::as_path)
+        .chain(cache)
+        .chain(bundle)
+    {
+        let key = target_key(path);
+        if targets
+            .iter()
+            .any(|other| key.starts_with(other) || other.starts_with(&key))
+        {
+            return Err(invalid(format!(
+                "conflicting output targets at {}; use distinct paths outside cache and bundle directories",
+                path.display()
+            )));
+        }
+        targets.push(key);
+    }
+    Ok(())
+}
+
+// Never emulate create-only with an existence check followed by replacement.
+pub(crate) fn publish_file(
+    tmp: tempfile::TempPath,
+    path: &Path,
+    no_overwrite: bool,
+) -> std::io::Result<()> {
+    if no_overwrite {
+        tmp.persist_noclobber(path)
+    } else {
+        tmp.persist(path)
+    }
+    .map_err(|e| e.error)
+}
+
 pub(super) struct Options {
     pub selection: Vec<String>,
     pub part: Option<String>,
@@ -21,6 +96,7 @@ pub(super) struct Options {
     pub preview: Option<Box<crate::Preview>>,
     pub size: usize,
     profile: bool,
+    no_overwrite: bool,
 }
 impl Options {
     pub fn set_selection(&mut self, names: Option<Vec<String>>) -> Result<()> {
@@ -39,6 +115,7 @@ impl Options {
         size: Option<usize>,
         paths: &[PathBuf],
         profile: bool,
+        no_overwrite: bool,
     ) -> Result<Self> {
         if paths.len() > 16 {
             return Err(invalid("at most 16 outputs per request"));
@@ -66,6 +143,7 @@ impl Options {
             view,
             size,
             profile,
+            no_overwrite,
         })
     }
 }
@@ -136,6 +214,9 @@ impl Delivery<'_> {
 }
 impl<B: Backend> Session<B> {
     pub(super) fn export(&mut self, args: Export) -> Result<Json> {
+        if let Some(error) = self.revision_conflict(args.base_revision) {
+            return Ok(error);
+        }
         if args.paths.is_empty() && args.bundle.is_none() {
             return Err(invalid("paths must not be empty"));
         }
@@ -146,8 +227,10 @@ impl<B: Backend> Session<B> {
             args.size,
             &args.paths,
             args.profile,
+            args.no_overwrite,
         )?;
         options.set_selection(args.selection)?;
+        validate_targets(&args.paths, None, args.bundle.as_deref())?;
         let mut reply = json!({});
         if let Some(dir) = args.bundle {
             reply["bundle"] = self.bundle(&dir)?;
@@ -189,9 +272,6 @@ impl<B: Backend> Session<B> {
             let timer = crate::Timer::start(options.profile);
             let result = self.write(path, options);
             let elapsed_ms = options.profile.then(|| timer.ms());
-            if result.is_ok() {
-                self.outputs.insert(path.clone(), self.revision);
-            }
             files.push(FileOutcome {
                 path,
                 result,
@@ -250,7 +330,20 @@ impl<B: Backend> Session<B> {
         if tmp.metadata().map_err(export_error)?.len() == 0 {
             return Err(export_error("empty output"));
         }
-        tmp.persist(path).map_err(export_error)?;
+        // Hash the exact staged bytes, never a second open of the published path.
+        let digest = match extension.as_str() {
+            "step" | "stp" | "brep" | "stl" => crate::external::delivery_digest(&tmp),
+            _ => None,
+        };
+        publish_file(tmp, path, a.no_overwrite).map_err(export_error)?;
+        self.outputs.insert(
+            target_key(path),
+            Output {
+                path: path.to_owned(),
+                revision: self.revision,
+                digest,
+            },
+        );
         Ok(mesh)
     }
 }

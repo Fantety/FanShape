@@ -2,6 +2,120 @@
 //! envelopes, recovery policy and discovery out of this module.
 use serde_json::Value;
 
+pub fn trial(data: &Value) -> String {
+    let mut text = format!(
+        "Read-only trial rev={}; nothing committed. One pose per candidate.",
+        data["revision"]
+    );
+    for row in data["candidates"].as_array().into_iter().flatten() {
+        text.push_str(&format!(
+            "\n{}: {}",
+            row["id"],
+            row["status"].as_str().unwrap_or("unknown")
+        ));
+        if let Some(error) = row.get("error") {
+            text.push_str(&format!(
+                " ({})",
+                error["code"].as_str().unwrap_or_default()
+            ));
+        } else if row["status"] != "pass" {
+            text.push_str(&format!(
+                " (violations={}, unresolved={})",
+                row["violations"], row["unresolved"]
+            ));
+        }
+        if row.get("warnings").is_some() || row.get("datum_warnings").is_some() {
+            text.push_str("; review warnings");
+        }
+    }
+    text
+}
+
+pub fn export_check(data: &Value) -> String {
+    let evidence = if data["format"] == "stl" {
+        format!(
+            "binary mesh only: {}, triangles={}, degenerate={}, boundary={}, nonmanifold={}, conflicts={}, components={}; manufacturability unchecked",
+            data["mesh_class"].as_str().unwrap_or("unchecked"),
+            data["triangles"],
+            data["degenerate_triangles"],
+            data["boundary_edges"],
+            data["nonmanifold_edges"],
+            data["orientation_conflicts"],
+            data["connected_components"]
+        )
+    } else if let Some(request) = data.get("evidence") {
+        let interfaces = request["interfaces"].as_array().map_or(0, Vec::len);
+        let unchecked = if interfaces > 0 && data["checks"]["evidence_match"] == true {
+            "other interfaces unchecked"
+        } else {
+            "interface positions not established"
+        };
+        format!(
+            "solids={}, geometry_valid={}, summary_match={}, evidence_match={} (material requested={}, interfaces={interfaces}); {unchecked}; full shape and design intent unchecked",
+            data["solids"],
+            data["checks"]["geometry_valid"],
+            data["checks"]["summary_match"],
+            data["checks"]["evidence_match"],
+            request["material"]
+        )
+    } else {
+        format!(
+            "solids={}, geometry_valid={}, summary_match={} (null: not checked); local geometry, interface positions and design intent unchecked",
+            data["solids"], data["checks"]["geometry_valid"], data["checks"]["summary_match"]
+        )
+    };
+    let origin = &data["provenance"];
+    let mut text = format!(
+        "{} {} check: {}; {evidence}; provenance={}",
+        data["format"].as_str().unwrap_or_default(),
+        data["verification_scope"].as_str().unwrap_or_default(),
+        data["status"].as_str().unwrap_or_default(),
+        origin["status"].as_str().unwrap_or("unknown")
+    );
+    if origin["digest_match"] == false {
+        text.push_str(" (bytes differ from last export)");
+    } else if let Some(rev) = origin["last_export_revision"].as_u64() {
+        text.push_str(&format!(" (rev={rev})"));
+    }
+    if let Some(reason) = data["reason"].as_str() {
+        text.push_str(&format!("\n{reason}"));
+    }
+    // Failed edges are not failures of a verified assembly: report candidate
+    // diagnostics only when the requested assignment was not established.
+    if data["verified"] == false
+        && let Some(edges) = data["evidence"]["candidates"].as_array()
+    {
+        for edge in edges.iter().filter(|e| e["matches"] != true).take(3) {
+            text.push_str(&format!(
+                "\ncandidate {} -> member {}:",
+                edge["part"], edge["member"]
+            ));
+            if let Some(m) = edge.get("material") {
+                text.push_str(&format!(" material={}", m["matches"]));
+                if m["source_only"].is_object() {
+                    text.push_str(&format!(
+                        " (source-only={}, readback-only={} mm³)",
+                        m["source_only"]["difference"], m["readback_only"]["difference"]
+                    ));
+                }
+            }
+            if let Some(interfaces) = edge.get("interfaces") {
+                text.push_str(&format!(" interfaces={}", interfaces["matches"]));
+                if let Some(item) = interfaces["items"]
+                    .as_array()
+                    .and_then(|items| items.iter().find(|item| item["matches"] != true))
+                {
+                    text.push_str(&format!(" {}={}", item["id"], item["matches"]));
+                    if let Some(delta) = item.get("max_length_delta") {
+                        text.push_str(&format!(" (max length delta={delta} mm)"));
+                    }
+                }
+            }
+        }
+    }
+    text
+}
+
 pub fn num(n: &Value) -> String {
     let Some(x) = n.as_f64() else {
         return "?".into();

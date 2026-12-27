@@ -22,12 +22,13 @@ pub struct BuildInput {
     pub(super) rules: Rules,
 }
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum TrialEvidence {
     Validation,
     AssetDiff,
+    Pairs(Arc<[[String; 2]]>),
 }
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum BuildMode {
     Commit { placements: bool },
     Trial(TrialEvidence),
@@ -88,11 +89,29 @@ impl BuildInput {
             _ => Err(Response::mismatch()),
         }
     }
-    fn accepts(&self, r: &BuildReport, profile: bool, details: Option<&AssetDetails>) -> bool {
+    fn accepts(
+        &self,
+        r: &BuildReport,
+        profile: bool,
+        details: Option<&AssetDetails>,
+        measured_trial: bool,
+    ) -> bool {
         if !r.complete(&self.rules.checks, &self.rules.radii, profile) {
             return false;
         }
-        let assets = if !self.rules.radii.is_empty() {
+        if measured_trial
+            && !r.parts.iter().all(|(name, part)| {
+                let validation = &r.validation[name];
+                validation.self_intersection_checked
+                    && fanshape_inspect::validate(part).is_ok()
+                    && fanshape_inspect::check_measurement(part, &validation.measurement).is_ok()
+            })
+        {
+            return false;
+        }
+        // Different trials can have identical asset IDs and pair names. Bind
+        // measured receipts to the parameters compiled from this exact input.
+        let assets = if measured_trial || !self.rules.radii.is_empty() {
             r.checked_source(self.source.clone(), &self.rules.radii)
                 .map(|d| d.assets)
         } else if self.source.contains("external") {
@@ -132,15 +151,19 @@ impl Request {
 }
 
 impl BuildRequest {
-    fn run(self, backend: &mut impl Backend) -> Result<Response> {
+    pub(super) fn run(self, backend: &mut impl Backend) -> Result<Response> {
         // Custom/in-process backends have no transport envelope. Apply the
         // same gate as the supervisor before updating history or publishing.
         let response = backend.request(Request::Build(self.clone()))?;
         Request::Build(self).check_response(response)
     }
     pub(super) fn accepts(&self, response: &Response) -> bool {
-        let (report, placements, details) = match (self.mode, response) {
-            (BuildMode::Commit { placements }, Response::Built(r)) => (r, placements, None),
+        let (report, placements, details) = match (&self.mode, response) {
+            (BuildMode::Commit { placements }, Response::Built(r)) => (r, *placements, None),
+            (
+                BuildMode::Trial(TrialEvidence::Pairs(expected)),
+                Response::Measured { build, pairs },
+            ) if pairs.matches(expected, &build.parts) => (build, false, None),
             (
                 BuildMode::Trial(TrialEvidence::Validation),
                 Response::Trial {
@@ -157,7 +180,12 @@ impl BuildRequest {
             ) => (build, false, Some(d)),
             _ => return false,
         };
-        self.input.accepts(report, self.profile, details) && report.placements_match(placements)
+        self.input.accepts(
+            report,
+            self.profile,
+            details,
+            matches!(response, Response::Measured { .. }),
+        ) && report.placements_match(placements)
     }
     pub(super) fn execute<K: Kernel>(self, engine: &mut Engine<K>) -> Result<Response> {
         let BuildInput {
@@ -179,6 +207,12 @@ impl BuildRequest {
                     &rules,
                 )?;
                 let details = match evidence {
+                    TrialEvidence::Pairs(pairs) => {
+                        return Ok(Response::Measured {
+                            build,
+                            pairs: candidate.measure_pairs(&pairs),
+                        });
+                    }
                     TrialEvidence::Validation => None,
                     TrialEvidence::AssetDiff => Some(AssetDetails::capture(&candidate)?),
                 };

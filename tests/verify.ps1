@@ -91,6 +91,25 @@ function Invoke-ForgeCheck([string[]]$Arguments) {
     if ($LASTEXITCODE -ne 0) { throw "FanShape exited $LASTEXITCODE $response" }
     $response | ConvertFrom-Json
 }
+function Test-ExchangeEvidence($Receipt, [bool]$Same) {
+    $edge = $Receipt.evidence.candidates[0]
+    $expected = if ($Same) { 0.0 } else { 144 * [Math]::PI }
+    $offset = if ($Same) { 0.0 } else { 8.0 }
+    $status = if ($Same) { 'verified' } else { 'failed' }
+    if ($Receipt.status -ne $status -or $Receipt.verified -ne $Same -or $Receipt.verification_scope -ne 'enhanced' -or
+        !$Receipt.checks.summary_match -or $Receipt.checks.evidence_match -ne $Same -or $null -ne $Receipt.checks.shape_match -or
+        $edge.material.matches -ne $Same -or $edge.interfaces.matches -ne $Same -or $edge.interfaces.items[0].id -ne 'right' -or
+        [Math]::Abs($edge.interfaces.items[0].max_length_delta - $offset) -gt 0.00001 -or
+        [Math]::Abs($edge.material.source_only.difference - $expected) -gt 0.00001 -or
+        [Math]::Abs($edge.material.readback_only.difference - $expected) -gt 0.00001) { throw 'Independent exchange evidence mismatch' }
+}
+function Test-ParameterTrial($Receipt) {
+    if ($Receipt.mode -ne 'trial' -or !$Receipt.read_only -or $Receipt.revision -ne 1 -or $Receipt.base_revision -ne 1 -or
+        ($Receipt.candidates.id -join ',') -ne 'rest,bad,lifted' -or ($Receipt.candidates.status -join ',') -ne 'violation,build_failed,pass' -or
+        $Receipt.candidates[0].results[1].evidence.state -ne 'contact' -or !$Receipt.candidates[1].error.code -or
+        $Receipt.candidates[1].unchecked -ne 2 -or $Receipt.candidates[2].passed -ne 2 -or
+        [Math]::Abs($Receipt.candidates[2].results[1].measured - 0.2) -gt 0.001) { throw 'Parameter trial mixed up candidates or evidence' }
+}
 function Test-PartialDelivery($Receipt) {
     if ($Receipt.revision -ne 1 -or $Receipt.state_changed -ne $true -or $Receipt.error.code -ne 'E_EXPORT' -or
         $Receipt.params.width -ne 88 -or ($Receipt.exports -join ',') -ne 'saved-delivery.iforge' -or
@@ -99,7 +118,7 @@ function Test-PartialDelivery($Receipt) {
     }
     foreach ($key in 'cache','bundle') {
         $failure = $Receipt.delivery_failures.$key
-        if ($failure.path -ne 'occupied' -or !$failure.error.reason) { throw "Missing $key delivery failure" }
+        if ($failure.path -ne "occupied-$key" -or !$failure.error.reason) { throw "Missing $key delivery failure" }
     }
 }
 $oldEnvironment = @{}
@@ -124,7 +143,11 @@ try {
     foreach ($topic in $topics) {
         $guide = & $exe spec --topic $topic
         if ($topic -eq 'parameters') { $parameterGuide = $guide -join "`n" }
-        if ($topic -eq 'export' -and ($guide -join "`n") -notmatch 'delivery_failures') { throw 'Missing CLI directory recovery guide' }
+        if ($topic -eq 'export') {
+            foreach ($term in 'delivery_failures','--no-overwrite','summary_match','mesh_class','material','interfaces','evidence_match') {
+                if (($guide -join "`n") -notmatch $term) { throw "Missing CLI delivery guidance: $term" }
+            }
+        }
         if ($guide -match '\b(mcp|base_revision|structuredContent|tools/call)\b') { throw "Protocol instructions in CLI topic $topic" }
         if ($topic -eq 'reconstruction') { $replicaGuide = $guide -join "`n" }
         if ($topic -eq 'design') { $designGuide = $guide -join "`n" }
@@ -142,6 +165,16 @@ try {
     $exchangeChecks = 0
     $verifiedMeshes = 0
     $meshWarnings = @()
+    # Known exact-float32 STL warnings. Do not hide new edge defects behind
+    # an assembly warning or allow one improved case to offset a regression.
+    $multi = @{
+        'clearance-route'=3; 'elliptic-aperture'=2; 'elliptic-fixture'=6; fixture=3
+        'function-spring'=3; 'guided-rotor'=8; 'linear-stage'=5; 'locating-unit'=2
+        'paired-units'=5; 'projected-cover'=2; 'travel-window'=3
+    }
+    $edgeLimits = @{
+        bracket=@(6,0,1); 'sketch-bracket'=@(6,0,1); 'indexing-lever'=@(0,51,3)
+    }
     $meshQuery = '{"kind":"export","format":"stl"}'
     # Windows PowerShell and legacy native argument passing strip inner quotes.
     if ($windows -and ($PSVersionTable.PSVersion -lt [version]'7.3' -or $PSNativeCommandArgumentPassing -eq 'Legacy')) {
@@ -180,17 +213,31 @@ try {
                 if ([math]::Abs($actualVolumes[$j]/$volumes[$j]-1) -gt 1e-6) { throw "Volume changed: $base.$format solid $j" }
             }
             $exact = Invoke-ForgeCheck @('inspect',"$base.$format",'--against',"$base.iforge")
-            if (!$exact.verified -or !$exact.checks.source_match -or $exact.comparison.pairs.Count -ne $volumes.Count) {
+            if (!$exact.verified -or !$exact.checks.source_match -or $exact.comparison.pairs.Count -ne $volumes.Count -or
+                $exact.verification_scope -ne 'summary' -or !$exact.checks.geometry_valid -or !$exact.checks.summary_match -or
+                $null -ne $exact.checks.shape_match -or $null -ne $exact.checks.design_intent -or
+                'interface_positions' -notin $exact.unchecked -or $exact.provenance.status -ne 'unknown') {
                 throw "Source comparison failed: $base.$format $($exact.reason)"
             }
             $exchangeChecks++
         }
         $mesh = Invoke-ForgeCheck @('inspect',"$base.stl",'--query',$meshQuery)
-        if ($mesh.asset.format -ne 'stl' -or !$mesh.checks.triangle_data -or !$mesh.checks.finite_coordinates -or
+        if ($mesh.asset.format -ne 'stl' -or $mesh.verification_scope -ne 'mesh' -or !$mesh.checks.triangle_data -or !$mesh.checks.finite_coordinates -or
             !$mesh.checks.nondegenerate -or !$mesh.checks.normals) { throw "Invalid mesh data: $base $($mesh.reason)" }
-        if ($mesh.status -eq 'verified' -and $mesh.verified) {
+        if ($mesh.orientation_conflicts -ne 0) { throw "New STL winding defect: $base" }
+        if ($mesh.status -eq 'verified' -and $mesh.verified -and $mesh.mesh_class -eq 'single_closed_component' -and
+            $mesh.checks.edge_topology -and $mesh.connected_components -eq 1 -and $mesh.checks.positive_signed_volume) {
             $verifiedMeshes++
-        } elseif ($mesh.status -eq 'warning' -and $mesh.verified -eq $false -and $base -ne 'plate') {
+        } elseif ($mesh.status -eq 'warning' -and $mesh.verified -eq $false) {
+            $limit = $edgeLimits[$base]
+            if ($mesh.mesh_class -eq 'multiple_components' -and $mesh.checks.edge_topology) {
+                if (!$multi.ContainsKey($base) -or $mesh.connected_components -ne $multi[$base]) {
+                    throw "Unexpected STL components: $base $($mesh.connected_components)"
+                }
+            } elseif ($mesh.mesh_class -ne 'edge_defects' -or !$limit -or $mesh.checks.edge_topology -or
+                $mesh.boundary_edges -gt $limit[0] -or $mesh.nonmanifold_edges -gt $limit[1] -or $mesh.connected_components -ne $limit[2]) {
+                throw "Unexpected STL warning: $base $($mesh | ConvertTo-Json -Compress)"
+            }
             $meshWarnings += $base
             Write-Host "REVIEW $base.stl boundary=$($mesh.boundary_edges) nonmanifold=$($mesh.nonmanifold_edges) conflicts=$($mesh.orientation_conflicts) components=$($mesh.connected_components)"
         } else { throw "STL check failed: $base $($mesh.reason)" }
@@ -223,13 +270,33 @@ try {
     if ($parameterGuide -notmatch '--patch' -or $parameterGuide -notmatch '--save') { throw 'Missing CLI edit guidance' }
     Write-Host "STL verified: $verifiedMeshes/$($examples.Count); review: $($meshWarnings.Count) ($($meshWarnings -join ', '))"
     Write-Host "PASS design examples and STEP/BREP readback: $exchangeChecks/$($examples.Count*2) files"
-    $null = New-Item -ItemType Directory -Path 'occupied'
+    $null = New-Item -ItemType Directory -Path 'occupied-cache','occupied-bundle'
     if ($manifest.kind -eq 'skill') {
+        $ambiguous = & $exe eval incremental-base.iforge --set width=88 --set width=92 --save blocked.iforge --json
+        if ($LASTEXITCODE -ne 2 -or ($ambiguous | ConvertFrom-Json).state_changed -or (Test-Path blocked.iforge)) { throw 'Ambiguous CLI input changed state' }
+        $before = (Get-FileHash -LiteralPath 'next.iforge').Hash
+        $protected = & $exe eval incremental-base.iforge --set width=92 --no-overwrite --save next.iforge --out guarded.step --json
+        if ($LASTEXITCODE -ne 5 -or ($protected | ConvertFrom-Json).exports[0] -ne 'guarded.step' -or
+            (Get-FileHash -LiteralPath 'next.iforge').Hash -ne $before) { throw 'CLI no-overwrite failed' }
+        $plateCode = 'param pitch=32;part p=box(80,50,8)|hole(d=6,at=(-pitch/2,0))|hole(d=6,at=(pitch/2,0))'
+        $null = Invoke-ForgeCheck @('eval','--code',$plateCode,'--out','old.step','--no-overwrite')
+        $null = Invoke-ForgeCheck @('eval','--code',$plateCode,'--set','pitch=48','--save','changed.iforge','--out','changed.brep','--no-overwrite')
+        $same = Invoke-ForgeCheck @('inspect','old.step','--against','changed.iforge')
+        if (!$same.checks.summary_match -or $same.verification_scope -ne 'summary' -or $null -ne $same.checks.shape_match -or
+            'local_geometry' -notin $same.unchecked) { throw 'CLI overclaimed shape verification' }
+        $deliveryGuide = Get-Content -Raw -Encoding UTF8 -LiteralPath "$Package/references/delivery.md"
+        $proof = [regex]::Match($deliveryGuide, '(?m)^fanshape inspect old\.step --against changed\.iforge --query ''([^'']+)'' --json\r?$')
+        if (!$proof.Success) { throw 'Missing Skill evidence example' }
+        $query = $proof.Groups[1].Value
+        if ($windows -and ($PSVersionTable.PSVersion -lt [version]'7.3' -or $PSNativeCommandArgumentPassing -eq 'Legacy')) { $query=$query.Replace('"','\"') }
+        Test-ExchangeEvidence (Invoke-ForgeCheck @('inspect','old.step','--against','changed.iforge','--query',$query)) $false
+        Test-ExchangeEvidence (Invoke-ForgeCheck @('inspect','changed.brep','--against','changed.iforge','--query',$query)) $true
+        Write-Host 'PASS CLI material and interface checks, summary scope, conflicting parameters and no-overwrite'
         $manyParts = (1..34 | ForEach-Object { "part stud$_=box(1,2,3)" }) -join ';'
         $summary = (& $exe eval incremental-base.iforge --patch $manyParts --save many-parts.iforge) -join "`n"
         if ($LASTEXITCODE -or $summary -notmatch 'first 8' -or $summary -notmatch '--json' -or $summary -notmatch '--save' -or
             $summary -match 'structuredContent|inspect \{\}') { throw 'Truncated patch did not provide file-based CLI guidance' }
-        $partial = & $exe eval incremental-base.iforge --set width=88 --cache occupied --bundle occupied --out missing-dir/out.step --save saved-delivery.iforge --json
+        $partial = & $exe eval incremental-base.iforge --set width=88 --cache occupied-cache --bundle occupied-bundle --out missing-dir/out.step --save saved-delivery.iforge --json
         if ($LASTEXITCODE -ne 5) { throw 'Expected partial CLI delivery to fail with exit 5' }
         Test-PartialDelivery ($partial | ConvertFrom-Json)
         $retry = Invoke-ForgeCheck @('eval','saved-delivery.iforge','--cache','retry-cache','--bundle','retry-bundle','--out','retry.step')
@@ -261,16 +328,22 @@ try {
                 if ($out) {
                     $null = Invoke-ForgeCheck @('export','fixture.iforge','--out',$out,'--size','768','--preview',$arg)
                 } else {
-                    if ($receipts.Count -eq 1) { $null = Invoke-ForgeCheck @('eval','fixture.iforge','--set','lift=6','--save','trial.iforge') }
+                    if ($receipts.Count -eq 2) {
+                        Test-ParameterTrial $receipts[1]
+                        if ((Test-Path -LiteralPath 'trial.iforge') -or (Get-FileHash -LiteralPath 'fixture.iforge').Hash -ne $before) { throw 'Trial wrote a design' }
+                        $null = Invoke-ForgeCheck @('eval','fixture.iforge','--set','lift=6','--save','trial.iforge','--no-overwrite')
+                    }
                     $receipts += Invoke-ForgeCheck @('inspect',($match.Groups[2].Value + '.iforge'),'--query',$arg)
                 }
             }
         }
         if (@((Get-FileHash -LiteralPath 'oblique.png','top.png').Hash | Sort-Object -Unique).Count -ne 2 -or
-            $receipts.Count -ne 3 -or ($receipts[0].pairs.state -join ',') -ne 'contact,contact' -or
-            $receipts[1].state -ne 'separated' -or $receipts[2].state -ne 'contact' -or
+            $receipts.Count -ne 5 -or ($receipts[0].pairs.state -join ',') -ne 'contact,contact' -or
+            $receipts[4].mode -ne 'acceptance' -or $receipts[4].status -ne 'pass' -or $receipts[4].passed -ne 2 -or
+            ($receipts[4].results.id -join ',') -ne 'seat,lifted_gap' -or
+            $receipts[2].state -ne 'separated' -or $receipts[3].state -ne 'contact' -or
             (Get-FileHash -LiteralPath 'fixture.iforge').Hash -ne $before) { throw 'Skill reconstruction trial failed' }
-        Write-Host 'PASS reconstruction: Skill views, seats and non-destructive trial'
+        Write-Host 'PASS reconstruction: Skill views, seats, independent parameter trials and saved candidate'
         $fragment = [regex]::Match((Get-Content -Raw -Encoding UTF8 "$Package/references/editing.md"), '(?ms)^```text\r?\n(.*?)^```')
         if (!$fragment.Success) { throw 'Missing file edit example' }
         $rejected = & $exe eval incremental-base.iforge --patch 'extend plate | hole(d=999)' --save rejected.iforge --json
@@ -381,17 +454,28 @@ try {
     $retryMessages = @(
         $messages[0]
         $messages[1]
-        '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"eval","arguments":{"file":"incremental-base.iforge","set":{"width":88},"cache":"occupied","bundle":"occupied","out":["missing-dir/out.step","saved-delivery.iforge"]}}}'
-        '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"export","arguments":{"paths":["retry.step"],"bundle":"retry-bundle"}}}'
+        '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"eval","arguments":{"base_revision":0,"file":"incremental-base.iforge","set":{"width":88},"cache":"occupied-cache","bundle":"occupied-bundle","out":["missing-dir/out.step","saved-delivery.iforge"]}}}'
+        '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"export","arguments":{"base_revision":1,"paths":["retry.step"],"bundle":"retry-bundle","no_overwrite":true}}}'
         '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"inspect","arguments":{"file":"retry.step","query":{"kind":"export","compare":{}}}}}'
         '{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"inspect","arguments":{"topic":"export"}}}'
+        '{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"eval","arguments":{"base_revision":0,"set":{"width":88}}}}'
+        '{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"export","arguments":{"base_revision":1,"paths":["retry.step"],"no_overwrite":true}}}'
+        '{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"eval","arguments":{"set":{"width":99,"width":100}}}}'
+        '{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"inspect","arguments":{}}}'
     )
     $retryReplies = @($retryMessages | & $exe mcp | ForEach-Object { $_ | ConvertFrom-Json })
     $failure = $retryReplies[1].result
     $retry = $retryReplies[2].result.structuredContent
     $readback = $retryReplies[3].result.structuredContent
-    if ($LASTEXITCODE -or $retryReplies.Count -ne 5 -or !$failure.isError -or
+    if ($LASTEXITCODE -or $retryReplies.Count -ne 9 -or !$failure.isError -or
+        $retryReplies[5].result.structuredContent.error.code -ne 'E_REVISION' -or
+        $retryReplies[6].result.structuredContent.error.code -ne 'E_EXPORT' -or $retryReplies[7].error.code -ne -32600 -or
+        $retryReplies[8].result.structuredContent.revision -ne 1 -or $retryReplies[8].result.structuredContent.params.width -ne 88 -or
+        $readback.provenance.status -ne 'current_revision' -or $readback.verification_scope -ne 'summary' -or
+        $retryReplies[3].result.content[0].text -notmatch 'interface positions.*unchecked' -or
+        $retryReplies[4].result.structuredContent.spec -notmatch 'no_overwrite' -or
         $retryReplies[4].result.structuredContent.spec -notmatch 'delivery_failures' -or
+        $retryReplies[4].result.structuredContent.spec -notmatch 'evidence_match' -or
         $failure.content[0].text -notmatch 'failed cache' -or $failure.content[0].text -notmatch 'failed bundle' -or
         $retry.revision -ne 1 -or $retry.state_changed -or $retry.error -or !$retry.bundle.verified -or
         ($retry.exports -join ',') -ne 'retry.step' -or !$readback.verified -or $readback.revision -ne 1) {
@@ -399,6 +483,48 @@ try {
     }
     Test-PartialDelivery $failure.structuredContent
     Write-Host 'PASS MCP partial delivery: independent failures and export retry without a new revision'
+    $proof = [regex]::Match($agentDoc, '(?ms)^<!-- exchange-evidence -->\r?\n```jsonl\r?\n(.*?)^```')
+    if (!$proof.Success) { throw 'Missing MCP exchange evidence example' }
+    $proofMessages = @($messages[0],$messages[1])
+    $seq = 1
+    foreach ($line in ($proof.Groups[1].Value.Trim() -split '\r?\n')) {
+        $call = $line | ConvertFrom-Json
+        if ($call.name -notin 'eval','inspect' -or ($call.arguments.file -and $call.arguments.file -notin 'old.step','changed.brep') -or
+            ($call.arguments.out | Where-Object { $_ -and $_ -notin 'old.step','changed.brep' })) { throw 'Unexpected evidence request' }
+        $seq++
+        $proofMessages += '{"jsonrpc":"2.0","id":' + $seq + ',"method":"tools/call","params":' + $line + '}'
+    }
+    $checked = @($proofMessages | & $exe mcp | ForEach-Object { ($_ | ConvertFrom-Json).result })
+    if ($LASTEXITCODE -or $checked.Count -ne 5 -or ($checked.isError -contains $true) -or
+        $checked[3].structuredContent.provenance.status -ne 'stale_revision' -or $checked[4].structuredContent.provenance.status -ne 'current_revision' -or
+        $checked[3].content[0].text -notmatch 'evidence_match=false' -or $checked[4].structuredContent.revision -ne 2) { throw 'MCP evidence scope or revision mismatch' }
+    Test-ExchangeEvidence $checked[3].structuredContent $false
+    Test-ExchangeEvidence $checked[4].structuredContent $true
+    Write-Host 'PASS MCP material and interface checks on stale STEP and fresh BREP'
+    $acceptance = '{"name":"inspect","arguments":{"query":{"kind":"acceptance","checks":[{"id":"seat","type":"contact","a":"base","b":"pin_a"},{"id":"lifted_gap","type":"clearance","a":"base","b":"pin_b","minimum":0.1}]}}}'
+    $trial = [regex]::Match($agentDoc, '(?m)^\{"name":"inspect","arguments":\{"query":\{"kind":"trial",.+$').Value.Trim()
+    if (!$agentDoc.Contains($acceptance) -or !$trial) { throw 'Missing acceptance or trial walkthrough' }
+    $poseMessages = @(
+        $messages[0]
+        $messages[1]
+        '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"eval","arguments":{"file":"fixture.iforge"}}}'
+        ('{"jsonrpc":"2.0","id":3,"method":"tools/call","params":' + $trial + '}')
+        ('{"jsonrpc":"2.0","id":4,"method":"tools/call","params":' + $acceptance + '}')
+        '{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"eval","arguments":{"base_revision":1,"set":{"lift":6}}}}'
+        ('{"jsonrpc":"2.0","id":6,"method":"tools/call","params":' + $acceptance + '}')
+        '{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"inspect","arguments":{"topic":"validation"}}}'
+    )
+    $poseReplies = @($poseMessages | & $exe mcp | ForEach-Object { ($_ | ConvertFrom-Json).result })
+    $rest = $poseReplies[3].structuredContent
+    $lifted = $poseReplies[5].structuredContent
+    if ($LASTEXITCODE -or $poseReplies.Count -ne 7 -or ($poseReplies.isError -contains $true) -or $rest.status -ne 'violation' -or
+        $rest.violations -ne 1 -or $rest.revision -ne 1 -or $rest.results[1].evidence.state -ne 'contact' -or
+        $lifted.status -ne 'pass' -or $lifted.passed -ne 2 -or $lifted.revision -ne 2 -or
+        $poseReplies[2].content[0].text -notmatch 'base_revision=1' -or
+        $poseReplies[6].structuredContent.spec -notmatch '"kind":"trial"' -or
+        $poseReplies[6].structuredContent.spec -notmatch '"kind":"acceptance"') { throw 'Named MCP acceptance failed' }
+    Test-ParameterTrial $poseReplies[2].structuredContent
+    Write-Host 'PASS MCP read-only parameter trials, original pose and explicit edit with acceptance'
     # A new process gives the documented revision numbers an independent baseline.
     $editCase = [regex]::Match($agentDoc, '(?ms)^<!-- incremental-checks -->\r?\n```jsonl\r?\n(.*?)^```')
     if (!$editCase.Success) { throw 'Missing incremental MCP example' }
@@ -588,6 +714,10 @@ try {
     Write-Host 'PASS locked projects, layout, migration, BOM and selective STEP/scene through CLI and MCP'
     if ($replies[0].result.serverInfo.version -cne $manifest.version) { throw 'MCP version disagrees with package manifest' }
     $schema = $replies[1].result.tools[0].inputSchema.properties
+    $inspectQuery = $replies[1].result.tools[1].inputSchema.properties.query
+    if ('interference' -notin $inspectQuery.properties.kind.enum -or 'kind' -notin $inspectQuery.required -or
+        $inspectQuery.description -notmatch '"a":"base"' -or $schema.no_overwrite.type -ne 'boolean' -or
+        $replies[1].result.tools[3].inputSchema.properties.base_revision.type -ne 'integer') { throw 'Missing argument guidance' }
     if ($schema.patch.type -ne 'string' -or $schema.base_revision.type -ne 'integer') { throw 'Missing MCP patch schema' }
     if ($replies[1].result.tools.Count -ne 4 -or $replies[2].result.content[1].data -notlike 'iVBOR*') { throw 'MCP tools or inline preview missing' }
     if (!$replies[5].result.isError -or $replies[5].result.structuredContent.state_changed -or $replies[6].result.structuredContent.params.width -ne 180) { throw 'Failed edit changed state' }
@@ -753,6 +883,8 @@ try {
         $edit.profile.definitions.plate.reason -ne 'expression_changed' -or $edit.profile.definitions.plate.reused_features -lt 1 -or
         $edit.revision -ne $built.revision+1 -or $old.revision -ne $edit.revision -or $old.status -ne 'failed' -or
         $old.verified -ne $false -or $old.checks.source_match -ne $false -or !$old.checks.exact_geometry -or
+        $old.provenance.status -ne 'stale_revision' -or !$old.provenance.digest_match -or
+        $fresh.provenance.status -ne 'current_revision' -or !$fresh.checks.summary_match -or
         $old.asset.sha256 -ne $exact.asset.sha256 -or $saved.revision -ne $edit.revision -or !$saved.profile.outputs[1].written -or
         !$fresh.verified -or !$fresh.checks.source_match -or $fresh.revision -ne $edit.revision) { throw 'Delivery verification or profiling mismatch' }
     Write-Host 'PASS profiled edit, stale exchange detection and re-export'
