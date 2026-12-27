@@ -1,0 +1,8 @@
+# Local port section, not a complete housing. The plug is a check gauge.
+# The panel is fixed. The plug approaches along Y and may be offset in X.
+param opening_width = 18
+param plug_width = 16
+param offset_x = 0
+param wall = 3
+part panel = box(50,wall,26) | cut(box(opening_width,wall+2,12))
+part plug = box(plug_width,12,8,at=(offset_x,0,0))

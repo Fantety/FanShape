@@ -1,0 +1,12 @@
+# Fit and variation
+
+A nominal dimension, manufacturing tolerance, process compensation, assembly gap, running clearance, functional reserve and allowance for uncertain data are different inputs. Name them by purpose and direction. Do not inflate an entire model to fix one interface. Do not count a compensated bias twice.
+
+1. Define the functional section, reference face, state and limiting failure: jam, insufficient squeeze, rattle, misalignment, loss of retention or wear. Include coating, adhesive, pad compression, thermal change and deflection where relevant.
+2. Draw the chain between the two controlling surfaces. Identify common datums: a common translation cancels for two features on the same rigid carrier, but not relative to a fixed wall. Keep correlated dimensions derived from a common input. Consider hole pitch, eccentricity, tilt over depth, bow and seam mismatch.
+3. For a slot and insert, `total_min = slot_min - insert_max`, `total_max = slot_max - insert_min`. For centered symmetric clearance, `tight_side = total_min/2 - abs(relative_offset_max)`. For one-sided location, calculate both edge positions instead of halving. For circular fits the diameter difference is twice the centered radial clearance. For captured axial stacks subtract the longest stack from the shortest available span and vice versa.
+4. Compare both extremes against the functional bounds. Negative free clearance signals overlap; interference, snap, thread, seal and preload fits require their own material and force criteria. Extra play may solve insertion but defeat location, sealing, control travel or retention.
+
+**Worked example (illustrative mm).** A 32.2 board with 0.8 per side needs a 33.8 slot. With a 0.3 undersize slot and a 0.2 oversize board, the total minimum is 1.1. A 0.3 center error leaves only 0.25 on one side. A 22.8 bore over a 22.2 shaft instead has 0.6 diametral, 0.3 radial clearance. Always label the convention. For tapered walls evaluate the [narrowest required section](manufacturing/injection-molding.md).
+
+Use `param` for independent variations and `let` for nominal relationships. In a study, vary actual part size independently of its design allowance: deriving the cutout from each oversized test gauge hides failure. Run [trials](../core/quality.md) for nominal, adverse combinations and relevant intermediate states. Check a fixed reference and a moving one, save only the selected design as a new source, and rerun its checks. Verify capability on representative parts; a trial is not a production distribution.

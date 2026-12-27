@@ -1,0 +1,78 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="850" viewBox="0 0 1200 850" role="img" aria-labelledby="title desc" xml:lang="en">
+  <title id="title">Rotating connections: groups and torque paths</title>
+  <desc id="desc">A live axle drives the shaft. A dead axle supports a driven shell. A through-pivot drive carries roller power independently of arm deployment on the same axis.</desc>
+  <style>
+    text { font-family: Arial,Helvetica,sans-serif; fill:#162f46; font-size:20px }
+    .h { font-size:31px; font-weight:bold } .k { font-size:24px; font-weight:bold }
+    .note { fill:#50657a; font-size:18px } .mid { text-anchor:middle } .white { fill:#fff; font-weight:bold }
+    .base { fill:#465a70 } .rot { fill:#00796f } .arm { fill:#6a4da1 }
+    .bearing { fill:#ffdc8b; stroke:#9a6200; stroke-width:2 }
+    .tag { font-size:17px; font-weight:bold; fill:#00695f } .power { fill:none; stroke:#00796f; stroke-width:4 }
+  </style>
+  <rect width="1200" height="850" fill="#fff"/>
+  <text x="38" y="52" class="h">What turns together?</text>
+  <g transform="translate(635 33)">
+    <rect width="18" height="18" class="base"/><text x="27" y="16" class="note">Parent</text>
+    <rect x="99" width="18" height="18" class="rot"/><text x="126" y="16" class="note">Drive</text>
+    <rect x="242" width="18" height="18" class="arm"/><text x="269" y="16" class="note">Arm</text>
+    <rect x="342" width="18" height="18" class="bearing"/><text x="369" y="16" class="note">Bearing interface</text>
+  </g>
+  <path d="M38 80H1162 M38 305H1162 M38 530H1162 M38 788H1162" stroke="#cbd5df" stroke-width="2"/>
+  <g transform="translate(0 96)">
+    <text x="40" y="20" class="tag">01   Axial section</text>
+    <path class="base" d="M142 54H182V90H142Z M142 142H182V178H142Z M500 54H540V90H500Z M500 142H540V178H500Z"/>
+    <path class="bearing" d="M142 90H182V106H142Z M500 90H540V106H500Z M142 126H182V142H142Z M500 126H540V142H500Z"/>
+    <rect x="89" y="106" width="475" height="20" class="rot"/>
+    <rect x="214" y="70" width="254" height="92" rx="4" class="rot"/>
+    <rect x="86" y="70" width="26" height="92" class="rot"/>
+    <text x="341" y="123" class="mid white">Wheel fixed to shaft</text>
+    <path d="M28 116H72" class="power"/><path d="M82 116L66 108V124Z" class="rot"/>
+    <text x="37" y="85" class="tag">Input</text>
+    <text x="341" y="194" class="mid note">Both supports stay with the parent</text>
+    <text x="636" y="47" class="k">Live axle</text>
+    <text x="636" y="91">Drive → shaft → wheel</text>
+    <text x="636" y="132" class="note">The shaft turns in the supports with the wheel.</text>
+    <text x="636" y="165" class="note">Use one shaft for synchronized working surfaces.</text>
+  </g>
+  <g transform="translate(0 321)">
+    <text x="40" y="20" class="tag">02   Axial section</text>
+    <path class="base" d="M142 54H182V178H142Z M500 54H540V178H500Z M142 106H540V126H142Z"/>
+    <path class="bearing" d="M228 90H268V106H228Z M414 90H454V106H414Z M228 126H268V142H228Z M414 126H454V142H414Z"/>
+    <path class="rot" d="M214 68H468V90H214Z M214 142H468V164H214Z M206 48H232V90H206Z M206 142H232V184H206Z"/>
+    <path d="M94 40H219V45" class="power"/><path d="M219 53L211 39H227Z" class="rot"/>
+    <text x="40" y="47" class="tag">Input</text>
+    <text x="341" y="51" class="mid tag">Shell turns</text>
+    <text x="341" y="194" class="mid note">Shaft fixed to frame</text>
+    <text x="636" y="47" class="k">Dead axle</text>
+    <text x="636" y="91">Drive → shell or arm</text>
+    <text x="636" y="132" class="note">The shell turns around a stationary shaft.</text>
+    <text x="636" y="165" class="note">Driving the fixed shaft cannot drive the shell.</text>
+  </g>
+  <g transform="translate(0 546)">
+    <text x="40" y="20" class="tag">03   View along pivot</text>
+    <path class="base" d="M109 209L139 131H211L241 209Z"/>
+    <g transform="translate(175,139) rotate(-14)">
+      <rect x="0" y="-42" width="330" height="84" class="arm"/>
+      <circle r="59" class="arm"/><circle cx="330" r="54" class="arm"/>
+      <circle r="42" class="bearing"/><circle cx="330" r="42" class="bearing"/>
+      <path d="M0 -29H330A29 29 0 0 1 330 29H0A29 29 0 0 1 0 -29Z" fill="none" stroke="#fff" stroke-width="9"/>
+      <path d="M0 -29H330A29 29 0 0 1 330 29H0A29 29 0 0 1 0 -29Z" class="power"/>
+      <circle r="24" class="rot"/><circle cx="330" r="24" class="rot"/>
+      <text x="165" y="7" class="mid white">Belt on arm</text>
+      <path d="M176 -29L158 -36V-22Z" class="rot"/>
+    </g>
+    <path d="M38 139H145" class="power"/><path d="M155 139L139 131V147Z" class="rot"/>
+    <text x="36" y="119" class="tag">Roller</text>
+    <path d="M175 68A71 71 0 0 0 105 125" fill="none" stroke="#6a4da1" stroke-width="4"/>
+    <path d="M103 132L99 115L114 118Z" class="arm"/>
+    <text x="127" y="54" class="note">Arm input</text>
+    <text x="337" y="191" class="mid note">Coaxial pivot and shaft</text>
+    <text x="497" y="145" class="mid note">Roller</text>
+    <text x="636" y="47" class="k">Through-pivot drive (zombie axle)</text>
+    <text x="636" y="91">Deployment drive → arm</text>
+    <text x="636" y="127">Roller drive → through-shaft → roller</text>
+    <text x="636" y="170" class="note">The arm and shaft can rotate relative to each other.</text>
+    <text x="636" y="202" class="note">Subtract arm speed before calculating roller speed.</text>
+  </g>
+  <text x="38" y="826" class="note">FanShape  /  FRC     Motion groups and inputs only. Dimensions, bearing counts and assembly order are schematic.</text>
+</svg>

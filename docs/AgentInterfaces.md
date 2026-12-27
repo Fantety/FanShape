@@ -8,7 +8,7 @@
 |---|---|---|
 | 发现能力 | `SKILL.md`、包内参考、`spec --topic` | 工具清单、参数描述、独立的 `inspect` 主题查询 |
 | 建模、改参、增量编辑 | CLI `eval`、`--set` 或 `--patch`，用 `--save` 另存 | `eval` 完整提交、`set` 或带活动修订号的 `patch` |
-| 参考图还原 | `references/reconstruction.md`、本地 PNG、另存改参副本复测 | `inspect` 的 `reconstruction` 主题、内联 PNG、检查点试改后回滚复测 |
+| 参考图还原 | `references/core/reconstruction.md`、本地 PNG、另存改参副本复测 | `inspect` 的 `reconstruction` 主题、内联 PNG、检查点试改后回滚复测 |
 | 局部检查 | 读项目文件、`inspect SOURCE --query`、`lint` | `inspect` 查询活动设计、已提交声明或指定外部几何 |
 | 批量验收 | `inspect SOURCE --query` 传 `kind=acceptance`，对保存的候选逐一复查 | `inspect.query.kind=acceptance` 检查当前修订；改参后重新发送要求 |
 | 参数试算 | `inspect SOURCE --query` 传 `kind=trial`；选定后从原文件 `--set` 另存 | `inspect.query.kind=trial` 基于活动设计；选定后另发带 `base_revision` 的 `eval set` |

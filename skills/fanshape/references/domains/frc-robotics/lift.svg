@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="578" viewBox="0 0 1200 578" role="img" aria-labelledby="title desc" xml:lang="en">
+  <title id="title">Cascade elevator: equal relative travel, different world displacement</title>
+  <desc id="desc">A fixed-length line runs from base B over the pulley on stage S to carriage C. Raising S adds length on the left and removes it on the right. C rises twice as far relative to B.</desc>
+  <style>
+    text {font:19px Arial,Helvetica,sans-serif;fill:#19344d}
+    .h {font-size:29px;font-weight:bold} .k {font-size:21px;font-weight:bold}
+    .n {font-size:17px;fill:#52677d} .mid {text-anchor:middle} .rev {fill:white;font-weight:bold}
+    .s {fill:#00796f} .c {fill:#6a4da1} .b {fill:#465a70}
+    .line {stroke:#ac5307;stroke-width:5;fill:none;stroke-linejoin:round}
+    .guide {stroke-width:1.7;stroke:#93a3b0;stroke-dasharray:6 5}
+  </style>
+  <rect width="1200" height="578" fill="#fff"/>
+  <text x="35" y="48" class="h">Cascade elevator: relative travel and world displacement</text>
+  <text x="35" y="83" class="n">Upward run only. The anchor and carriage stay below the moving pulley. Line length and wrap are constant.</text>
+  <path d="M34 103H1166M34 515H1166M738 125V494" stroke="#ced8df" stroke-width="2"/>
+  <text x="52" y="138" class="k">Initial position</text>
+  <text x="395" y="138" class="k">Raised position</text>
+  <path d="M200 259H443M293 391H686" class="guide"/>
+  <g class="b">
+    <rect x="52" y="450" width="270" height="30" rx="3"/><rect x="123" y="430" width="44" height="24"/>
+    <rect x="396" y="450" width="270" height="30" rx="3"/><rect x="467" y="430" width="44" height="24"/>
+  </g>
+  <text x="186" y="472" class="rev mid">B   Fixed base</text><text x="531" y="472" class="rev mid">B   Fixed base</text>
+  <path d="M92 420V259H180M436 360V199H524" stroke="#00796f" stroke-width="20" fill="none"/>
+  <circle cx="180" cy="259" r="34" class="s"/><circle cx="524" cy="199" r="34" class="s"/>
+  <text x="180" y="266" class="mid rev">S</text><text x="524" y="206" class="mid rev">S</text>
+  <path d="M145 430V259A35 35 0 0 1 215 259V391 M489 430V199A35 35 0 0 1 559 199V271" class="line"/>
+  <rect x="202" y="370" width="113" height="42" rx="5" class="c"/>
+  <rect x="546" y="250" width="113" height="42" rx="5" class="c"/>
+  <text x="258" y="398" class="mid rev">C   Carriage</text><text x="602" y="278" class="mid rev">C   Carriage</text>
+  <text x="177" y="205" class="mid n">Moving pulley</text>
+  <text x="81" y="444" class="mid n">Anchor</text>
+  <path d="M404 259V210" fill="none" stroke="#00796f" stroke-width="3"/><path d="M404 199L397 214H411Z" class="s"/>
+  <text x="346" y="237" class="k s">+ h</text>
+  <path d="M686 391V282" fill="none" stroke="#6a4da1" stroke-width="3"/><path d="M686 271L679 286H693Z" class="c"/>
+  <text x="618" y="341" class="k c">+ 2h</text>
+  <text x="770" y="148" class="k">One line, two changing spans</text>
+  <path d="M772 185H820" class="line"/><text x="838" y="192">Lifting line</text>
+  <text x="770" y="238" class="s k">Stage S relative to base B: + h</text>
+  <text x="770" y="271" class="n">The anchor-to-pulley span grows by h.</text>
+  <text x="770" y="322" class="c k">Carriage C relative to stage S: + h</text>
+  <text x="770" y="355" class="n">The pulley-to-carriage span shrinks by h.</text>
+  <text x="770" y="406" class="k">Carriage C relative to base B: + 2h</text>
+  <text x="770" y="439" class="n">Add the two relative strokes, not the</text>
+  <text x="770" y="468" class="n">world displacements of both stages.</text>
+  <text x="35" y="552" class="n">FanShape  /  FRC     Drive, guides and return omitted. Derive line length again if anchors, redirects or routing change.</text>
+</svg>

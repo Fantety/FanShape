@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 480" width="1120" height="480" role="img" aria-labelledby="title desc" xml:lang="en">
+  <title id="title">Plug depth: clear nose, blocked shoulder</title>
+  <desc id="desc">Two longitudinal sections through the same socket. At left the plug shoulder hits the panel before the nose reaches the seating plane. At right a local relief admits the shoulder so that the nose can seat. The plug approaches from the right.</desc>
+  <style>
+    text {font:18px Arial,Helvetica,sans-serif;fill:#19344d}
+    .title {font-weight:bold;font-size:28px} .label {font-weight:bold;font-size:20px}
+    .small {font-size:16px;fill:#43576d} .center {text-anchor:middle}
+    .fail {fill:#ad4c10} .pass {fill:#00796f} .wall {fill:#465a70}
+    .socket {fill:#d7e4ef;stroke:#52677d;stroke-width:2}
+    .datum {stroke:#6a4da1;stroke-width:2;stroke-dasharray:6 4}
+  </style>
+  <rect width="1120" height="480" fill="white"/>
+  <text x="34" y="46" class="title">Check full engagement, not just the opening</text>
+  <text x="34" y="80" class="small">Section along the mating axis. Both plugs approach from the right. The dashed line marks the required nose position.</text>
+  <path d="M34 100H1086 M560 122V400 M34 416H1086" fill="none" stroke="#cbd5df" stroke-width="2"/>
+  <g transform="translate(36 0)">
+    <text x="0" y="142" class="label fail">01   Shoulder stops on the wall</text>
+    <rect x="230" y="170" width="64" height="68" class="wall"/>
+    <rect x="230" y="302" width="64" height="68" class="wall"/>
+    <path d="M22 208H206V238H90V302H206V332H22Z" class="socket"/>
+    <path d="M90 183V354" class="datum"/>
+    <rect x="90" y="247" width="44" height="46" fill="#ffdfbf"/>
+    <rect x="134" y="247" width="168" height="46" fill="#24a399"/>
+    <path d="M294 211H438V252H482V288H438V329H294Z" class="pass"/>
+    <path d="M294 211V238M294 302V329" stroke="#b4490e" stroke-width="6"/>
+    <text x="114" y="195" class="small">Socket</text>
+    <text x="320" y="195" class="small">Overmold</text>
+    <text x="213" y="276" class="center" style="fill:white">Nose</text>
+    <path d="M112 283L60 374" fill="none" stroke="#ad4c10" stroke-width="2"/>
+    <text x="16" y="395" class="fail">Short of the seat</text>
+    <text x="262" y="395" class="center small">Wall</text>
+  </g>
+  <g transform="translate(598 0)">
+    <text x="0" y="142" class="label pass">02   Local relief admits the shoulder</text>
+    <path d="M230 170H294V197H242V238H230Z M230 302H242V343H294V370H230Z" class="wall"/>
+    <path d="M22 208H206V238H90V302H206V332H22Z" class="socket"/>
+    <rect x="90" y="247" width="168" height="46" fill="#24a399"/>
+    <path d="M250 211H394V252H438V288H394V329H250Z" class="pass"/>
+    <path d="M90 183V354" class="datum"/>
+    <text x="114" y="195" class="small">Socket</text>
+    <text x="312" y="195" class="small">Overmold</text>
+    <text x="169" y="276" class="center" style="fill:white">Nose</text>
+    <path d="M251 338L325 374" fill="none" stroke="#52677d" stroke-width="2"/>
+    <text x="16" y="395" class="pass">Fully seated</text>
+    <text x="303" y="395" class="small">Relief</text>
+  </g>
+  <text x="34" y="454" class="small">Schematic only. Recheck the remaining wall, tolerances, latch access, cable bend and seal before adopting a relief.</text>
+</svg>

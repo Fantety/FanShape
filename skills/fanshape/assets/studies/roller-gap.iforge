@@ -1,0 +1,8 @@
+# Rigid parallel roller envelopes, not a complete intake or a traction model.
+# Vary actual center error independently of roller diameter and nominal pitch.
+param pitch = 90
+param center_error = 0
+param roller_d = 40
+let separation = pitch + center_error
+part fixed_roller = cyl(d=roller_d,h=60)
+part moving_roller = cyl(d=roller_d,h=60,at=(separation,0,0))

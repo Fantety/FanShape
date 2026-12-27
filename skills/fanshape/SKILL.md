@@ -1,11 +1,18 @@
 ---
 name: fanshape
-description: Create, edit and verify local parametric mechanical parts and assemblies with FanShape ForgeScript (.iforge). Use for FRC robot mechanism design and review, reconstructing objects from photos, dimensioned drawings or product screenshots, machining, constrained sketches, fit and motion checks, STEP/STP/BREP inspection, or CAD, mesh and preview delivery.
+description: Design, review, edit and verify parametric mechanical parts and assemblies with FanShape ForgeScript (.iforge). Use for FRC robot mechanisms, electronic and electromechanical enclosures, PCB housings, battery bays, printed or molded parts, machining, constrained sketches, reference reconstruction from photos or drawings, fit and motion checks, STEP/STP/BREP inspection, and CAD, mesh or preview delivery.
 ---
 
 # FanShape
 
 Use the local FanShape CLI. Work in a writable project, not inside the installation. Keep the editable `.iforge` as the design source. Do not overwrite the input or previous deliverables.
+
+## Choose the task
+
+- For a design or review, infer the product and process from the task, not just its name. Use the [domain index](references/domains/index.md) to combine relevant specialties, including [FRC robotics](references/domains/frc-robotics/index.md) and [enclosures](references/domains/enclosures/index.md). Follow only the decisions in scope. A concept needs tradeoffs and discriminating tests, not unsolicited CAD or a parts list. Resolve the program before running it, not for a discussion alone.
+- Use [engineering decisions](references/engineering/index.md) for shared constraints such as installation, tolerances and manufacturing, even without a matching domain. For a simple dimensioned part or file conversion, go directly to the relevant core operation.
+- Recreating a physical object from images? Follow [reconstruction](references/core/reconstruction.md) before modeling. Default to evidence-backed visible detail (LOD 3) unless the requested use calls for simplification. [Compare views](references/core/visual-review.md), correct differences and recheck the result. Do not present inferred internals as observed.
+- For connections, fit or coupled parameters, [verify design intent](references/core/quality.md). Use `inspect` with `kind=trial` to compare parameter sets before saving. A successful build is not evidence of assembly access, function or manufacturability.
 
 ## Locate the program
 
@@ -14,12 +21,6 @@ Resolve paths relative to **this SKILL.md**, not the project directory.
 - Full offline installation: use `bin/fanshape` (`bin/fanshape.exe` on Windows). Check `manifest.json` at the skill root: its `cli` must match that relative path, and the executable version must match the manifest. A missing binary, manifest or runtime in a bundled installation means the installation needs repair; do not mix installations.
 - Source-only installation (no `bin/` or manifest): use the user's trusted absolute CLI path, e.g. `FANSHAPE_CLI`. If unavailable, ask for a FanShape 0.3.x executable with its runtime or the full offline skill for this platform. Do not install software or run a same-named program from the project.
 - In the commands below `fanshape` means that resolved executable. In PowerShell use `& $cli` with its full path. Check `--version` (0.3.x) and `doctor --json` before modeling in a new installation. Stop on mismatches or a failed probe. PowerShell users can do the lookup and checks with [Resolve-FanShape.ps1](scripts/Resolve-FanShape.ps1), which returns the absolute path. Other shells can do the checks directly.
-
-## Choose the task
-
-- For FIRST Robotics Competition (FRC) mechanisms, start with the [FRC design guide](references/frc/index.md) and read only the relevant topics. Before selecting hardware, check for a user-provided or project-local `FRC_Parts_Library`; it is optional and stays external.
-- Recreating a physical object from images? Follow [reconstruction](references/reconstruction.md) before modeling. Default to evidence-backed visible detail (LOD 3) unless the requested use calls for simplification. [Compare views](references/visual-review.md), correct differences and recheck the result.
-- For connections, fit or coupled parameters, [verify design intent](references/quality.md). Use `inspect` with `kind=trial` to compare parameter sets before saving. For a simple original part, check the stated dimensions and build without a reconstruction checklist.
 
 ## Design and edit
 
@@ -47,13 +48,13 @@ fanshape export drilled.iforge --out drilled.step --no-overwrite --json
 fanshape inspect drilled.step --against drilled.iforge --json
 ```
 
-- Change independent numbers with `--set`; add declarations or append features with `--patch`. For replacements edit a copy of the full source. See [edits and error recovery](references/editing.md).
+- Change independent numbers with `--set`; add declarations or append features with `--patch`. For replacements edit a copy of the full source. See [edits and error recovery](references/core/editing.md).
 - Read exit status and full-precision JSON. Check `valid` and `validation`. Recheck interfaces, poses and named `acceptance` requirements after edits. On readback `checks.summary_match` does not prove shape or intent. For critical deliveries request `material` and/or `interfaces`; require `verified` and `checks.evidence_match`.
-- Report assumptions, measured results, warnings and unverified requirements separately. Deliver only requested files. See [inspection and delivery](references/delivery.md) for external CAD, mesh checks, bundles and optional batch scripts.
+- Report assumptions, measured results, warnings and unverified requirements separately. Deliver only requested files. See [inspection and delivery](references/core/delivery.md) for external CAD, mesh checks, bundles and optional batch scripts.
 
 ## Look up only what you need
 
-Run `fanshape spec --topic NAME` without a model. The installed registry gives the exact operation signatures. For `inspect SOURCE --query '<object>' --json` pass the query object itself, not a wrapper. Select a part or instance with `--part` where appropriate. For coordinate spaces and query examples see [modeling and assemblies](references/modeling.md).
+Run `fanshape spec --topic NAME` without a model. The installed registry gives the exact operation signatures. For `inspect SOURCE --query '<object>' --json` pass the query object itself, not a wrapper. Select a part or instance with `--part` where appropriate. For coordinate spaces and query examples see [modeling and assemblies](references/core/modeling.md).
 
 | Topic | Use for |
 |---|---|

@@ -167,7 +167,7 @@ function New-VerifiedArchive($Stage, $Folder, $Name, $Kind, $Root) {
 
 function Test-SourceZip($Root, $Archive, $Destination) {
     [IO.Compression.ZipFile]::ExtractToDirectory($Archive, $Destination)
-    foreach ($path in 'LICENSE','README.md','README.zh-CN.md','Cargo.lock','scripts/build-occt.ps1','scripts/occt-config.cmake','scripts/runtime-unix.sh','npm/cli.cjs','scripts/npm.mjs','scripts/package.ps1','scripts/package-lib.ps1','scripts/setup-occt.ps1','scripts/agent-incremental.mjs','crates/fanshape-lang/src/parser/patch.rs','crates/fanshape-core/src/session/delta.rs','tests/verify.ps1','tests/skill.ps1','docs/AgentInterfaces.md','docs/Portable.md','native/occt-bridge/CMakeLists.txt','skills/fanshape/SKILL.md') {
+    foreach ($path in 'LICENSE','README.md','README.zh-CN.md','Cargo.lock','scripts/build-occt.ps1','scripts/occt-config.cmake','scripts/runtime-unix.sh','npm/cli.cjs','scripts/npm.mjs','scripts/package.ps1','scripts/package-lib.ps1','scripts/setup-occt.ps1','scripts/agent-incremental.mjs','crates/fanshape-lang/src/parser/patch.rs','crates/fanshape-core/src/session/delta.rs','tests/verify.ps1','tests/skill.ps1','docs/AgentInterfaces.md','docs/SkillDomains.md','docs/FRCDesign.md','docs/EnclosureDesign.md','docs/Portable.md','native/occt-bridge/CMakeLists.txt','skills/fanshape/SKILL.md') {
         if (!(Test-Path -LiteralPath "$Destination/$path" -PathType Leaf)) { throw "Missing source file: $path" }
     }
     & "$Root/tests/skill.ps1" -Directory "$Destination/skills/fanshape"

@@ -17,8 +17,11 @@ if ($Bundled) {
         if ($file -cnotin $paths) { throw "Missing offline component: $file" }
     }
 }
-foreach ($file in 'SKILL.md','agents/openai.yaml','references/editing.md','references/modeling.md','references/delivery.md',
-    'references/reconstruction.md','references/visual-review.md','references/quality.md',
+foreach ($file in 'SKILL.md','agents/openai.yaml','references/core/editing.md','references/core/modeling.md','references/core/delivery.md',
+    'references/core/reconstruction.md','references/core/visual-review.md','references/core/quality.md',
+    'references/engineering/index.md','references/engineering/manufacturing/index.md','references/domains/index.md',
+    'references/domains/frc-robotics/index.md','references/domains/enclosures/index.md',
+    'assets/studies/port-fit.iforge','assets/studies/roller-gap.iforge',
     'scripts/Publish-Design.ps1','scripts/Resolve-FanShape.ps1','scripts/Convert-SceneToObj.ps1','assets/examples/incremental-base.iforge',
     'assets/examples/relative_datums.iforge','assets/examples/bound_interfaces.iforge','assets/examples/fixture.iforge','assets/examples/function-spring.iforge') {
     if ($file -cnotin $paths) { throw "Missing skill file: $file" }
@@ -29,22 +32,56 @@ if ($guide -cnotmatch '\A---\r?\nname: fanshape\r?\ndescription: [^\r\n]{1,1024}
 $ui = Get-Content -LiteralPath "$root/agents/openai.yaml" -Raw -Encoding UTF8
 if ($ui -cnotmatch '(?m)^  default_prompt: "[^"\r\n]*\$fanshape\b' -or $ui -match '(?m)^dependencies:') { throw 'Unexpected skill UI or dependencies' }
 $links = 0
+$outgoing = @{}
 foreach ($path in $paths) {
-    if ($path -match '^(bin|licenses)/' -or $path -notmatch '\.(md|ya?ml|ps1|iforge|ebnf|json)$') { continue }
+    if ($path -match '^(bin|licenses)/' -or $path -notmatch '\.(md|ya?ml|ps1|iforge|ebnf|json|svg)$') { continue }
     $file = Join-Path $root $path
     $text = Get-Content -LiteralPath $file -Raw -Encoding UTF8
     if ($text -match '\b(mcp|mcpservers|base_revision|structuredcontent|isError|tools/call|tools/list|jsonrpc)\b|\btx (checkpoint|rollback|undo|reset)\b') {
         throw "Protocol dependency in $path : $($Matches[0])"
     }
+    if ($text -match '[\u3400-\u9fff\uF900-\uFAFF]') { throw "Untranslated skill resource: $path" }
+    if ($path -match '\.svg$') {
+        $diagram = [xml]$text
+        if (!$diagram.svg.title -or !$diagram.svg.desc -or $text -match 'href\s*=\s*["''][^#]') {
+            throw "Diagram needs a local title, description and self-contained artwork: $path"
+        }
+    }
     if ($path -notmatch '\.md$') { continue }
+    $outgoing[$path] = @()
     foreach ($link in [regex]::Matches($text, '\]\(([^)#]+)(?:#[^)]*)?\)')) {
         $target = $link.Groups[1].Value
         if ($target -match '^[/\\]|:') { throw "Non-local skill reference in $path : $target" }
         $resolved = [IO.Path]::GetFullPath([IO.Path]::Combine((Split-Path $file), $target))
         if (!$resolved.StartsWith($root + [IO.Path]::DirectorySeparatorChar, [StringComparison]::Ordinal) -or
             $resolved.Substring($root.Length+1).Replace('\','/') -cnotin $paths) { throw "Broken skill reference in $path : $target" }
+        $outgoing[$path] += $resolved.Substring($root.Length+1).Replace('\','/')
         $links++
     }
 }
-if (!$links) { throw 'Expected discoverable local examples and references' }
+# A closed cycle of pages can have entirely valid links but no route from the skill.
+$seen = @{}
+$frontier = @('SKILL.md')
+while ($frontier.Count) {
+    $next = @()
+    foreach ($page in $frontier) {
+        if ($seen[$page]) { continue }
+        $seen[$page] = $true
+        if ($outgoing[$page]) { $next += $outgoing[$page] }
+    }
+    $frontier = $next
+}
+$catalog = 'references/domains/index.md'
+foreach ($entry in $catalog,'references/engineering/index.md') {
+    if ($entry -cnotin $outgoing['SKILL.md']) { throw "Missing skill entry point: $entry" }
+}
+foreach ($path in $paths) {
+    if ($path -match '^(references/.+\.(md|svg)|assets/studies/.+\.iforge)$' -and !$seen[$path]) {
+        throw "Unreachable skill resource: $path"
+    }
+    if ($path -match '^references/domains/([^/]+)/') {
+        $entry = "references/domains/$($Matches[1])/index.md"
+        if ($entry -cnotin $outgoing[$catalog]) { throw "Unregistered design domain: $entry" }
+    }
+}
 Write-Host "PASS local skill resources: $links links; bundled=$Bundled"

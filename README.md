@@ -51,6 +51,8 @@ Choose one independent workflow. The **offline Skill** uses a bundled local CLI 
 
 For a source-only install, copy [the entire skill directory](skills/fanshape/SKILL.md) with its resources and supply a trusted absolute path to a FanShape 0.3.x CLI with its runtime (`FANSHAPE_CLI`). This variant does not contain binaries. Check `--version` and `doctor --json` first.
 
+The skill combines [shared engineering guidance](skills/fanshape/references/engineering/index.md) with [design domains](skills/fanshape/references/domains/index.md) as needed. Ask about the actual problem, for example: “Review this robot controller housing for plug access, cable movement and lid removal.” The agent can combine FRC robotics and enclosure design without loading both for an unrelated part. See [adding a domain](docs/SkillDomains.md) for the authoring template and acceptance checks.
+
 ### CLI
 
 Run these commands from the root of the extracted portable package. In Windows PowerShell, replace `./fanshape` with `.\fanshape.exe`.

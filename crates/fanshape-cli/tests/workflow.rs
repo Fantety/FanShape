@@ -106,7 +106,7 @@ impl Drop for Mcp {
     }
 }
 const SKILL: &str = include_str!("../../../skills/fanshape/SKILL.md");
-const MODELING: &str = include_str!("../../../skills/fanshape/references/modeling.md");
+const MODELING: &str = include_str!("../../../skills/fanshape/references/core/modeling.md");
 
 #[test]
 fn discover_cli_guides_before_loading_a_design() {

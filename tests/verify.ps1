@@ -272,6 +272,34 @@ try {
     Write-Host "PASS design examples and STEP/BREP readback: $exchangeChecks/$($examples.Count*2) files"
     $null = New-Item -ItemType Directory -Path 'occupied-cache','occupied-bundle'
     if ($manifest.kind -eq 'skill') {
+        # Replay only the documented inspect queries, never shell code from Markdown.
+        # Both examples deliberately fail one clearance check without a collision.
+        $studies = @(
+            @{ page='enclosures/port-study'; name='port-fit'; ids='centered,shifted,relieved'; gaps=@(1,0.25,0.75) },
+            @{ page='frc-robotics/gap-study'; name='roller-gap'; ids='nominal,tight,loose'; gaps=@(50,49,51) }
+        )
+        foreach ($study in $studies) {
+            $page = Get-Content -LiteralPath "$Package/references/domains/$($study.page).md" -Raw -Encoding UTF8
+            $example = [regex]::Match($page, '(?m)^fanshape inspect ([a-z-]+\.iforge) --query ''([^'']+)'' --json\r?$')
+            $file = "$($study.name).iforge"
+            if ($example.Groups[1].Value -cne $file) { throw "Missing worked study: $file" }
+            Copy-Item -LiteralPath "$Package/assets/studies/$file" -Destination $file
+            $hash = (Get-FileHash -LiteralPath $file).Hash
+            $query = $example.Groups[2].Value
+            if ($windows -and ($PSVersionTable.PSVersion -lt [version]'7.3' -or $PSNativeCommandArgumentPassing -eq 'Legacy')) { $query=$query.Replace('"','\"') }
+            $trial = Invoke-ForgeCheck @('inspect',$file,'--query',$query)
+            if (!$trial.read_only -or $trial.mode -ne 'trial' -or (Get-FileHash -LiteralPath $file).Hash -ne $hash -or
+                ($trial.candidates.id -join ',') -cne $study.ids -or ($trial.candidates.status -join ',') -cne 'pass,violation,pass') {
+                throw "Unexpected domain trial outcomes: $file"
+            }
+            for ($i=0; $i -lt $study.gaps.Count; $i++) {
+                $result = $trial.candidates[$i].results[0]
+                if ($result.evidence.state -ne 'separated' -or [Math]::Abs($result.measured - $study.gaps[$i]) -gt 0.001) {
+                    throw "Incorrect domain clearance in $file candidate $i"
+                }
+            }
+            Write-Host "PASS Skill domain study: $file"
+        }
         $ambiguous = & $exe eval incremental-base.iforge --set width=88 --set width=92 --save blocked.iforge --json
         if ($LASTEXITCODE -ne 2 -or ($ambiguous | ConvertFrom-Json).state_changed -or (Test-Path blocked.iforge)) { throw 'Ambiguous CLI input changed state' }
         $before = (Get-FileHash -LiteralPath 'next.iforge').Hash
@@ -284,7 +312,7 @@ try {
         $same = Invoke-ForgeCheck @('inspect','old.step','--against','changed.iforge')
         if (!$same.checks.summary_match -or $same.verification_scope -ne 'summary' -or $null -ne $same.checks.shape_match -or
             'local_geometry' -notin $same.unchecked) { throw 'CLI overclaimed shape verification' }
-        $deliveryGuide = Get-Content -Raw -Encoding UTF8 -LiteralPath "$Package/references/delivery.md"
+        $deliveryGuide = Get-Content -Raw -Encoding UTF8 -LiteralPath "$Package/references/core/delivery.md"
         $proof = [regex]::Match($deliveryGuide, '(?m)^fanshape inspect old\.step --against changed\.iforge --query ''([^'']+)'' --json\r?$')
         if (!$proof.Success) { throw 'Missing Skill evidence example' }
         $query = $proof.Groups[1].Value
@@ -320,7 +348,7 @@ try {
         $before = (Get-FileHash -LiteralPath 'fixture.iforge').Hash
         $receipts = @()
         foreach ($ref in 'visual-review','quality') {
-            $text = Get-Content -Raw -Encoding UTF8 -LiteralPath "$Package/references/$ref.md"
+            $text = Get-Content -Raw -Encoding UTF8 -LiteralPath "$Package/references/core/$ref.md"
             foreach ($match in [regex]::Matches($text, '(?m)^fanshape (export|inspect) (fixture|trial)\.iforge (?:--out (oblique\.png|top\.png) --size 768 )?--(preview|query) ''([^'']+)'' --json\r?$')) {
                 $arg = $match.Groups[5].Value
                 if ($windows -and ($PSVersionTable.PSVersion -lt [version]'7.3' -or $PSNativeCommandArgumentPassing -eq 'Legacy')) { $arg = $arg.Replace('"','\"') }
@@ -344,7 +372,7 @@ try {
             $receipts[2].state -ne 'separated' -or $receipts[3].state -ne 'contact' -or
             (Get-FileHash -LiteralPath 'fixture.iforge').Hash -ne $before) { throw 'Skill reconstruction trial failed' }
         Write-Host 'PASS reconstruction: Skill views, seats, independent parameter trials and saved candidate'
-        $fragment = [regex]::Match((Get-Content -Raw -Encoding UTF8 "$Package/references/editing.md"), '(?ms)^```text\r?\n(.*?)^```')
+        $fragment = [regex]::Match((Get-Content -Raw -Encoding UTF8 "$Package/references/core/editing.md"), '(?ms)^```text\r?\n(.*?)^```')
         if (!$fragment.Success) { throw 'Missing file edit example' }
         $rejected = & $exe eval incremental-base.iforge --patch 'extend plate | hole(d=999)' --save rejected.iforge --json
         if (!$LASTEXITCODE -or !($rejected | ConvertFrom-Json).error -or (Test-Path -LiteralPath 'rejected.iforge') -or
