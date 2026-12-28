@@ -116,10 +116,10 @@ fn placement(c: &Call, frames: &Reader) -> Result<Frame> {
         }
         return frames.read(c)?.ok_or_else(|| invalid("expected datum"));
     }
-    Frame::axis_angle(
+    Frame::axis_degrees(
         point(c, "at")?,
         direction(c, "axis")?,
-        c.default_num("angle", 0.)?.to_radians(),
+        c.default_num("angle", 0.)?,
     )
     .ok_or_else(|| invalid("invalid rigid pose"))
 }

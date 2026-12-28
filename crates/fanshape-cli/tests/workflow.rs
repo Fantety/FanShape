@@ -178,10 +178,53 @@ fn skill_cli(cwd: &Path, args: &[&str]) -> Json {
 }
 
 #[test]
+fn skill_concept_matches_static_fit_and_delivers_both_outputs() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = SKILL
+        .split_once("```text")
+        .unwrap()
+        .1
+        .split_once("```")
+        .unwrap()
+        .0
+        .trim();
+    fs::write(dir.path().join("model.iforge"), model).unwrap();
+    let v = agent::run(
+        dir.path(),
+        &[
+            "eval",
+            "model.iforge",
+            "--fit",
+            "0.5",
+            "--out",
+            "model.step",
+            "--out",
+            "preview.png",
+            "--view",
+            "iso",
+            "--receipt",
+            "checks.json",
+            "--issues-only",
+        ],
+        0,
+    );
+    assert_eq!(v["fit"]["group_count"], 1);
+    assert_eq!(v["fit"]["pair_counts"], json!({"separated":2}));
+    assert_eq!(v["exchange_checks"][0]["verified"], true);
+    assert!(dir.path().join("preview.png").is_file());
+    let full: Json =
+        serde_json::from_slice(&fs::read(dir.path().join("checks.json")).unwrap()).unwrap();
+    assert!((full["fit"]["pairs"][0]["distance"].as_f64().unwrap() - 0.2).abs() < 1e-6);
+}
+
+#[test]
 fn skill_fast_path_matches_full_evidence_and_signature_registry() {
     let dir = tempfile::tempdir().unwrap();
     for (lang, path) in [("text", "model.iforge"), ("json", "study.json")] {
-        let block = SKILL
+        let block = include_str!("../../../skills/fanshape/references/core/mechanisms.md")
+            .split_once("## Quick path for fully dimensioned geometry")
+            .unwrap()
+            .1
             .split_once(&format!("```{lang}"))
             .unwrap()
             .1

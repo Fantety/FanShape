@@ -17,6 +17,8 @@ pub(super) struct Export {
     part: Option<String>,
     view: Option<String>,
     preview: Option<Box<crate::Preview>>,
+    #[serde(default)]
+    previews: Vec<crate::Preview>,
     size: Option<usize>,
 }
 pub(super) struct Output {
@@ -94,7 +96,8 @@ pub(crate) fn publish_file(
 pub(super) struct Options {
     pub selection: Vec<String>,
     pub part: Option<String>,
-    pub view: String,
+    pub views: Vec<String>,
+    previews: Vec<crate::Preview>,
     pub preview: Option<Box<crate::Preview>>,
     pub size: usize,
     profile: bool,
@@ -102,6 +105,30 @@ pub(super) struct Options {
     pub(super) skip_verify: bool,
 }
 impl Options {
+    fn view(&self, index: usize) -> &str {
+        &self.views[if self.views.len() == 1 { 0 } else { index }]
+    }
+    pub(super) fn set_previews(
+        &mut self,
+        settings: Vec<crate::Preview>,
+        paths: &[PathBuf],
+    ) -> Result<()> {
+        if settings.is_empty() {
+            return Ok(());
+        }
+        if self.preview.is_some()
+            || settings.len() != paths.iter().filter(|p| ext(p) == "png").count()
+        {
+            return Err(invalid(
+                "provide one shared preview or one preview per PNG in output order",
+            ));
+        }
+        for (i, p) in settings.iter().enumerate() {
+            p.validate(self.view(i))?;
+        }
+        self.previews = settings;
+        Ok(())
+    }
     pub fn set_selection(&mut self, names: Option<Vec<String>>) -> Result<()> {
         if let Some(v) = names {
             if self.part.is_some() || v.is_empty() {
@@ -125,27 +152,44 @@ impl Options {
         if paths.len() > 16 {
             return Err(invalid("at most 16 outputs per request"));
         }
-        let view = view.unwrap_or_else(|| "quad".into());
+        let views: Vec<_> = view
+            .as_deref()
+            .unwrap_or("quad")
+            .split(',')
+            .take(17)
+            .map(str::to_owned)
+            .collect();
+        let pngs = paths.iter().filter(|p| ext(p) == "png").count();
+        if views.len() > 1 && views.len() != pngs {
+            return Err(invalid(
+                "provide one shared view or one view per PNG in output order",
+            ));
+        }
         let size = size.unwrap_or(1024);
         if !(128..=2048).contains(&size)
-            || !matches!(
-                view.as_str(),
-                "quad" | "front" | "back" | "left" | "right" | "top" | "iso"
-            )
+            || views.iter().any(|view| {
+                !matches!(
+                    view.as_str(),
+                    "quad" | "front" | "back" | "left" | "right" | "top" | "iso"
+                )
+            })
         {
             return Err(invalid("expected PNG size 128..2048 and a supported view"));
         }
         if let Some(p) = &preview {
-            if !paths.iter().any(|path| ext(path) == "png") {
+            if pngs == 0 {
                 return Err(invalid("preview requires a PNG output"));
             }
-            p.validate(&view)?;
+            for view in &views {
+                p.validate(view)?;
+            }
         }
         Ok(Self {
             selection: vec![],
             preview,
+            previews: Vec::new(),
             part,
-            view,
+            views,
             size,
             profile,
             no_overwrite,
@@ -274,6 +318,7 @@ impl<B: Backend> Session<B> {
         )?;
         options.skip_verify = args.skip_verify;
         options.set_selection(args.selection)?;
+        options.set_previews(args.previews, &args.paths)?;
         validate_targets(&args.paths, None, args.bundle.as_deref())?;
         let mut reply = json!({});
         if let Some(dir) = args.bundle {
@@ -312,11 +357,20 @@ impl<B: Backend> Session<B> {
             (dir, result)
         });
         let mut files = Vec::with_capacity(paths.len());
+        let mut pngs = 0;
         for path in paths {
+            // Bind by requested path, not by successful publication. A failed
+            // PNG must never shift the camera/style of the following files.
+            let index = if ext(path) == "png" {
+                pngs += 1;
+                pngs - 1
+            } else {
+                0
+            };
             let timer = crate::Timer::start(options.profile);
             let mut exchange = matches!(ext(path).as_str(), "step" | "stp" | "brep")
                 .then(|| json!({"status":"not_written", "verified":false}));
-            let result = self.write(path, options, exchange.as_mut());
+            let result = self.write(path, options, index, exchange.as_mut());
             let elapsed_ms = options.profile.then(|| timer.ms());
             files.push(FileOutcome {
                 path,
@@ -335,6 +389,7 @@ impl<B: Backend> Session<B> {
         &mut self,
         path: &Path,
         a: &Options,
+        index: usize,
         exchange: Option<&mut Json>,
     ) -> Result<ExportReport> {
         let cur = &self.current.as_ref().ok_or_else(no_design)?.snapshot;
@@ -374,9 +429,13 @@ impl<B: Backend> Session<B> {
                     path: tmp.to_path_buf(),
                     part: a.part.clone(),
                     selection: a.selection.clone(),
-                    view: a.view.clone(),
+                    view: a.view(index).to_owned(),
                     preview: if extension == "png" {
-                        a.preview.clone()
+                        a.previews
+                            .get(index)
+                            .or(a.preview.as_deref())
+                            .cloned()
+                            .map(Box::new)
                     } else {
                         None
                     },

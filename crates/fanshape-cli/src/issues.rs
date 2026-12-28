@@ -76,6 +76,9 @@ fn clearances(v: &mut Value) {
     v["passed"] = json!(passed);
 }
 fn geometry(v: &mut Value) {
+    if let Some(scan) = v.get_mut("fit") {
+        project(scan);
+    }
     if v["parts"].is_object() && v.get("base_revision").is_none() {
         v["part_count"] = json!(table_len(&v["parts"]));
     }
@@ -280,6 +283,18 @@ pub(super) fn project(v: &mut Value) {
         {
             assembly(v)
         }
+        Some("fit") => {
+            // Fit is a proximity map. Preserve all clashes, ambiguity and errors;
+            // even normal contacts are still available in the unprojected receipt.
+            filter(v, "pairs", |p| {
+                !matches!(p["state"].as_str(), Some("contact" | "separated"))
+                    || warned(p)
+                    || p.get("error").is_some()
+            });
+            if v["group_count"] == 1 {
+                omit(v, "groups");
+            }
+        }
         Some("acceptance") => checks(v),
         Some("reach" | "compare") => clearances(v),
         Some("trial" | "study") => {
@@ -439,6 +454,16 @@ pub(super) fn project(v: &mut Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn fit_projection_never_hides_uncertain_or_failed_edges() {
+        let mut v = json!({"mode":"fit","resolved":false,"pairs":[{"state":"contact"},
+            {"state":"uncertain"},{"state":"separated","error":"unreliable"},{"state":"unknown"},
+            {"state":"contact","warnings":["check tool"]} ]});
+        let retained = v["pairs"].as_array().unwrap()[1..].to_vec();
+        project(&mut v);
+        assert_eq!(v["pairs"], json!(retained));
+        assert_eq!(v["resolved"], false);
+    }
     #[test]
     fn compact_identical_events_but_not_different_features_or_parts() {
         let a = json!({"definition":"p","feature_index":1,"line":3,"operation":"add","kernel_message":"same"});

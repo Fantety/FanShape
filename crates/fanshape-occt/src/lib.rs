@@ -194,14 +194,18 @@ impl Kernel for OcctKernel {
             Op::Rotate(a, d) | Op::Revolve(a, d) => {
                 let mut v = a.to_vec();
                 v.push(d.to_radians());
-                (
-                    if matches!(op, Op::Rotate(..)) {
-                        Operation::Rotate
-                    } else {
-                        Operation::Revolve
-                    },
-                    v,
-                )
+                if matches!(op, Op::Rotate(..)) {
+                    // Preserve the ordinary axis/radians prefix. Only exact signed
+                    // permutations get an explicit basis; revolve is not a pose.
+                    if let Some(f) = geometry::Frame::cardinal_turn([0.; 3], *a, *d) {
+                        v.extend(f.u());
+                        v.extend(f.v());
+                        v.extend(f.normal());
+                    }
+                    (Operation::Rotate, v)
+                } else {
+                    (Operation::Revolve, v)
+                }
             }
             Op::Boolean(b) => (
                 match b {

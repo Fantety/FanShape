@@ -7,42 +7,38 @@ description: Design, review, edit and verify parametric mechanical parts and ass
 
 Use the bundled **local CLI** and keep editable UTF-8 `.iforge` as the authority. Work outside the installation. Never replace a requested original with a redraw. Establish sources, tolerances, assembly, access, operation and withdrawal needs. Mark unknowns unverified. Millimeters, degrees, right-handed Z-up.
 
-## Quick path for fully dimensioned geometry
+Set `$cli` relative to this Skill: offline `bin/fanshape.exe` (Unix: `bin/fanshape`), catalog `bin/<platform>/` instead. Match manifest, platform and version 0.4.x. Source-only: trusted `FANSHAPE_CLI`. Probe once: `& $cli --version` and `& $cli doctor --no-update-check --json`. Stop on failure. Restricted Windows: invoke directly, no capture, pipe or redirection. Offline `FANSHAPE_NO_UPDATE_CHECK=1`. Report `update_available` versions and release URL once; don't install without approval.
 
-**Start with the source and query. Do not preload reference pages.** For missing signatures only: `spec --op 'cut,place,place_array'` (optional `--json`). Use the index below for other work.
+## Modeling from a short request
 
-1. Set `$cli` relative to this Skill: offline `bin/fanshape.exe` (Unix: `bin/fanshape`), catalog `bin/<platform>/` instead. Match manifest, platform and version 0.4.x. Source-only: trusted `FANSHAPE_CLI`. Probe once: `& $cli --version` and `& $cli doctor --no-update-check --json`. Stop on failure. Restricted Windows: invoke directly, no capture, pipe or redirection. Offline `FANSHAPE_NO_UPDATE_CHECK=1`. Report `update_available` versions and release URL once; don't install without approval.
-2. Write `model.iforge`, `study.json`, `view.json` directly in a clean project. Keep geometry local and vary **placement**, not construction, for rigid motion. No per-pose scripts needed.
+When asked to model a device without dimensions, deliver an editable concept now. State plausible scale and assumptions; ask only for blocking inputs. **Start writing the actual design, not scratch experiments, broad spec dumps or a second generator.** **Before the first draft:** use this page and the CLI probe above. Do not enumerate the installation, load the reference index, sample the gallery or read whole topics. If needed, batch only missing signatures in one call: `spec --op 'slot,cone,fillet'`. Open a specific reference later only for an unresolved operation, a design requirement or an error.
+
+- Trace action from input through transmission to output and workpiece; also trace support back to the frame. Include the links, not just end shapes under a cover. Share axis, seating plane, reach and envelope parameters. Derive both sides of each interface. Cut real passages; keep moving parts distinct. Check end position, access and withdrawal.
+- Build the whole silhouette with functioning interfaces first. Show how parts mount. Add characteristic profiles, controls, repeated details, edge treatments and coherent colors. Defer expensive decorative threads, helical cuts and hidden internals unless needed; never drop requested geometry. Do not mistake isolated primitives or a glued solid for a mechanism.
 
 ```text
-param travel=4
-let pitch=20+travel
-part pad=box(12,16,6) | hole(d=5,at=[(0,0)])
-instance pads=place_array(pad,[(0,0,0),(pitch,0,0)],fixed=true)
+param shaft_r=6
+let bore=shaft_r+0.2
+part sleeve=pipe(10,bore,20)
+part axle=cyl(shaft_r,60) | chamfer(top_outer,0.5)
+instance supports=place_array(sleeve,[(0,0,-16),(0,0,16)],fixed=true)
+instance spindle=place(axle)
+mate pose=ground(spindle)
 ```
 
-- `box(w,l,h)`, `cyl(r,h)`, `pipe(ro,ri,h)` centered; `at=(x,y,z)` center **or** `z0` bottom, not both. Keep parts centered in local space. Put world offsets in `place` **once**, not also in `move`. One connected solid per part. `| cut(tool)` / `| add(tool)`, `| rotate(axis=x,angle=90)` about origin then `| move(dx,dy,dz)`. Through cuts may extend past surfaces. `grid(nx,ny,dx,dy)` uses total spans. `sin(a)` / `cos(a)` use degrees. Numeric helper `let f(a)=...`; geometry `template rib(t)=box(t,10,4)`.
-- `instance a=place(pad,at=(10,20,0),axis=z,angle=45)` rotates then translates. `mate fix=ground(a)` locks a prescribed pose. Array members are `pads_1`, `pads_2` etc. For a parameter-driven series, keep local parts fixed, derive only placements from inputs. These are discrete snapshots, not a solved linkage. For joint solving, see the index; inspect `coverage` and residuals. No clash does not prove engagement.
+`box(w,l,h)`, `cyl(r,h)`, `pipe(ro,ri,h)`, `cone(r1,r2,h)` centered on Z; `at=(x,y,z)` center **or** `z0` bottom. One connected solid per `part`. `| cut(tool)` / `| add(tool)`; `| fillet(vertical,2)`; `| hole(d=5,at=[(0,0)])`. `| rotate(axis=x,angle=90)` around origin then `| move(dx,dy,dz)`. Degrees. For repeated geometry `template tab(w)=box(w,6,4)`. Use distinct definition and instance names. If using instances, place every part, e.g. `instance a=place(tab_part,at=(0,8,0),axis=z,angle=30)`. Do not double the offsets. Grounding fixes a snapshot, not a joint.
 
-Save above as `model.iforge` and this as `study.json` (adapt ids and inputs):
-
-```json
-{"kind":"study","cases":[{"id":"low","set":{"travel":2}},{"id":"high","set":{"travel":8}}],"rigid":["*"],"interference":true,"checks":[{"id":"gap","type":"distance_range","a":"pads_1","b":"pads_2","range":[9.99,16.01]}],"measurements":[{"id":"spacing","type":"point_distance","a":"pads_1","b":"pads_2"}]}
-```
-
-`view.json`: `{"colors":{"def:pad":[80,120,170],"pads_2":[210,120,60]},"labels":false}`. For a custom camera add `"direction":[1,-2,2]` and **omit** `--view`. Distinguish an input value from a number of frames. When ambiguous, state the interpretation; use the requested pose(s), not a new parameter sweep.
-
-3. Run **one** batch for all requested poses, then render the requested preview. Substitute actual names and values. No separate `eval` or `inspect` per STEP. Each invocation is independent.
+For a static assembly run **once** with the outputs together. For multiple angles use a single build as below, not a shell loop. Use new paths. Optional `--preview '@view.json'` e.g. `{"colors":{"def:sleeve":[64,115,154],"spindle":[188,145,75]},"labels":false}`.
 
 ```powershell
-& $cli inspect model.iforge --query '@study.json' --steps . --receipt checks.json --table motion.csv --issues-only --json
-& $cli eval model.iforge --set travel=8 --out preview.png --view iso --size 1024 --preview '@view.json' --no-overwrite --issues-only --json
+& $cli eval model.iforge --fit 0.5 --out model.step --out preview.png --out side.png --view iso,right --receipt checks.json --issues-only --json
 ```
 
-- `--steps DIR` needs an existing directory, new paths and unique portable case ids. Each passing case writes `<id>.step` after actual readback (validity, count, volume, position, size). Implies `--require-pass`: 6 = check failed/incomplete, 5 = output failure. Check warnings, `gate_passed`, `exchange_passed`, paths. For drafts omit `--steps`. Never deliver `--skip-verify` results. For stronger evidence use `--against` with material and interface checks.
-- `checks`: `distance_range` measures minimum surface distance, including axis/bore clearances. Use realistic inclusive limits. `measurements`: omit ranges. `point_distance` uses local `pa,pb` (default origins). `projected_displacement` with `"da":[1,0,0]` gives signed B−A along A's X. `signed_angle` uses local `da,db` and `normal` in A coordinates, e.g. `"da":[1,0,0],"db":[1,0,0],"normal":[0,0,1]`. Anchor world readings to a fixed instance with world axes and known origin.
-- `rigid:["*"]` compares **all** visible local definitions to the baseline (≤64); use a separate baseline for intentional dimension changes. ≤16 cases, ≤512 total checks + observations. `interference:true` covers all visible pairs (≤256 overlapping bounds per case); inspect contacts. Discrete samples never prove continuous clearance.
-- **The receipt is the complete machine evidence.** Read only the short output and `motion.csv` for a passing run. Columns include `set.*`, `measured.*`, `check.*`, and when requested, `solids`, `rigid.required/passed`, `scan.complete/pairs/excluded/candidates/separated/min_candidate_mm`. Blanks are not zeros. The candidate minimum is not a global minimum. No extra summary script or second file check needed. For another run use new CSV, JSON and output paths.
+Name one view per PNG (skip other formats), or share one. For different custom cameras repeat `--preview` once per PNG instead of naming views. Keep `--issues-only --json` on subsequent runs, including preview exports. Inspect the saved full receipt only for a specific missing detail. Review `fit.pairs` (penetration/uncertainty), `fit.resolved` and disconnected `fit.groups`. Gap is a grouping radius in mm, not clearance. Fix unintended collisions, missing mounts and broken links; inspect the image. Recheck edits. Fit is diagnostic, **not** a publication gate. Readback `verified` + `published` checks exchange summaries only. Never deliver `--skip-verify`. Use `--against` for stronger checks; separate findings from unverified function.
+
+## Dimensioned or moving designs
+
+For parameter studies or multiple poses, go straight to [the batch recipe](references/core/mechanisms.md#quick-path-for-fully-dimensioned-geometry): `inspect model.iforge --query '@study.json' --steps . --receipt checks.json --table motion.csv --issues-only --json`. Discrete samples never prove continuous clearance.
 
 ## Other tasks
 

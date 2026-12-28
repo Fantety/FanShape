@@ -35,10 +35,10 @@ impl<K: Kernel> Engine<K> {
             let step = match call.name.as_str() {
                 "align" => aligned()?,
                 "move" => translation([call.num("x")?, call.num("y")?, call.num("z")?])?,
-                "rotate" => Frame::axis_angle(
+                "rotate" => Frame::axis_degrees(
                     [0.; 3],
                     fanshape_inspect::axis(call.symbol("axis", "z")?).map_err(invalid)?,
-                    call.num("angle")?.to_radians(),
+                    call.num("angle")?,
                 )
                 .ok_or_else(|| invalid("invalid path rotation"))?,
                 _ => {

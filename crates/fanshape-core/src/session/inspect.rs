@@ -72,7 +72,7 @@ impl<B: Backend> Session<B> {
                 || !matches!(scope, None | Some(QueryScope::Selection)))
         {
             return Err(invalid(
-                "selection requires nonempty roots for active summary, lint, scene or bom; omit part",
+                "selection requires nonempty roots for active summary, lint, scene, fit or bom; omit part",
             ));
         }
         let selection = selection.unwrap_or_default();

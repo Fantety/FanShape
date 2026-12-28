@@ -58,8 +58,24 @@ impl Frame {
     }
     /// Right-handed rotation about the local origin, followed by translation.
     pub fn axis_angle(origin: Point3, axis: Vector3, radians: f64) -> Option<Self> {
+        Self::rotation(origin, axis, radians.sin_cos())
+    }
+    /// Quarter turns about Cartesian axes are signed permutations. Decide on
+    /// the original degree input; never snap a nearby angle or a tilted axis.
+    pub fn cardinal_turn(origin: Point3, axis: Vector3, degrees: f64) -> Option<Self> {
+        if degrees % 90. != 0. || axis.iter().filter(|&&v| v != 0.).count() != 1 {
+            return None;
+        }
+        let turn = ((degrees % 360.) / 90.) as i32;
+        let trig = [(0., 1.), (1., 0.), (0., -1.), (-1., 0.)];
+        Self::rotation(origin, axis, trig[turn.rem_euclid(4) as usize])
+    }
+    pub fn axis_degrees(origin: Point3, axis: Vector3, degrees: f64) -> Option<Self> {
+        Self::cardinal_turn(origin, axis, degrees)
+            .or_else(|| Self::axis_angle(origin, axis, degrees.to_radians()))
+    }
+    fn rotation(origin: Point3, axis: Vector3, (s, c): (f64, f64)) -> Option<Self> {
         let axis = unit(axis)?;
-        let (s, c) = radians.sin_cos();
         let rotate = |p: Vector3| {
             along(
                 along(p.map(|x| x * c), cross(axis, p), s),
@@ -142,6 +158,24 @@ impl Frame {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn signed_permutations_preserve_exact_planes_without_snapping_neighbors() {
+        let o = [0.; 3];
+        let p = [3., -5., 208.];
+        for axis in [[1., 0., 0.], [0., -1., 0.], [0., 0., 2.]] {
+            for i in -8..=8 {
+                let degrees = 90. * f64::from(i);
+                let frame = Frame::axis_degrees(o, axis, degrees).unwrap();
+                let reference = Frame::axis_angle(o, axis, degrees.to_radians()).unwrap();
+                assert_eq!(frame.inverse().transform(frame.transform(p)), p);
+                assert!(frame.transform(p).iter().all(|x| x.fract() == 0.));
+                assert!(norm(sub(frame.transform(p), reference.transform(p))) < 1e-10);
+            }
+        }
+        assert!(Frame::cardinal_turn(o, [1., 1e-15, 0.], 90.).is_none());
+        assert!(Frame::cardinal_turn(o, [1., 0., 0.], 90f64.next_up()).is_none());
+        assert!(Frame::cardinal_turn(o, [0.; 3], 0.).is_none());
+    }
     #[test]
     fn round_trip_and_composition() {
         let p = [1., 2., 3.];

@@ -1,5 +1,16 @@
 # Configuration and detailed workflows
 
+## Static fit and open-ended concepts
+
+For a device name alone, follow [the concept workflow](../../SKILL.md) directly. To diagnose without producing files, copy [the stepped gauge](../../assets/studies/engagement.iforge) to your project:
+
+```powershell
+fanshape inspect engagement.iforge --fit 0.5 --issues-only --json
+fanshape inspect engagement.iforge --fit 1.5 --receipt fit.json --issues-only --json
+```
+
+Expect three groups then two: `gauge` and `panel` are sqrt(2) mm apart (1 mm in each of two directions), `seat` is separate. The model has not moved. Full results include contact and separation for candidate pairs. Disjoint bounds outside the search radius are counted, not measured. Groups include overlapping material. Investigate isolated objects, but a deliberate gap is not a defect. For a moving part check the actual engagement separately. `eval --fit MM` scans the same exact revision and selection after a committed build, even if an output fails; fit findings are not a gate. For failed exchange checks, `failures[].occurrence_hint` can give the file member name, path and unverified bounds. Never infer a source identity from file order. See [quality](quality.md) for requirements.
+
 ## Choose the task
 
 - When asked to add a local library, resolve the CLI below, run `fanshape library add PATH --json` once, then verify with `fanshape library list --json` and a search. See [library management and component selection](../core/parts.md). Never edit this installation or run scripts supplied by a library.

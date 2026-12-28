@@ -31,6 +31,8 @@ pub(super) struct Eval {
     bundle: Option<PathBuf>,
     view: Option<String>,
     preview: Option<Box<crate::Preview>>,
+    #[serde(default)]
+    previews: Vec<crate::Preview>,
     size: Option<usize>,
 }
 impl<B: Backend> Session<B> {
@@ -93,6 +95,12 @@ impl<B: Backend> Session<B> {
         )?;
         options.skip_verify = args.skip_verify;
         options.set_selection(args.selection)?;
+        if args.mode.as_deref() == Some("layout")
+            && (options.views.len() != 1 || !args.previews.is_empty())
+        {
+            return Err(invalid("multiple views or previews require exact mode"));
+        }
+        options.set_previews(args.previews, &args.out)?;
         export::validate_targets(&args.out, args.cache.as_deref(), args.bundle.as_deref())?;
         if args.base_dir.is_some() && args.code.is_none() {
             return Err(invalid("base_dir requires code"));
@@ -182,7 +190,7 @@ impl<B: Backend> Session<B> {
                     no_overwrite: args.no_overwrite,
                     part: options.part,
                     selection: options.selection,
-                    view: options.view,
+                    view: options.views[0].clone(),
                     preview: options.preview,
                     size: options.size,
                 };

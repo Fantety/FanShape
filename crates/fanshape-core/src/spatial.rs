@@ -153,7 +153,7 @@ impl<K: Kernel> Engine<K> {
             delta: std::array::from_fn(|i| difference(x.pose.origin()[i], y.pose.origin()[i])),
         })
     }
-    fn narrow_phase(&self, candidates: &[(&str, &str)]) -> Result<Vec<Json>> {
+    fn narrow_phase(&self, candidates: &[(&str, &str)]) -> Result<Vec<proximity::Facts>> {
         let _time = crate::performance::span("interference_ms");
         let jobs = crate::performance::jobs();
         let k = self.kernel.as_ref();
@@ -189,7 +189,7 @@ impl<K: Kernel> Engine<K> {
                             d,
                             v,
                             e,
-                            false,
+                            proximity::disjoint(x.summary(), y.summary()),
                             x.summary().volume.min(y.summary().volume),
                         )
                     } else {
@@ -198,20 +198,25 @@ impl<K: Kernel> Engine<K> {
                     results.push(facts);
                 }
             }
-            let mut facts = *results[i].as_ref().map_err(Clone::clone)?;
+            let context = |mut error: fanshape_lang::Error| {
+                error.reason = format!("pair {a} / {b}: {}", error.reason).into();
+                error
+            };
+            let mut facts = results[i].clone().map_err(context)?;
             if unique[i] != (a, b) {
                 if facts.state == proximity::State::Uncertain {
                     // Never propagate an unresolved numerical check to a new pair.
-                    facts = proximity::interference(k, &self.parts[a].solid, &self.parts[b].solid)?;
+                    facts = proximity::interference(k, &self.parts[a].solid, &self.parts[b].solid)
+                        .map_err(context)?;
                 } else {
                     crate::performance::add("pair_reuses", 1.);
                 }
             }
-            pairs.push(facts.report((a, b)));
+            pairs.push(facts);
         }
         Ok(pairs)
     }
-    pub(super) fn intersections(&self, names: &[String]) -> Result<Json> {
+    fn candidates<'a>(&'a self, names: &'a [String], gap: f64) -> Result<Vec<(&'a str, &'a str)>> {
         let index = self.spatial_index();
         let mut candidates = vec![];
         let mut found = vec![];
@@ -219,9 +224,12 @@ impl<K: Kernel> Engine<K> {
         for a in names {
             found.clear();
             let solid = &self.parts[a].solid;
-            index
-                .root
-                .visit(&index.items, solid.summary().bbox, TOL.length, &mut found);
+            index.root.visit(
+                &index.items,
+                solid.summary().bbox,
+                gap + TOL.length,
+                &mut found,
+            );
             found.sort_unstable();
             for &n in &found {
                 if n <= a.as_str() || names.binary_search_by(|s| s.as_str().cmp(n)).is_err() {
@@ -236,9 +244,78 @@ impl<K: Kernel> Engine<K> {
                 candidates.push((a.as_str(), n));
             }
         }
-        let pairs = self.narrow_phase(&candidates)?;
+        Ok(candidates)
+    }
+    pub(super) fn intersections(&self, names: &[String]) -> Result<Json> {
+        let candidates = self.candidates(names, 0.)?;
+        let pairs: Vec<_> = self
+            .narrow_phase(&candidates)?
+            .into_iter()
+            .zip(candidates)
+            .map(|(facts, pair)| facts.report(pair))
+            .collect();
         Ok(
             json!({"complete":true,"selected":names.len(),"candidate_count":pairs.len(),"pairs":pairs,"scope":"full filtered selection; omitted pairs have disjoint bounds"}),
         )
+    }
+
+    /// Nominal proximity is not a mechanical connection. Keep the full
+    /// candidate evidence, including penetrations that join two clusters.
+    pub(super) fn fit(&self, names: &[String], gap: f64) -> Result<Json> {
+        let candidates = self.candidates(names, gap)?;
+        let facts = self.narrow_phase(&candidates)?;
+        let mut groups = Groups::new(names);
+        let mut counts = std::collections::BTreeMap::new();
+        let mut pairs = Vec::with_capacity(candidates.len());
+        for ((a, b), fact) in candidates.into_iter().zip(facts) {
+            *counts.entry(fact.state.label()).or_insert(0usize) += 1;
+            if fact.state != proximity::State::Uncertain && fact.distance <= gap {
+                groups.join(a, b);
+            }
+            pairs.push(fact.report((a, b)));
+        }
+        let groups = groups.finish();
+        let total = names.len() * names.len().saturating_sub(1) / 2;
+        Ok(
+            json!({"mode":"fit", "gap":gap,"selected":names.len(),"total_pairs":total,
+            "excluded_by_bounds":total-pairs.len(),"candidate_count":pairs.len(),
+            "resolved":!counts.contains_key("uncertain"),"pair_counts":counts,
+            "group_count":groups.len(),"groups":groups,"pairs":pairs,
+            "scope":"Static proximity only. Distance <= gap includes overlaps, excludes uncertain pairs; not proof of attachment, clearance or motion."}),
+        )
+    }
+}
+
+/// Components in stable leaf-name order, independent of worker scheduling.
+struct Groups<'a> {
+    names: &'a [String],
+    parents: Vec<usize>,
+}
+impl<'a> Groups<'a> {
+    fn new(names: &'a [String]) -> Self {
+        Self {
+            names,
+            parents: (0..names.len()).collect(),
+        }
+    }
+    fn root(&mut self, mut i: usize) -> usize {
+        while self.parents[i] != i {
+            self.parents[i] = self.parents[self.parents[i]];
+            i = self.parents[i];
+        }
+        i
+    }
+    fn join(&mut self, a: &str, b: &str) {
+        // Candidates are always members of this sorted selection.
+        let [a, b] =
+            [a, b].map(|s| self.root(self.names.binary_search_by(|x| x.as_str().cmp(s)).unwrap()));
+        self.parents[a.max(b)] = a.min(b);
+    }
+    fn finish(mut self) -> Vec<Vec<&'a str>> {
+        let mut groups = std::collections::BTreeMap::<_, Vec<_>>::new();
+        for (i, name) in self.names.iter().enumerate() {
+            groups.entry(self.root(i)).or_default().push(name.as_str());
+        }
+        groups.into_values().collect()
     }
 }

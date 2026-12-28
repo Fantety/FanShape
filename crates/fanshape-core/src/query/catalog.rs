@@ -87,6 +87,7 @@ catalog! {
     Tree => "tree", External, REFERENCE;
     Node => "node", External, REFERENCE;
     Batch => "batch", External, REFERENCE;
+    Fit => "fit", Selection, SCENE;
 }
 
 impl Query {

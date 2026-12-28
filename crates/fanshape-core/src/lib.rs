@@ -615,6 +615,7 @@ impl<K: Kernel> Engine<K> {
                 }
                 Ok(result)
             }
+            Query::Fit { gap } => self.fit(&self.selection(part, selection)?, gap),
             Query::Distance { a, b } => {
                 if let Some(name) = part {
                     self.part(name)?;

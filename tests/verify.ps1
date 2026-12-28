@@ -374,6 +374,14 @@ try {
     foreach ($file in 'engagement.iforge','engagement-reach.json','engagement-trial.json','service.iforge','service-reach.json','mixed-reference.brep','members.json','reference.json') {
         Copy-Item -LiteralPath "$Package/assets/studies/$file" -Destination $file
     }
+    $narrow = Invoke-ForgeCheck @('inspect','engagement.iforge','--fit','0.5','--issues-only')
+    $wide = Invoke-ForgeCheck @('eval','engagement.iforge','--fit','1.5','--receipt','fit.json','--issues-only')
+    $savedFit = (Get-Content -Encoding UTF8 -Raw -LiteralPath 'fit.json' | ConvertFrom-Json).fit
+    if ($narrow.group_count -ne 3 -or $wide.fit.group_count -ne 2 -or $wide.fit.resolved -ne $true -or
+        $savedFit.pairs.Count -ne 1 -or [math]::Abs($savedFit.pairs[0].distance - [math]::Sqrt(2)) -gt 0.000001 -or $wide.fit.omitted.pairs -ne 1) {
+        throw 'Static fit radius, receipt or compact evidence mismatch'
+    }
+    Write-Host 'PASS proximity components, same-revision fit and full evidence'
     $trial = Invoke-ForgeCheck @('inspect','engagement.iforge','--query','@engagement-trial.json','--issues-only')
     if (($trial.candidates.status -join ',') -ne 'violation,violation,pass' -or $trial.candidates[0].results[0].id -ne 'full_insertion' -or $trial.candidates[1].results[0].id -ne 'panel_gap') { throw 'Short stroke or blocked shoulder missed' }
     foreach ($study in 'engagement','service') {
@@ -412,8 +420,18 @@ try {
         $sweep.measurement_counts.pass -ne 27 -or $sweep.measurement_counts.measured -ne 18 -or $sweep.measurement_counts.unchecked -ne 0 -or
         $sweep.measurement_counts.violation -ne 0 -or $null -ne $sweep.first_measurement_issue) { throw 'Coupled discrete linkage study failed' }
     Write-Host 'PASS parametric closed linkage, table fusion, solved measurements and coupled drives'
-    $example = [regex]::Match($skill, '(?s)```text\s+(.*?)```').Groups[1].Value
-    $studyQuery = [regex]::Match($skill, '(?s)```json\s+(.*?)```').Groups[1].Value
+    $concept = [regex]::Match($skill, '(?s)```text\s+(.*?)```').Groups[1].Value
+    if (!$concept) { throw 'Missing concept example in Skill entry' }
+    [IO.File]::WriteAllText((Join-Path $PWD 'concept.iforge'), $concept, [Text.Encoding]::UTF8)
+    $draft = Invoke-ForgeCheck @('eval','concept.iforge','--fit','0.5','--out','concept.step','--out','concept.png','--out','concept-side.png','--view','iso,right','--receipt','concept.json','--issues-only')
+    if (!$draft.fit.resolved -or $draft.fit.selected -ne 3 -or $draft.fit.group_count -ne 1 -or
+        $draft.fit.pair_counts.separated -ne 2 -or !$draft.exchange_checks[0].verified -or
+        !$draft.exchange_checks[0].published -or !(Test-Path 'concept.png') -or
+        (Get-FileHash 'concept.png').Hash -eq (Get-FileHash 'concept-side.png').Hash) { throw 'Skill static concept mismatch' }
+    $mechanisms = Get-Content -Raw -Encoding UTF8 -LiteralPath "$Package/references/core/mechanisms.md"
+    $recipe = [regex]::Match($mechanisms, '(?ms)^## Quick path for fully dimensioned geometry\s+(.*?)(?=^## |\z)').Groups[1].Value
+    $example = [regex]::Match($recipe, '(?s)```text\s+(.*?)```').Groups[1].Value
+    $studyQuery = [regex]::Match($recipe, '(?s)```json\s+(.*?)```').Groups[1].Value
     if (!$example -or !$studyQuery) { throw 'Missing Skill fast path example' }
     [IO.File]::WriteAllText((Join-Path $PWD 'pads.iforge'), $example, [Text.Encoding]::UTF8)
     [IO.File]::WriteAllText((Join-Path $PWD 'pads.json'), $studyQuery, [Text.Encoding]::UTF8)

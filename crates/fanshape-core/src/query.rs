@@ -437,6 +437,10 @@ pub enum Query {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         interference: bool,
     },
+    /// Static proximity graph, not a mate or function check.
+    Fit {
+        gap: f64,
+    },
     Interfaces(InterfaceQuery),
     Datums {
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -515,6 +519,9 @@ impl Query {
             } => Err(invalid(
                 "sketch.instance requires the active assembly; omit draft code/file",
             )),
+            Self::Fit { gap } if !(0.0..=1e9).contains(&gap) => {
+                Err(invalid("fit gap must be in 0..=1e9 mm"))
+            }
             Self::Scene { limit: Some(0), .. }
             | Self::Assembly { limit: Some(0), .. }
             | Self::Bom { limit: Some(0), .. }
@@ -921,6 +928,7 @@ mod tests {
             json!("edges"),
             json!({"kind":"assembly"}),
             json!({"kind":"scene"}),
+            json!({"kind":"fit","gap":0.25}),
             json!({"kind":"interfaces","definition":"body"}),
             json!({"kind":"interfaces","definition":"panel","type":"cylinder","axis":[0,0,1],"radius":3,"mode":"compact","limit":2}),
             json!({"kind":"sketch","name":"s","instance":"installed"}),
@@ -982,6 +990,9 @@ mod tests {
             json!({"kind":"thickness","samples":257}),
             json!({"kind":"thickness","face":0}),
             json!({"kind":"scene","unique":true}),
+            json!({"kind":"fit","gap":-1}),
+            json!({"kind":"fit","gap":1e10}),
+            json!({"kind":"fit","gap":0,"limit":1}),
             json!({"kind":"datums","limit":0}),
             json!({"kind":"dependencies","name":"n","direction":"none"}),
             json!({"kind":"datums","part":"p"}),

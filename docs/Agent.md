@@ -114,6 +114,32 @@ fanshape inspect examples/plate.iforge --query '{"kind":"faces","type":"plane","
 
 ## 静态装配检查
 
+### 只有设备名称时，先检查整体配合
+
+开放题先确定假定尺度、输入到执行端的传递、执行端与工件的工作空间，以及载荷返回支架的路径。用同一组轴线和安装面推导相邻件；不要先耗在孤立装饰件上。分清静态概念、已验证的几何关系和未验证的运动。可复制 [台阶量规](../skills/fanshape/assets/studies/engagement.iforge) 到可写目录：
+
+```powershell
+fanshape inspect engagement.iforge --fit 0.5 --issues-only --json
+fanshape eval engagement.iforge --fit 1.5 --out concept.step --out concept.png --receipt checks.json --issues-only --json
+```
+
+- `inspect --fit MM` 等价于 `--query '{"kind":"fit","gap":MM}'`（用数字代替 MM）。对选中的可见叶片构建静态邻近图，按 `--part` 或 `--selection` 限定；不经过场景锚点枚举。`gap` 是 0 到 10⁹ mm 的分组半径，不是设计间隙或通过门槛。上例第一条返回 3 组；第二条中的 `fit` 返回 2 组，因为量规与面板的最近点沿两个方向各差 1 mm，实际相距 √2 mm，座仍独立。
+- `total_pairs = excluded_by_bounds + candidate_count`。扩展包围盒仅排除，候选再用精确几何计算距离和交叠；`pair_counts` 只计候选。距离不大于半径的已决对（**含穿透**）连边，`groups` 是传递连通分组。未决对不连边且 `resolved=false`；测量失败返回错误。`--issues-only` 保留穿透、未决、错误及告警对，单组省略名单；完整回执另存 `--receipt`。核对分组中的孤立对象，也要排查相连组内的穿透。分组不代表装配约束、紧固、功能可达或连续无碰撞。
+- `eval --fit MM --json` 在精确构建提交后复用同一修订及选区（即使某个导出失败，保留原错误和退出码；未提交则不检查旧修订），包括 `--set` / `--patch`。诊断不阻断发布、不改变交换核验。交换回读失败时，`failures[].occurrence_hint` 可提供实际文件中的名称、路径、种类与未验证包围盒，供定位；不可用文件内顺序推断源对象身份。失败不回滚已经写出的文件；需要先审查时不传输出路径。`--fit` 不适用于布局缓存。使用验收或多工况检查声明硬门槛。
+
+轴向旋转和装配位姿中，输入明确为笛卡尔轴和 90° 的整数倍时，使用精确的坐标置换与符号变换，避免三角换算误差在共面处制造微小间隙。非正交方向、接近但不等于直角的输入和真实微间隙不做吸附。接触判定与未决容差不变。
+
+### 多张预览共用一次精确构建
+
+```powershell
+fanshape eval model.iforge --out model.step --out iso.png --out right.png --view iso,right --fit 0.5 --issues-only --json
+fanshape export model.iforge --out front.png --out cut.png --preview '@front.json' --preview '@cut.json' --issues-only --json
+```
+
+精确模式的 `eval` 和 `export` 可按 PNG 输出顺序传入逗号分隔的视图名，或重复传入 `--preview`（内联对象或 `@文件`）。两项各自支持单个共享值或每个 PNG 各一个，不合并配置文件。自定义 `direction` 时省略 `--view` 或将对应位置写为 `quad`。共用 `--size`，非 PNG 不占视图位置；单个路径写入失败仍占原位置，不挤占后续视角。数量和相机参数冲突会在构建前拒绝。总输出仍限 16 个。布局和外部 CAD 预览只支持单一显示配置。
+
+### 约束与位姿
+
 先用 `fanshape spec --topic assembly` 查[装配语法](ForgeScript.md#实例与静态配合)。以下命令载入[夹具](../examples/fixture.iforge)，抬起单根定位销，检查位姿与间隙：
 
 ```powershell

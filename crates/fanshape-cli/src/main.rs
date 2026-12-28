@@ -146,9 +146,12 @@ enum Command {
         /// Focus a named .iforge part or assembly instance, not an external member.
         #[arg(long)]
         part: Option<String>,
-        /// Repeat visible paths for summaries, scene, BOM, or --against.
+        /// Repeat visible paths for summaries, scene, fit, BOM, or --against.
         #[arg(long, conflicts_with = "part")]
         selection: Vec<String>,
+        /// Static .iforge proximity groups and clashes. Gap in mm is a grouping radius, not clearance.
+        #[arg(long, value_parser=parse_fit, requires_all = ["source", "json"], conflicts_with_all = ["query", "against"])]
+        fit: Option<f64>,
         /// JSON object or @file, e.g. '{"kind":"structure"}'. See spec --topic inspection for kinds.
         #[arg(long)]
         query: Option<String>,
@@ -192,12 +195,12 @@ enum Command {
         /// Export one part or instance; .iforge always saves the whole design.
         #[arg(long)]
         part: Option<String>,
-        /// PNG view: quad, front, back, left, right, top or iso.
+        /// PNG view: quad, front, back, left, right, top or iso. Exact: one or comma list in PNG order.
         #[arg(long, default_value = "quad")]
         view: String,
-        /// PNG-only JSON or @file: camera, visibility, clipping and markers. See spec --topic views.
+        /// PNG JSON or @file. Exact: share one style or repeat once per PNG. See spec --topic views.
         #[arg(long)]
-        preview: Option<String>,
+        preview: Vec<String>,
         /// PNG size in pixels (128..2048).
         #[arg(long, default_value_t = 1024)]
         size: usize,
@@ -249,12 +252,12 @@ struct EvalArgs {
     /// Debug only: publish unverified STEP/STP/BREP files. Never use for delivery.
     #[arg(long)]
     skip_verify: bool,
-    /// PNG view: quad, front, back, left, right, top or iso.
+    /// PNG view: quad, front, back, left, right, top or iso. Exact: one or comma list in PNG order.
     #[arg(long, default_value = "quad")]
     view: String,
-    /// PNG-only JSON or @file: camera, visibility, clipping and markers. See spec --topic views.
+    /// PNG JSON or @file. Exact: share one style or repeat once per PNG. See spec --topic views.
     #[arg(long)]
-    preview: Option<String>,
+    preview: Vec<String>,
     /// PNG size in pixels (128..2048).
     #[arg(long, default_value_t = 1024)]
     size: usize,
@@ -270,6 +273,9 @@ struct EvalArgs {
     /// Include build, feature and output timings in JSON.
     #[arg(long, requires = "json")]
     profile: bool,
+    /// Diagnose static proximity on the same exact build after delivery. Not an export gate.
+    #[arg(long, requires="json", value_parser=parse_fit)]
+    fit: Option<f64>,
     /// Omit per-occurrence build tables in the JSON receipt; checks and exports still run in full.
     #[arg(long, requires = "json")]
     summary: bool,
@@ -300,9 +306,13 @@ impl EvalArgs {
             size,
             profile,
             summary,
+            fit,
             part,
             json,
         } = self;
+        if fit.is_some() && mode.as_deref().is_some_and(|m| m != "exact") {
+            return Err("--fit requires exact mode".into());
+        }
         if patch.is_some()
             && (source
                 .as_deref()
@@ -350,9 +360,10 @@ impl EvalArgs {
             }
             out.push(p);
         }
+        let (preview, previews) = preview_args(preview)?;
         let mut request = json!({
-            "selection":(!selection.is_empty()).then_some(selection), "out":out, "profile":profile, "summary":summary, "no_overwrite":no_overwrite,
-            "view":view, "preview":preview_arg(preview)?, "size":size, "part":part, "skip_verify":skip_verify
+            "selection":(!selection.is_empty()).then_some(&selection), "out":out, "profile":profile, "summary":summary, "no_overwrite":no_overwrite,
+            "view":view, "preview":preview, "previews":previews, "size":size, "part":part, "skip_verify":skip_verify
         });
         if let Some(fragment) = patch {
             // Load once, with no outputs. Only this invocation owns this revision.
@@ -376,6 +387,25 @@ impl EvalArgs {
             request["set"] = json!(changes);
         }
         let mut result = session.call("eval", request);
+        // Same committed revision (including --set / --patch), never a second
+        // build of the input file. Existing output failures keep precedence.
+        if let Some(gap) = fit
+            && (result.get("error").is_none() || result["state_changed"] == true)
+        {
+            let scan = session.call(
+                "inspect",
+                json!({
+                    "part":part,"selection":(!selection.is_empty()).then_some(&selection),
+                    "query":{"kind":"fit","gap":gap}
+                }),
+            );
+            if let Some(error) = scan.get("error")
+                && result.get("error").is_none()
+            {
+                result["error"] = error.clone();
+            }
+            result["fit"] = scan;
+        }
         if result.get("more").is_some() && result.get("base_revision").is_some() {
             result["more"] = json!(
                 "inspect the newly saved .iforge with --json for all parts, or use --query for assembly or source. If not saved, repeat the patch on the original input with --save."
@@ -428,6 +458,27 @@ fn preview_arg(arg: Option<String>) -> Result<Option<Value>, String> {
         Ok(v)
     })
     .transpose()
+}
+fn preview_args(mut args: Vec<String>) -> Result<(Option<Value>, Vec<Value>), String> {
+    if args.len() < 2 {
+        return Ok((preview_arg(args.pop())?, Vec::new()));
+    }
+    if args.len() > 16 {
+        return Err("at most 16 --preview settings per request".into());
+    }
+    let mut settings = Vec::with_capacity(args.len());
+    for s in args {
+        if let Some(p) = preview_arg(Some(s))? {
+            settings.push(p);
+        }
+    }
+    Ok((None, settings))
+}
+fn parse_fit(s: &str) -> Result<f64, String> {
+    s.parse::<f64>()
+        .ok()
+        .filter(|gap| (0.0..=1e9).contains(gap))
+        .ok_or_else(|| "--fit needs a finite gap in 0..=1e9 mm".into())
 }
 fn parse_set(s: &str) -> Result<(String, f64), String> {
     let (k, v) = s.split_once('=').ok_or("expected name=value")?;
@@ -526,6 +577,7 @@ fn run(cmd: Command, evidence: &evidence::Evidence) -> Result<Option<(Value, boo
             sha256,
             part,
             query,
+            fit,
             profile: _,
             json,
         } => {
@@ -535,6 +587,9 @@ fn run(cmd: Command, evidence: &evidence::Evidence) -> Result<Option<(Value, boo
                 .map_err(|e| {
                     format!("{e}; see `fanshape spec --topic inspection`")
                 })?;
+            if let Some(gap) = fit {
+                query = Some(json!({"kind":"fit","gap":gap}));
+            }
             evidence.check_query(query.as_ref(), against.is_some())?;
             if let Some(against) = against {
                 let Some(file) = source.filter(|p| {
@@ -579,7 +634,7 @@ fn run(cmd: Command, evidence: &evidence::Evidence) -> Result<Option<(Value, boo
             if selection.is_some()
                 && (!design || (query.is_some() && scope != Some(QueryScope::Selection)))
             {
-                return Err("--selection requires .iforge summary/scene/bom or --against".into());
+                return Err("--selection requires .iforge summary/scene/fit/bom or --against".into());
             }
             let Some(source) = source else {
                 if member.is_some()
@@ -661,17 +716,20 @@ fn run(cmd: Command, evidence: &evidence::Evidence) -> Result<Option<(Value, boo
             size,
             profile,
             json,
-        } => (
+        } => {
+            let (preview, previews) = preview_args(preview)?;
+            (
             session.call(
                 "eval",
                 json!({
                     "file":source,"selection":(!selection.is_empty()).then_some(selection),
                     "bundle":bundle,"part":part,"out":out,"profile":profile,"no_overwrite":no_overwrite,
-                    "view":view,"preview":preview_arg(preview)?,"size":size,"skip_verify":skip_verify
+                    "view":view,"preview":preview,"previews":previews,"size":size,"skip_verify":skip_verify
                 }),
             ),
             json,
-        ),
+        )
+        }
     };
     Ok(Some((r, machine)))
 }

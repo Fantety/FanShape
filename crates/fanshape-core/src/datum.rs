@@ -172,9 +172,8 @@ impl Reader {
                 let offset = vector(c, "offset", [0.; 3])?;
                 checked_origin(offset)?;
                 let axis = direction(c, "axis", [0., 0., 1.])?;
-                let local =
-                    Frame::axis_angle(offset, axis, c.default_num("angle", 0.)?.to_radians())
-                        .ok_or_else(|| error("datum_relative axis must be finite and nonzero"))?;
+                let local = Frame::axis_degrees(offset, axis, c.default_num("angle", 0.)?)
+                    .ok_or_else(|| error("datum_relative axis must be finite and nonzero"))?;
                 checked(base.compose(local)).map(Some)
             }
             "datum_align" => {

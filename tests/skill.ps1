@@ -48,7 +48,7 @@ foreach ($file in 'SKILL.md','agents/openai.yaml','references/core/editing.md','
 $guide = Get-Content -LiteralPath "$root/SKILL.md" -Raw -Encoding UTF8
 if ($guide -cnotmatch '\A---\r?\nname: fanshape\r?\ndescription: [^\r\n]{1,1024}\r?\n---\r?\n' -or
     $guide -notmatch '--patch' -or $guide -notmatch '--against' -or $guide -notmatch 'FANSHAPE_CLI') { throw 'Invalid FanShape skill entry' }
-foreach ($term in 'update_available','FANSHAPE_NO_UPDATE_CHECK=1','--no-update-check') {
+foreach ($term in '--fit','fit.groups','--steps','update_available','FANSHAPE_NO_UPDATE_CHECK=1','--no-update-check') {
     if (!$guide.Contains($term)) { throw "Missing update guidance: $term" }
 }
 $ui = Get-Content -LiteralPath "$root/agents/openai.yaml" -Raw -Encoding UTF8

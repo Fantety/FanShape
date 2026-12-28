@@ -266,6 +266,245 @@ fn compact_scene_distinguishes_page_scope_fixed_snapshots_and_actual_pair_eviden
     assert_eq!(a["next_offset"], 4);
 }
 #[test]
+fn fit_separates_nearby_groups_and_preserves_clashes_in_the_receipt() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(root.join("rack.iforge"),"part p=box(4,4,4);instance pads=place_array(p,[(0,0),(4,0),(8.25,0),(11,0),(40,0)],fixed=true)").unwrap();
+    let q = json!({"kind":"fit","gap":0});
+    let zero = run(
+        root,
+        &["inspect", "rack.iforge", "--query", &q.to_string()],
+        0,
+    );
+    assert_eq!(
+        zero["groups"],
+        json!([["pads_1", "pads_2"], ["pads_3", "pads_4"], ["pads_5"]])
+    );
+    assert_eq!(zero["pair_counts"], json!({"contact":1,"penetrating":1}));
+    let small = run(
+        root,
+        &[
+            "inspect",
+            "rack.iforge",
+            "--fit",
+            "0.3",
+            "--selection",
+            "pads",
+            "--issues-only",
+            "--receipt",
+            "all.json",
+        ],
+        0,
+    );
+    assert_eq!(small["mode"], "fit");
+    assert_eq!(
+        small["groups"],
+        json!([["pads_1", "pads_2", "pads_3", "pads_4"], ["pads_5"]])
+    );
+    assert_eq!(small["total_pairs"], 10);
+    assert_eq!(small["excluded_by_bounds"], 7);
+    assert_eq!(small["resolved"], true);
+    assert_eq!(
+        small["pair_counts"],
+        json!({"contact":1,"penetrating":1,"separated":1})
+    );
+    let full: Json = serde_json::from_slice(&fs::read(root.join("all.json")).unwrap()).unwrap();
+    assert_eq!(full["pairs"].as_array().unwrap().len(), 3);
+    assert_eq!(small["pairs"], json!([full["pairs"][2]]));
+    assert_eq!(small["pairs"][0]["state"], "penetrating");
+    assert_eq!(small["omitted"]["pairs"], 2);
+    let filter = run(
+        root,
+        &[
+            "inspect",
+            "rack.iforge",
+            "--fit",
+            "0.3",
+            "--selection",
+            "pads_3",
+            "--selection",
+            "pads_2",
+            "--issues-only",
+        ],
+        0,
+    );
+    assert_eq!(filter["group_count"], 1);
+    assert_eq!(filter["omitted"]["groups"], 1);
+    assert_eq!(filter["total_pairs"], 1);
+    assert_eq!(filter["pairs"], json!([]));
+}
+
+#[test]
+fn eval_fit_uses_the_edited_selection_and_does_not_gate_outputs() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(root.join("edit.iforge"),"param xoff=20; part a=box(4,4,4);part b=box(4,4,4,at=(xoff,0,0));part c=box(4,4,4,at=(0,40,0))").unwrap();
+    let small = run(
+        root,
+        &[
+            "eval",
+            "edit.iforge",
+            "--set",
+            "xoff=3",
+            "--fit",
+            "0",
+            "--selection",
+            "a",
+            "--selection",
+            "b",
+            "--out",
+            "out.step",
+            "--issues-only",
+        ],
+        0,
+    );
+    assert_eq!(small["fit"]["selected"], 2, "{small}");
+    assert_eq!(small["fit"]["revision"], small["revision"]);
+    assert_eq!(small["fit"]["pairs"][0]["state"], "penetrating");
+    assert_eq!(small["exchange_checks"][0]["verified"], true);
+    let patched = run(
+        root,
+        &[
+            "eval",
+            "edit.iforge",
+            "--patch",
+            "extend a | move(16,0,0)",
+            "--fit",
+            "0",
+            "--issues-only",
+        ],
+        0,
+    );
+    assert_eq!(patched["fit"]["pair_counts"]["contact"], 1, "{patched}");
+    assert_eq!(patched["fit"]["pairs"], json!([]));
+    for invalid in ["NaN", "inf", "1e10"] {
+        run(
+            root,
+            &["eval", "edit.iforge", "--fit", invalid, "--out", "bad.step"],
+            2,
+        );
+    }
+    assert!(!root.join("bad.step").exists());
+    let partial = run(
+        root,
+        &[
+            "eval",
+            "edit.iforge",
+            "--set",
+            "xoff=3",
+            "--fit",
+            "0",
+            "--out",
+            "missing/bad.step",
+            "--issues-only",
+        ],
+        5,
+    );
+    assert_eq!(partial["error"]["code"], "E_EXPORT");
+    assert_eq!(partial["fit"]["pair_counts"]["penetrating"], 1, "{partial}");
+    let failed = run(
+        root,
+        &[
+            "eval",
+            "edit.iforge",
+            "--patch",
+            "extend a | cut(box(90,90,90))",
+            "--fit",
+            "0",
+        ],
+        3,
+    );
+    assert!(
+        failed.get("fit").is_none(),
+        "must not scan an earlier revision: {failed}"
+    );
+}
+
+#[test]
+fn failed_delivery_identifies_unverified_file_occurrences() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(
+        root.join("mixed.brep"),
+        include_bytes!("../../../../skills/fanshape/assets/studies/mixed-reference.brep"),
+    )
+    .unwrap();
+    let report = run(
+        root,
+        &[
+            "inspect",
+            "mixed.brep",
+            "--query",
+            r#"{"kind":"export"}"#,
+            "--issues-only",
+        ],
+        0,
+    );
+    let failure = &report["failures"][0];
+    assert_eq!(failure["member"], 2);
+    assert_eq!(failure["occurrence_hint"]["kind"], "shell");
+    assert_eq!(failure["occurrence_hint"]["verified"], false);
+    assert_eq!(failure["occurrence_hint"]["path"], json!([2]));
+    assert_eq!(report["verified"], false);
+}
+
+#[test]
+fn exact_quarter_turns_do_not_create_gaps_or_hide_real_ones() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let source = "param gap=0
+part panel=box(88,80,14,at=(0,220,7)) | rotate(x,90) | rotate(z,90) | move(76,0,0)
+part rail=box(22,112,278,at=(65,8,187))
+part cap=cyl(7,5)
+instance frame=place(rail)
+instance cover=place(panel)
+instance knob=place(cap,at=(92.5+gap,0,208),axis=y,angle=90)";
+    fs::write(root.join("bracket.iforge"), source).unwrap();
+    let fit = |value| {
+        run(
+            root,
+            &["eval", "bracket.iforge", "--set", value, "--fit", "0.5"],
+            0,
+        )["fit"]
+            .clone()
+    };
+    let seated = fit("gap=0");
+    assert_eq!(seated["pair_counts"], json!({"contact":2}));
+    assert_eq!(seated["group_count"], 1);
+    let tiny = fit("gap=0.0000005");
+    assert_eq!(tiny["pair_counts"], json!({"contact":1,"uncertain":1}));
+    assert_eq!(tiny["resolved"], false);
+    assert_eq!(tiny["group_count"], 2);
+    assert!((tiny["pairs"][1]["distance"].as_f64().unwrap() - 5e-7).abs() < 1e-10);
+    assert_eq!(
+        fit("gap=0.01")["pair_counts"],
+        json!({"contact":1,"separated":1})
+    );
+    assert_eq!(
+        fit("gap=-0.01")["pair_counts"],
+        json!({"contact":1,"penetrating":1})
+    );
+}
+
+#[test]
+fn fit_requires_exact_proximity_not_just_overlapping_bounds() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(
+        root.join("bearing.iforge"),
+        "part housing=pipe(8,5,10); part shaft=cyl(4,20)",
+    )
+    .unwrap();
+    let small = run(root, &["inspect", "bearing.iforge", "--fit", "0.5"], 0);
+    assert_eq!(small["group_count"], 2, "{small}");
+    assert_eq!(small["pairs"][0]["state"], "separated");
+    assert!((small["pairs"][0]["distance"].as_f64().unwrap() - 1.).abs() < 1e-6);
+    let wide = run(root, &["inspect", "bearing.iforge", "--fit", "1.1"], 0);
+    assert_eq!(wide["group_count"], 1);
+    assert_eq!(wide["pairs"], small["pairs"]);
+}
+
+#[test]
 fn compact_motion_keeps_contact_violations_unchecked_and_failed_samples_separate() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
@@ -566,4 +805,140 @@ fn study_steps_use_each_case_not_the_baseline_and_withhold_failed_cases() {
             .flatten()
             .any(|e| e.file_name().to_string_lossy().starts_with(".ifg-"))
     );
+}
+
+#[test]
+fn batch_png_settings_follow_requested_pngs_not_successes_or_exchange_files() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    fs::write(root.join("design.iforge"), "part block=box(14,24,34)").unwrap();
+    fs::write(
+        root.join("front.json"),
+        r#"{"labels":false,"background":[200,240,245]}"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("tilted view.json"),
+        r#"{"direction":[1,-2,1],"labels":false}"#,
+    )
+    .unwrap();
+    let read = |p: &str| fs::read(root.join(p)).unwrap();
+    let combined = run(
+        root,
+        &[
+            "eval",
+            "design.iforge",
+            "--size",
+            "180",
+            "--view",
+            "front,quad",
+            "--preview",
+            "@front.json",
+            "--preview",
+            "@tilted view.json",
+            "--out",
+            "a.png",
+            "--out",
+            "exact.step",
+            "--out",
+            "b.png",
+            "--fit",
+            "0.5",
+            "--issues-only",
+        ],
+        0,
+    );
+    assert_eq!(combined["exchange_checks"][0]["verified"], true);
+    assert_eq!(combined["mesh_quality"].as_array().unwrap().len(), 2);
+    assert_ne!(read("a.png"), read("b.png"));
+    for (out, view, style) in [
+        ("a.png", "front", "@front.json"),
+        ("b.png", "quad", "@tilted view.json"),
+    ] {
+        run(
+            root,
+            &[
+                "export",
+                "design.iforge",
+                "--size",
+                "180",
+                "--view",
+                view,
+                "--preview",
+                style,
+                "--out",
+                "single.png",
+            ],
+            0,
+        );
+        assert_eq!(read(out), read("single.png"));
+    }
+    run(
+        root,
+        &[
+            "export",
+            "design.iforge",
+            "--no-overwrite",
+            "--out",
+            "a.png",
+            "--out",
+            "last.png",
+            "--size",
+            "180",
+            "--preview",
+            "@front.json",
+            "--preview",
+            "@tilted view.json",
+        ],
+        5,
+    );
+    assert_eq!(read("last.png"), read("b.png"));
+    run(
+        root,
+        &[
+            "export",
+            "design.iforge",
+            "--size",
+            "180",
+            "--out",
+            "top.png",
+            "--out",
+            "front.png",
+            "--view",
+            "top,front",
+            "--preview",
+            "@front.json",
+        ],
+        0,
+    );
+    assert_eq!(read("front.png"), read("a.png"));
+    assert_ne!(read("top.png"), read("front.png"));
+    for bad in [
+        vec!["--view", "iso,front"],
+        vec!["--preview", "{}", "--preview", "@front.json"],
+        vec![
+            "--out",
+            "also.png",
+            "--view",
+            "iso,front",
+            "--preview",
+            "{}",
+            "--preview",
+            "@tilted view.json",
+        ],
+        vec!["--out", "also.png", "--view", "front,bad"],
+        vec![
+            "--out",
+            "also.png",
+            "--view",
+            "front,top",
+            "--mode",
+            "layout",
+        ],
+    ] {
+        let mut args = vec!["eval", "design.iforge", "--out", "bad.png"];
+        args.extend(bad);
+        run(root, &args, 2);
+        assert!(!root.join("bad.png").exists() && !root.join("also.png").exists());
+    }
 }

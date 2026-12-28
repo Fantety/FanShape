@@ -225,7 +225,15 @@ fn exact<K: Kernel>(
         }
         Err(e) => {
             budget_only &= e.code == "E_BUDGET";
-            failures.push(json!({"member":member,"error":e}));
+            let mut row = json!({"member":member,"error":e});
+            // The transfer itself can reorder occurrences. Never substitute
+            // the nth design name. Reuse this file's catalog, without another
+            // transfer, validation attempt or a dependency on the design.
+            if let Ok(item) = k.reference_member(&catalog, member) {
+                row["occurrence_hint"] = json!({"name":item.name,"path":item.path,
+                    "kind":item.kind,"bbox":item.bbox,"verified":false});
+            }
+            failures.push(row);
         }
     })?;
     report["members"] = json!(members);

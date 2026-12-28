@@ -1,5 +1,15 @@
 # Compare the model with the references
 
+For multiple angles of the same exact model, render **one build**, not separate CLI calls:
+
+```powershell
+fanshape eval fixture.iforge --out hero.png --out fixture.step --out side.png --view iso,right --issues-only --json
+fanshape export fixture.iforge --out full.png --out interior.png --preview '@full.json' --preview '@interior.json' --issues-only --json
+```
+
+A single view or preview style applies to all PNGs. Otherwise supply exactly one setting per PNG, in `--out` PNG order, even if a file fails. For custom directions omit `--view` or use `quad` in that slot. A preview file is a complete object, not a patch. Use at most 16 outputs in total. Layout mode supports shared settings only.
+
+
 For reconstruction, actually look at the images. Render the closest useful match to the principal view and at least one complementary view that exposes depth, the reverse side or a hidden interface. Prefer a side view over a second nearly identical three-quarter view. A missing reference or a host unable to read images means that comparison is **unverified**, not passed. Continue independent measurements where possible.
 
 `direction` points from the scene to the observer. Match the reference landmarks, not a presumed front. Use a separate output per view; for example, with the [fixture](../../assets/examples/fixture.iforge) in your project:

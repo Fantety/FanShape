@@ -408,7 +408,14 @@ void dispatch(Reply *res, Operation op, const Shape *const *input, size_t n,
     gp_Trsf t;
     if (op == Operation::move)
       t.SetTranslation(gp_Vec(v(0), v(1), v(2)));
-    else if (op == Operation::rotate)
+    else if (op == Operation::rotate && count == 13) {
+      // Explicit Cartesian quarter turn (axis, radians, U, V, N). Avoid a
+      // quaternion round-trip moving coincident planes a few ulps apart.
+      t.SetValues(v(4), v(7), v(10), 0, v(5), v(8), v(11), 0, v(6), v(9),
+                  v(12), 0);
+      check(!t.IsNegative() && t.ScaleFactor() == 1., Status::Feature,
+            "invalid cardinal rotation");
+    } else if (op == Operation::rotate)
       t.SetRotation(gp_Ax1(gp::Origin(), axis(0)), v(3));
     else
       t.SetMirror(gp_Ax2(gp::Origin(), axis(0)));

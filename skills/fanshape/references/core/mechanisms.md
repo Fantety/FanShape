@@ -4,7 +4,7 @@ Use this workflow for closed chains, grippers, adjustable jigs, steering, foldin
 
 ## Deliver a series in one run
 
-For a complete small example start with [the two-pad study](../../SKILL.md). In a clean project run `fanshape inspect model.iforge --query '@study.json' --steps . --receipt checks.json --table motion.csv --issues-only --json`. For diagnosis omit `--steps` until ready to publish. The CLI rebuilds each case independently from the one base, measures it, and writes its STEP from that same candidate. It reads the actual bytes back, not a mesh or the base. No change to the saved input. `--steps` implies `--require-pass`. Use new file names and an existing output directory. IDs become `<id>.step` (ASCII letters, digits, hyphen and underscore, case-insensitively unique, no Windows device names). An existing target fails preflight. A failed or incomplete case is withheld; passing cases can still publish. Check `exchange_checks[].published` as well as `verified`. A verified summary is not material equivalence.
+For a complete small example start with [the two-pad study](#quick-path-for-fully-dimensioned-geometry). In a clean project run `fanshape inspect model.iforge --query '@study.json' --steps . --receipt checks.json --table motion.csv --issues-only --json`. For diagnosis omit `--steps` until ready to publish. The CLI rebuilds each case independently from the one base, measures it, and writes its STEP from that same candidate. It reads the actual bytes back, not a mesh or the base. No change to the saved input. `--steps` implies `--require-pass`. Use new file names and an existing output directory. IDs become `<id>.step` (ASCII letters, digits, hyphen and underscore, case-insensitively unique, no Windows device names). An existing target fails preflight. A failed or incomplete case is withheld; passing cases can still publish. Check `exchange_checks[].published` as well as `verified`. A verified summary is not material equivalence.
 
 `"rigid":["*"]` expands to all visible solids, with the same 64-member and 512-decision budgets. Split studies when necessary; state the combined coverage. `check_count`/`passed` count decisions, `exchange_count`/`exchange_passed` count STEP targets. With a new receipt, the issues view suppresses uneventful cases; `completed_scans` sums pair counts **only for complete interference scans**. A failed scan must still be investigated. `--require-pass` also works with `trial`, `acceptance` and `export` checks. Exit 6 is a negative or incomplete report, not a parser error. Exit 5 means a file failed; inspect the receipt, `failures` and `evidence_failures` and retry only missing outputs in a fresh location. A gate is not a tolerance or a solver constraint.
 
@@ -64,3 +64,40 @@ part bracket=fuse_rows(rib,stations)
 A template has 1 to 12 positional numeric arguments (scalars, pairs or triples). It expands to registered geometry, not an arbitrary program. Use pure `let` functions only for math. No nested templates, recursion, external files, solved-pose feedback or assembly declarations inside a template. `fuse_rows` expands 1 to 64 explicit argument lists to ordered additions. Every step must yield a valid connected solid. Check a failing one-based row and its source line; never drop it silently. Inspect the declaration with `kind=source`, its inputs with `kind=dependencies`, and rebuild with changed parameters.
 
 External analysis can still be appropriate for load models, optimization or reports. Do not let a script become the only editable source, silently redraw requested parts, bake every body into a ground constraint, or claim an external estimate is an exact CAD check.
+
+## Quick path for fully dimensioned geometry
+
+**Start with the source and query. Do not preload reference pages.** For missing signatures only: `spec --op 'cut,place,place_array'` (optional `--json`). Use the index below for other work.
+
+1. Locate the CLI as described in [the entry guide](../../SKILL.md).
+2. Write `model.iforge`, `study.json`, `view.json` directly in a clean project. Keep geometry local and vary **placement**, not construction, for rigid motion. No per-pose scripts needed.
+
+```text
+param travel=4
+let pitch=20+travel
+part pad=box(12,16,6) | hole(d=5,at=[(0,0)])
+instance pads=place_array(pad,[(0,0,0),(pitch,0,0)],fixed=true)
+```
+
+- `box(w,l,h)`, `cyl(r,h)`, `pipe(ro,ri,h)` centered; `at=(x,y,z)` center **or** `z0` bottom, not both. Keep parts centered in local space. Put world offsets in `place` **once**, not also in `move`. One connected solid per part. `| cut(tool)` / `| add(tool)`, `| rotate(axis=x,angle=90)` about origin then `| move(dx,dy,dz)`. Through cuts may extend past surfaces. `grid(nx,ny,dx,dy)` uses total spans. `sin(a)` / `cos(a)` use degrees. Numeric helper `let f(a)=...`; geometry `template rib(t)=box(t,10,4)`.
+- `instance a=place(pad,at=(10,20,0),axis=z,angle=45)` rotates then translates. `mate fix=ground(a)` locks a prescribed pose. Array members are `pads_1`, `pads_2` etc. For a parameter-driven series, keep local parts fixed, derive only placements from inputs. These are discrete snapshots, not a solved linkage. For joint solving, see the index; inspect `coverage` and residuals. No clash does not prove engagement.
+
+Save above as `model.iforge` and this as `study.json` (adapt ids and inputs):
+
+```json
+{"kind":"study","cases":[{"id":"low","set":{"travel":2}},{"id":"high","set":{"travel":8}}],"rigid":["*"],"interference":true,"checks":[{"id":"gap","type":"distance_range","a":"pads_1","b":"pads_2","range":[9.99,16.01]}],"measurements":[{"id":"spacing","type":"point_distance","a":"pads_1","b":"pads_2"}]}
+```
+
+`view.json`: `{"colors":{"def:pad":[80,120,170],"pads_2":[210,120,60]},"labels":false}`. For a custom camera add `"direction":[1,-2,2]` and **omit** `--view`. Distinguish an input value from a number of frames. When ambiguous, state the interpretation; use the requested pose(s), not a new parameter sweep.
+
+3. Run **one** batch for all requested poses, then render the requested preview. Substitute actual names and values. No separate `eval` or `inspect` per STEP. Each invocation is independent.
+
+```powershell
+& $cli inspect model.iforge --query '@study.json' --steps . --receipt checks.json --table motion.csv --issues-only --json
+& $cli eval model.iforge --set travel=8 --out preview.png --view iso --size 1024 --preview '@view.json' --no-overwrite --issues-only --json
+```
+
+- `--steps DIR` needs an existing directory, new paths and unique portable case ids. Each passing case writes `<id>.step` after actual readback (validity, count, volume, position, size). Implies `--require-pass`: 6 = check failed/incomplete, 5 = output failure. Check warnings, `gate_passed`, `exchange_passed`, paths. For drafts omit `--steps`. Never deliver `--skip-verify` results. For stronger evidence use `--against` with material and interface checks.
+- `checks`: `distance_range` measures minimum surface distance, including axis/bore clearances. Use realistic inclusive limits. `measurements`: omit ranges. `point_distance` uses local `pa,pb` (default origins). `projected_displacement` with `"da":[1,0,0]` gives signed B−A along A's X. `signed_angle` uses local `da,db` and `normal` in A coordinates, e.g. `"da":[1,0,0],"db":[1,0,0],"normal":[0,0,1]`. Anchor world readings to a fixed instance with world axes and known origin.
+- `rigid:["*"]` compares **all** visible local definitions to the baseline (≤64); use a separate baseline for intentional dimension changes. ≤16 cases, ≤512 total checks + observations. `interference:true` covers all visible pairs (≤256 overlapping bounds per case); inspect contacts. Discrete samples never prove continuous clearance.
+- **The receipt is the complete machine evidence.** Read only the short output and `motion.csv` for a passing run. Columns include `set.*`, `measured.*`, `check.*`, and when requested, `solids`, `rigid.required/passed`, `scan.complete/pairs/excluded/candidates/separated/min_candidate_mm`. Blanks are not zeros. The candidate minimum is not a global minimum. No extra summary script or second file check needed. For another run use new CSV, JSON and output paths.
