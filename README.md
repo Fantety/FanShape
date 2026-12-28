@@ -20,7 +20,7 @@
 
 ## Downloads
 
-The **v0.4.0 offline Skill** includes the CLI, native runtime and examples. No CAD application is required. [Release notes](docs/releases/v0.4.0.md) · [Latest published packages](https://github.com/Fantety/FanShape/releases/latest). The direct links below become available when v0.4.0 is published.
+The **v0.4.0 offline Skill** includes the CLI, native runtime and examples. No CAD application is required. [Release notes](docs/releases/v0.4.0.md) · [Latest published packages](https://github.com/Fantety/FanShape/releases/latest).
 
 [Windows x64 (ZIP)](https://github.com/Fantety/FanShape/releases/download/v0.4.0/FanShape-0.4.0-windows-x64-skill.zip) · [Linux x64 (glibc, tar.gz)](https://github.com/Fantety/FanShape/releases/download/v0.4.0/FanShape-0.4.0-linux-x64-skill.tar.gz) · [macOS Apple Silicon (tar.gz)](https://github.com/Fantety/FanShape/releases/download/v0.4.0/FanShape-0.4.0-macos-arm64-skill.tar.gz) · [macOS Intel (tar.gz)](https://github.com/Fantety/FanShape/releases/download/v0.4.0/FanShape-0.4.0-macos-x64-skill.tar.gz)
 

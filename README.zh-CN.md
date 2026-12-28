@@ -20,7 +20,7 @@
 
 ## 下载
 
-**v0.4.0 离线 Skill** 自带命令行程序、运行库和示例，无需安装其他 CAD 软件。见[更新说明](docs/releases/v0.4.0.md)。下方直链在 v0.4.0 发布后生效，发布前可下载[已发布的正式版](https://github.com/Fantety/FanShape/releases/latest)。
+**v0.4.0 离线 Skill** 自带命令行程序、运行库和示例，无需安装其他 CAD 软件。见[更新说明](docs/releases/v0.4.0.md)。
 
 [Windows x64 (ZIP)](https://github.com/Fantety/FanShape/releases/download/v0.4.0/FanShape-0.4.0-windows-x64-skill.zip) · [Linux x64 (glibc, tar.gz)](https://github.com/Fantety/FanShape/releases/download/v0.4.0/FanShape-0.4.0-linux-x64-skill.tar.gz) · [macOS Apple Silicon (tar.gz)](https://github.com/Fantety/FanShape/releases/download/v0.4.0/FanShape-0.4.0-macos-arm64-skill.tar.gz) · [macOS Intel (tar.gz)](https://github.com/Fantety/FanShape/releases/download/v0.4.0/FanShape-0.4.0-macos-x64-skill.tar.gz)
 
