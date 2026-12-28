@@ -22,6 +22,8 @@ mod agent;
 mod assets;
 #[path = "workflow/cad_pipeline.rs"]
 mod cad_pipeline;
+#[path = "workflow/design.rs"]
+mod design;
 #[path = "workflow/export.rs"]
 mod export;
 #[path = "workflow/patch.rs"]

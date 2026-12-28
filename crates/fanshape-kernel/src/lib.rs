@@ -254,6 +254,13 @@ pub enum Segment {
     Spline(Box<Spline>),
     Line(Point3),
     Arc(Point3, Point3),
+    /// Local XY circle specified by design dimensions, not fitted through three points.
+    CircularArc {
+        center: Point2,
+        radius: f64,
+        start: f64,
+        sweep: f64,
+    },
     /// Local XY ellipse, major axis angle and signed parametric interval in radians.
     Ellipse {
         center: Point2,

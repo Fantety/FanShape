@@ -26,7 +26,7 @@ CLI 发现更新时通过 JSON 的 `update_available` 或文本模式的 stderr 
 | 大型 CAD 浏览 | `inspect STEP --query` 使用 `tree/node/reference/batch`；`preview STEP/STP/BREP --out` 可用 `--cad-cache`，`--show-partial` 仅作残面诊断，`inspect --member-timeout-ms` 超时须报告 `indeterminate`，不验收。见[工作流](Agent.md#大型装配浏览与预览) |
 | 局部检查 | 读项目文件、`inspect SOURCE --query`、`lint` |
 | 机构建模与检查 | [模板、双侧闭环和测量](../skills/fanshape/references/core/mechanisms.md)，从 `assembly` 与 `motion` 区分测量、干涉和未检查样本 |
-| 批量验收 | `inspect SOURCE --query` 传 `kind=acceptance`，对保存的候选逐一复查 |
+| 批量验收 | `inspect SOURCE --query` 传 `kind=acceptance`；`eval --checks @文件 --require-pass --json` 在同一精确构建交付前复查接触链、滑动配合和工作空间，见[实跑与反例](Agent.md#接触链工作空间和发布条件) |
 | 多工况 | `inspect SOURCE --query` 传 `kind=study`，核查工况、连接点、固定构造及全体干涉；`coverage` 核对机构范围；`--steps DIR` 逐工况核验后交付 STEP，`--table` 保留每工况实际读数、刚性及干涉覆盖 |
 | 自动化留证 | `--receipt 新文件.json --issues-only --json`，验收、试算、研究或交换核验可用 `--require-pass`，未达标退出 6；见[完整留证](Agent.md#完整留证和批量交付) |
 | 参数试算 | `inspect SOURCE --query` 传 `kind=trial`；选定后从原文件 `--set` 另存 |

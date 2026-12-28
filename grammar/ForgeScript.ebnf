@@ -56,7 +56,10 @@ comment     = "#", { ? any UTF-8 character except LF ? } ;
 sketch_op   = "sketch" | "pt" | "segment" | "sarc" | "scircle" | "region"
               | "sellipse" | "selliptic_arc"
               | "project" | "project_boundary" | "project_edge" ;
-section_op  = "ellipse" | "datum" | "datum_relative" | "datum_align" | "datum_plane" | "datum_axis" | "datum_child"
+(* wrap(disks, [offset], [wall]): 2..64 (x,y,radius) triples in convex
+   perimeter order. Analytic outer tangents and arcs; wall extends outward
+   from the offset loop. No crossing, implicit sorting or hidden disks. *)
+section_op  = "ellipse" | "wrap" | "datum" | "datum_relative" | "datum_align" | "datum_plane" | "datum_axis" | "datum_child"
               | "section" | "station" | "path" | "sweep" | "loft" | "surface" ;
 shell_op    = "shell" | "faces" ;
 lighten_op  = "lighten" | "keepout" ;

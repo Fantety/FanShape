@@ -140,11 +140,19 @@ impl<K: Kernel> Engine<K> {
         })
     }
 
-    pub(crate) fn acceptance_report(&self, checks: &[AcceptanceCheck]) -> Result<Json> {
-        let plan = Inspection::new(checks)?;
-        Ok(plan.report(&self.measure_pairs(&plan.pairs), |name| {
+    pub(crate) fn acceptance_report(
+        &self,
+        checks: &[AcceptanceCheck],
+        keepouts: &[super::Keepout],
+    ) -> Result<Json> {
+        let plan = Inspection::with_keepouts(checks, keepouts)?;
+        let mut report = plan.report(&self.measure_pairs(&plan.pairs), |name| {
             self.world_frame(name)
-        }))
+        });
+        if !keepouts.is_empty() {
+            self.check_keepouts(keepouts, &mut report)?;
+        }
+        Ok(report)
     }
     pub(crate) fn world_frame(&self, name: &str) -> Option<Frame> {
         let assembly = self.assembly.as_ref()?;
@@ -156,6 +164,16 @@ impl<K: Kernel> Engine<K> {
 }
 
 impl<'a> Inspection<'a> {
+    pub(crate) fn with_keepouts(
+        checks: &'a [AcceptanceCheck],
+        keepouts: &[super::Keepout],
+    ) -> Result<Self> {
+        if keepouts.is_empty() {
+            return Self::new(checks);
+        }
+        super::keepout::validate(checks, keepouts)?;
+        Self::make(checks, true)
+    }
     pub fn new(checks: &'a [AcceptanceCheck]) -> Result<Self> {
         Self::make(checks, false)
     }

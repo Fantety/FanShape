@@ -13,8 +13,8 @@ Set `$cli` relative to this Skill: offline `bin/fanshape.exe` (Unix: `bin/fansha
 
 When asked to model a device without dimensions, deliver an editable concept now. State plausible scale and assumptions; ask only for blocking inputs. **Start writing the actual design, not scratch experiments, broad spec dumps or a second generator.** **Before the first draft:** use this page and the CLI probe above. Do not enumerate the installation, load the reference index, sample the gallery or read whole topics. If needed, batch only missing signatures in one call: `spec --op 'slot,cone,fillet'`. Open a specific reference later only for an unresolved operation, a design requirement or an error.
 
-- Trace action from input through transmission to output and workpiece; also trace support back to the frame. Include the links, not just end shapes under a cover. Share axis, seating plane, reach and envelope parameters. Derive both sides of each interface. Cut real passages; keep moving parts distinct. Check end position, access and withdrawal.
-- Build the whole silhouette with functioning interfaces first. Show how parts mount. Add characteristic profiles, controls, repeated details, edge treatments and coherent colors. Defer expensive decorative threads, helical cuts and hidden internals unless needed; never drop requested geometry. Do not mistake isolated primitives or a glued solid for a mechanism.
+1. **Design from the work interface outward.** Choose a real architecture. Before drawing, name the input -> coupling/transmission -> output -> load, and how reaction loads return through guides/bearings to the frame. Derive both sides from shared axes, seats and stroke. Model each essential link, including hidden ones. A solid cover, an axle ending against a solid block, a floating clamp or a handle with no working connection is not a solution. Cut actual bores and cavities; show retention, adjustment, mounting and room to operate.
+2. **Design the product, not just its envelope.** Give the frame a load-shaped profile, a relieved web or ribs. Turn stepped hubs with shoulders, vary sections, soften exposed transitions. Where applicable, design the operating face as a unit: recess, bezel, through-mounted controls, readable indicators. Relate the outer silhouette to the working axes and leave real material for fasteners. Repeat a few radii and a restrained finish palette. Keep movers separate. Defer decorative helices, not the mechanism. Never drop requested geometry.
 
 ```text
 param shaft_r=6
@@ -26,15 +26,25 @@ instance spindle=place(axle)
 mate pose=ground(spindle)
 ```
 
-`box(w,l,h)`, `cyl(r,h)`, `pipe(ro,ri,h)`, `cone(r1,r2,h)` centered on Z; `at=(x,y,z)` center **or** `z0` bottom. One connected solid per `part`. `| cut(tool)` / `| add(tool)`; `| fillet(vertical,2)`; `| hole(d=5,at=[(0,0)])`. `| rotate(axis=x,angle=90)` around origin then `| move(dx,dy,dz)`. Degrees. For repeated geometry `template tab(w)=box(w,6,4)`. Use distinct definition and instance names. If using instances, place every part, e.g. `instance a=place(tab_part,at=(0,8,0),axis=z,angle=30)`. Do not double the offsets. Grounding fixes a snapshot, not a joint.
+`box(w,l,h)`, `cyl(r,h)`, `pipe(ro,ri,h)`, `cone(r1,r2,h)` centered on Z; `at=(x,y,z)` center **or** `z0` bottom. One connected solid per `part`. `| cut(tool)` / `| add(tool)`; `| fillet(vertical,2)` rounds XY corners (XZ panel: `edges(type=line,axis=y)`); `| hole(d=5,at=[(0,0)])`. `| rotate(axis=x,angle=90)` around origin then `| move(dx,dy,dz)`. Degrees. For repeated geometry `template tab(w)=box(w,6,4)`. Use distinct definition and instance names. If using instances, place every part, e.g. `instance a=place(tab_part,at=(0,8,0),axis=z,angle=30)`. Do not double the offsets. Grounding fixes a snapshot, not a joint.
 
-For a static assembly run **once** with the outputs together. For multiple angles use a single build as below, not a shell loop. Use new paths. Optional `--preview '@view.json'` e.g. `{"colors":{"def:sleeve":[64,115,154],"spindle":[188,145,75]},"labels":false}`.
+Fast shapes: `revolve(polygon([(6,0),(20,0),(20,4),(10,4),(10,12),(6,12)]))` uses (radius,height); drill this flange from its flat side `| hole(d=4,at=radial(6,15),face=bottom)`. `let pads=[(0,0,12),(72,0,23)]` then `extrude(wrap(pads),6)` gives a tapered link. `extrude(wrap(pads,wall=3),14)` gives a closed belt touching both unequal wheels. Reuse `wrap(pads,offset=7,wall=2)` for a hollow guard. Wall grows outward. Extrusion starts at `z0=0` by default, unlike a centered box. Use 2..64 exposed (x,y,r) disks in convex order. No repeated start.
 
-```powershell
-& $cli eval model.iforge --fit 0.5 --out model.step --out preview.png --out side.png --view iso,right --receipt checks.json --issues-only --json
+**Write `interfaces.json` with the design.** Include the work itself: reserve space for a representative workpiece, tool, connector or service operation. If absent from the model use `keepouts` below. If modeled, check its actual engagement at both ends and clearance to nearby movers. Never count a clearance as a grip. Trace contact through seated parts, bound sliding gaps on both sides. Adapt names, world centers and sizes to this design:
+
+```json
+{"kind":"acceptance","checks":[{"id":"drive","type":"contact_chain","parts":["shaft","driver","belt","wheel","hub"]},{"id":"running","type":"distance_range","a":"shaft","b":"bush","range":[0.09,0.11]}],"keepouts":[{"id":"work","center":[0,0,60],"shape":{"cylinder":{"axis":"z","radius":20,"height":30}},"minimum":1}]}
 ```
 
-Name one view per PNG (skip other formats), or share one. For different custom cameras repeat `--preview` once per PNG instead of naming views. Keep `--issues-only --json` on subsequent runs, including preview exports. Inspect the saved full receipt only for a specific missing detail. Review `fit.pairs` (penetration/uncertainty), `fit.resolved` and disconnected `fit.groups`. Gap is a grouping radius in mm, not clearance. Fix unintended collisions, missing mounts and broken links; inspect the image. Recheck edits. Fit is diagnostic, **not** a publication gate. Readback `verified` + `published` checks exchange summaries only. Never deliver `--skip-verify`. Use `--against` for stronger checks; separate findings from unverified function.
+Keepouts are temporary solids checked against **all** visible bodies, never exported. Also `"shape":{"box":[40,20,15]}`. Reserve the free portion, not a clamped end. Check actual work height, tool access and removal separately. A chain checks adjacent pairs only. Do not turn required grip into a clearance test. Contact anywhere does not prove the right face, torque or travel. Inspect the working region and a second view with covers hidden. `view.json` example: `{"direction":[1,-2,1],"colors":{"def:sleeve":[64,115,154],"spindle":[188,145,75]},"labels":false}`. Use `"hide":["cover"]` in the second file. Use new paths and **one build**:
+
+```powershell
+& $cli eval model.iforge --checks '@interfaces.json' --require-pass --fit 0.5 --out model.step --out product.png --out inside.png --preview '@view.json' --preview '@inside.json' --receipt evidence.json --issues-only --json
+```
+
+Omit `--checks` and `--require-pass` only when no interface or free-space requirement applies. For drafts omit `--require-pass` to see images despite violations. With it, non-pass blocks design outputs (exit 6); fix the design and rerun, never weaken a check for a pass. Instead of custom cameras, use `--view iso,right` (PNG order) with one style. Keep `--issues-only --json`. Review `acceptance`, `fit.pairs` (penetration/uncertainty), `fit.resolved`, disconnected `fit.groups` and pictures. **One group only means proximity** within the grouping radius. Fit is diagnostic, not a gate. Recheck after edits. Readback `verified` + `published` checks exchange summaries only. Never deliver `--skip-verify`. Use `--against` for stronger checks; separate findings from unverified function.
+
+After the draft, if needed: [complete drive and negative tests](references/core/modeling.md#design-a-working-module).
 
 ## Dimensioned or moving designs
 

@@ -1,0 +1,25 @@
+{"kind":"acceptance","checks":[
+  {"id":"drive","type":"contact_chain","parts":["rotor","pinion","belt","pulley","spindle","flange","cap","spindle"]},
+  {"id":"input_retention","type":"contact_chain","parts":["rotor","nut","pinion"]},
+  {"id":"output_retention","type":"contact_chain","parts":["pulley","keeper","spindle","collar","bearings_2","frame_plate","bearings_1"]},
+  {"id":"thrust_seat","type":"contact_chain","parts":["bearings_1","thrust","spindle"]},
+  {"id":"base","type":"contact_chain","parts":["motor","frame_plate","bed","pads_under_1_1"]},
+  {"id":"mount_2","type":"contact_chain","parts":["frame_plate","hold_down_2","anchors_in_2","bed"]},
+  {"id":"mount_1","type":"contact_chain","parts":["frame_plate","hold_down_1","anchors_in_1","bed"]},
+  {"id":"clamp","type":"contact_chain","parts":["frame_plate","motor_mount_1","motor"]},
+  {"id":"cover","type":"contact_chain","parts":["frame_plate","housing","gasket","lid","screws_1","frame_plate"]},
+  {"id":"bearing_1","type":"distance_range","a":"spindle","b":"bearings_1","range":[0.09,0.11]},
+  {"id":"brace_1","type":"contact_chain","parts":["frame_plate","braces_1","bed"]},
+  {"id":"bearing_2","type":"distance_range","a":"spindle","b":"bearings_2","range":[0.09,0.11]},
+  {"id":"brace_2","type":"contact_chain","parts":["frame_plate","braces_2","bed"]},
+  {"id":"motor_socket","type":"distance_range","a":"motor","b":"rotor","range":[0.09,0.11]},
+  {"id":"guard_radial","type":"distance_range","a":"belt","b":"housing","range":[8,9]},
+  {"id":"guard_front","type":"distance_range","a":"belt","b":"lid","range":[10.99,11.01]},
+  {"id":"rotor_end","type":"distance_range","a":"rotor","b":"lid","range":[0.99,1.01]},
+  {"id":"spindle_passage","type":"distance_range","a":"spindle","b":"lid","range":[7.99,8.01]},
+  {"id":"flange_back","type":"distance_range","a":"flange","b":"lid","range":[3,6.1]},
+  {"id":"shaft_centers","type":"axis_offset","a":"rotor","b":"spindle","da":[0,0,1],"range":[110,145]},
+  {"id":"shaft_alignment","type":"axis_angle","a":"rotor","b":"spindle","da":[0,0,1],"db":[0,0,1],"range":[0,0.01]}
+],"keepouts":[
+  {"id":"anchor_access","center":[-38,-49,12],"shape":{"cylinder":{"axis":"z","radius":4,"height":32}},"minimum":0.5}
+]}

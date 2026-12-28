@@ -348,7 +348,10 @@ pub enum Query {
     Lighten {},
     Export(ExportCheck),
     Acceptance {
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
         checks: Vec<crate::AcceptanceCheck>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        keepouts: Vec<crate::Keepout>,
     },
     Study {
         cases: Vec<TrialCandidate>,
@@ -498,13 +501,14 @@ impl Query {
             }
         }
         // Keep the original shorthand for parameterless geometry queries.
-        let value = match value {
+        let mut value = match value {
             Json::String(kind) => json!({"kind":kind}),
             ref v if has_null(v) => {
                 return Err(invalid("omit unused query fields instead of null"));
             }
             other => other,
         };
+        crate::acceptance::expand_chains(&mut value)?;
         let query = serde_json::from_value(value).map_err(|e| invalid(e.to_string()))?;
         match query {
             Self::Sketch {

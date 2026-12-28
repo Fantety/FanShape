@@ -16,6 +16,7 @@
 #include <BRepBuilderAPI_MakeWire.hxx>
 #include <BRepBuilderAPI_Transform.hxx>
 #include <BRepCheck_Analyzer.hxx>
+#include <BRepClass_FaceClassifier.hxx>
 #include <BRepExtrema_DistShapeShape.hxx>
 #include <BRepFilletAPI_MakeChamfer.hxx>
 #include <BRepFilletAPI_MakeFillet.hxx>
@@ -161,6 +162,62 @@ void requireBoolean(const BRepAlgoAPI_Algo &op, Shape *result) {
   throw BridgeError(Status::Boolean, messages.str());
 }
 
+// Extrema may pick a trim vertex a few ulps from a coincident cylinder.
+// Do not round a positive gap to zero. Require the SAME supporting cylinder
+// (exact cardinal axis, transverse coordinates and radius), plus a point
+// strictly inside BOTH trimmed faces. Failure leaves the original distance.
+static bool sharedCylinder(const TopoDS_Shape &left, const TopoDS_Shape &right,
+                           double gap, const Policy &policy, gp_Pnt &witness) {
+  if (!(gap > 0. && gap <= policy.length))
+    return false;
+  auto coincident = [](const gp_Cylinder &a, const gp_Cylinder &b) {
+    if (a.Radius() != b.Radius())
+      return false;
+    int transverse = 0;
+    for (int i = 1; i <= 3; ++i) {
+      if (a.Axis().Direction().Coord(i) == 0. &&
+          b.Axis().Direction().Coord(i) == 0. &&
+          a.Location().Coord(i) == b.Location().Coord(i))
+        ++transverse;
+    }
+    return transverse == 2;
+  };
+  auto sample = [&](const TopoDS_Face &face, const TopoDS_Face &other) {
+    double u0, u1, v0, v1;
+    BRepTools::UVBounds(face, u0, u1, v0, v1);
+    BRepAdaptor_Surface surface(face);
+    const auto p = surface.Value((u0 + u1) * .5, (v0 + v1) * .5);
+    if (BRepClass_FaceClassifier(face, p, policy.length).State() != TopAbs_IN ||
+        BRepClass_FaceClassifier(other, p, policy.length).State() != TopAbs_IN)
+      return false;
+    witness = p;
+    return true;
+  };
+  try {
+    int budget = 4096;
+    for (TopExp_Explorer a(left, TopAbs_FACE); a.More(); a.Next()) {
+      if (--budget < 0)
+        return false;
+      const auto &f = TopoDS::Face(a.Current());
+      const BRepAdaptor_Surface x(f);
+      if (x.GetType() != GeomAbs_Cylinder)
+        continue;
+      for (TopExp_Explorer b(right, TopAbs_FACE); b.More(); b.Next()) {
+        if (--budget < 0)
+          return false;
+        const auto &g = TopoDS::Face(b.Current());
+        const BRepAdaptor_Surface y(g);
+        if (y.GetType() == GeomAbs_Cylinder && coincident(x.Cylinder(), y.Cylinder()) &&
+            (sample(f, g) || sample(g, f)))
+          return true;
+      }
+    }
+  } catch (const Standard_Failure &) {
+    // Optional evidence only. Keep unresolved results unresolved.
+  }
+  return false;
+}
+
 void dispatch(Reply *res, Operation op, const Shape *const *input, size_t n,
               const double *values, size_t count, const char *path,
               unsigned tag, const Policy &policy, bool detailed) {
@@ -245,6 +302,24 @@ void dispatch(Reply *res, Operation op, const Shape *const *input, size_t n,
     gp_Pnt start = point(0), last = start;
     for (size_t i = 3; i < count;) {
       const auto kind = v(i++);
+      if (conics && kind == 4.) {
+        // Preserve the design axis and radius shared with the mating cylinder.
+        // A three-point refit can separate coincident surfaces by several ulps.
+        const gp_Pnt center(v(i), v(i + 1), 0.);
+        const double radius = v(i + 2), first = v(i + 3), sweep = v(i + 4);
+        i += 5;
+        check(radius > policy.fuzzy && sweep > 0 && sweep < 2 * std::acos(-1.),
+              "invalid circular interval");
+        const gp_Circ circle(gp_Ax2(center, gp::DZ()), radius);
+        check(last.Distance(ElCLib::Value(first, circle)) <= policy.length,
+              "disconnected circular segment");
+        BRepBuilderAPI_MakeEdge edge(circle, first, first + sweep);
+        check(edge.IsDone(), "invalid circular edge");
+        wire.Add(edge.Edge());
+        check(wire.IsDone(), "disconnected circular arc");
+        last = ElCLib::Value(first + sweep, circle);
+        continue;
+      }
       if (conics && kind == 2.) {
         // Increasing OCCT parameters with a flipped normal preserve clockwise
         // traversal, even for major arcs and arcs crossing the periodic seam.
@@ -537,8 +612,12 @@ void dispatch(Reply *res, Operation op, const Shape *const *input, size_t n,
               if (!distance.IsDone())
                 continue;
               const auto common = overlayQuery(Operation::overlap, a, b, {}, policy, true);
-              if (common.size() == 2)
-                rows[i] = {distance.Value(), common[0], common[1]};
+              if (common.size() == 2) {
+                gp_Pnt witness;
+                const double gap = distance.Value();
+                rows[i] = {sharedCylinder(a, b, gap, policy, witness) ? 0. : gap,
+                           common[0], common[1]};
+              }
             } else if (op == Operation::symmetry_many) {
               Data matrix(settings.begin() + 12 * i, settings.begin() + 12 * (i + 1));
               matrix.push_back(0.);
@@ -679,10 +758,14 @@ void dispatch(Reply *res, Operation op, const Shape *const *input, size_t n,
   } else if (op == Operation::distance || op == Operation::closest) {
     BRepExtrema_DistShapeShape d(shape(0).body, shape(1).body);
     check(d.IsDone(), "distance failed");
-    data = {d.Value()};
+    gp_Pnt witness;
+    const bool shared = sharedCylinder(shape(0).body, shape(1).body, d.Value(),
+                                       policy, witness);
+    data = {shared ? 0. : d.Value()};
     if (op == Operation::closest) {
       check(d.NbSolution() > 0, Status::Measurement, "no distance witness");
-      const auto &a = d.PointOnShape1(1), &b = d.PointOnShape2(1);
+      const auto &a = shared ? witness : d.PointOnShape1(1);
+      const auto &b = shared ? witness : d.PointOnShape2(1);
       data.insert(data.end(), {a.X(), a.Y(), a.Z(), b.X(), b.Y(), b.Z()});
     }
   } else if (op == Operation::section) {

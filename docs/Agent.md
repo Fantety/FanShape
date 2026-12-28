@@ -165,10 +165,32 @@ fanshape eval examples/fixture.iforge --set lift=6 --save lifted.iforge --no-ove
 fanshape inspect lifted.iforge --query '{"kind":"acceptance","checks":[{"id":"seat","type":"contact","a":"base","b":"pin_a"},{"id":"lifted_gap","type":"clearance","a":"base","b":"pin_b","minimum":0.1}]}' --json
 ```
 
-- `checks` 包含 1–128 个不同 `id`（非空、最多 128 字节、无控制字符），最多 64 对不同的无序对象对。`a,b` 为不同的可见单实体名或装配叶路径，不传 `part`、`selection`、`lint` 或外部 `file`。反向对象对复用一次测量，`evidence.closest` 仍按各项 `a,b` 顺序排列。
+- `checks` 和可选 `keepouts` 合计包含 1–128 个不同 `id`（非空、最多 128 字节、无控制字符），最多 64 对不同的无序对象对。`a,b` 为不同的可见单实体名或装配叶路径，不传 `part`、`selection`、`lint` 或外部 `file`。反向对象对复用一次测量，`evidence.closest` 仍按各项 `a,b` 顺序排列。
 - `clearance` 必须指定 `minimum`（0–10⁹ mm）。分离距离在阈值的 `length_tolerance` 带内为未决；0 允许接触或分离，不允许穿透。`contact` 不传 `minimum`，只接受明确接触，不能证明接触位于指定安装面。`measured` 是距离而非穿透深度；分离但间隙不足时给 `shortfall`。
 - 按 `results[].id` 读取 `status` 和 `evidence`。有任何违反则总状态 `violation`，否则有未决为 `unresolved`，只有全部明确满足才是 `pass`。`passed`、`violations`、`unresolved` 各自计数，`unchecked` 是未决中缺对象或测量不完整的子集。请求非法返回输入错误；要求不满足不是调用错误。
 - 结果只对应本次输入和 `revision`，不改设计、历史或输出，也不写入源。改参、移位或换回旧版后应重新执行。不能替代运动采样、指定面定位或已导出文件的检查。
+
+### 接触链、工作空间和发布条件
+
+`acceptance`、`trial`、`study` 的 `checks` 均可写 `{"id":"drive","type":"contact_chain","parts":["shaft","hub","wheel"]}`。按顺序展开相邻 `contact`，即 `drive:1`、`drive:2`。不推断用途或首尾相接，不把滑动配合当作必须接触。展开后检查 ID、需求数和无序对象对预算。几何接触不证明指定面啮合、夹紧力或转矩传递。
+
+静态 `acceptance` 可单用或并用 `keepouts`，在世界坐标临时构造精确实体，检查缺席的工件、接口、操作工具或维护通道所需空间。例如：
+
+```json
+{"kind":"acceptance","keepouts":[{"id":"work","center":[0,0,70],"shape":{"cylinder":{"axis":"x","radius":20,"height":130}},"minimum":1},{"id":"service","center":[40,0,120],"shape":{"box":[40,60,18]},"minimum":0.5}]}
+```
+
+- `center` 是世界中心，`box` 是 XYZ 全尺寸，圆柱沿 `x/y/z` 轴，`height` 为总长。尺寸和最小净距单位 mm。只覆盖应当留空的区域，避开有意接触部分。0 允许接触但不允许穿透。量规只与**全部可见实体**逐一对照，包括被预览隐藏或不在导出选区内的零件；量规彼此不比较，不进入设计源、装配、导出和预览。不自动跟随参数或装配移动，不能代替连续运动验证。
+- 每个量规是一项要求，最多 8 个。用扩展包围盒安全排除远处零件，其余按实体距离和公共体积判断。`keepout_pairs` 是候选对数，与 `distinct_pairs` 合计最多 64。`results[].evidence` 保留 `excluded_by_bounds`、违反、未决、未查和 `pairs` 证据；同时有违反和未决时该行按违反计，仍须检查行内未决数。`--issues-only` 仅省略已通过的证据。
+- 精确 `eval --checks '@验收文件.json' --json` 复用 `kind=acceptance` 原格式，在同一次 `--set` 或 `--patch` 构建提交后、输出前测量，结果位于 `acceptance`，不选取旧模型。默认只诊断；显式 `--require-pass` 时不通过则 `delivery_blocked:true`、`gate_passed:false`、退出 6，不写任何 `--out`、`--save`、`--cache` 或 `--bundle`，保留原文件，可写新 `--receipt`。从原始输入连同修改重试。工具错误仍按错误码处理，通过后各文件独立核验与发布。`--fit` 只是另一个诊断，不作为门槛。验收已拒绝发布时，附加扫描报错保留在 `fit.error`，不覆盖退出码 6。
+
+复制[带传动单元](../skills/fanshape/assets/studies/belt-drive.iforge)及[配套检查](../skills/fanshape/assets/studies/belt-interfaces.json)、[整机](../skills/fanshape/assets/studies/belt-closed.json)与[拆罩](../skills/fanshape/assets/studies/belt-open.json)配置到可写目录运行：
+
+```powershell
+fanshape eval belt-drive.iforge --checks '@belt-interfaces.json' --require-pass --fit 0.5 --out drive.step --out closed.png --out open.png --preview '@belt-closed.json' --preview '@belt-open.json' --receipt drive.json --issues-only --json
+```
+
+默认 44 件、48 项通过。用新路径加 `--set belt_gap=0.2`，仍是一个近邻组，两个带轮接触都违反；改为 `--set slot_w=7` 时底座和脚垫挡住直径 8 mm 的装配量规。两者均应拒绝输出。示例未验证带预紧力、承载与寿命。
 
 ### 批量参数试算
 

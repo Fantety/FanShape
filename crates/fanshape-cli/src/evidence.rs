@@ -17,17 +17,20 @@ pub struct Evidence {
     /// Study only: write passing cases as verified <case-id>.step files in an existing directory. Implies --require-pass.
     #[arg(long, global = true)]
     pub steps: Option<PathBuf>,
-    /// Inspect acceptance/trial/study/export: exit 6 unless all required checks pass.
+    /// Exit 6 on unmet checks. With eval --checks, withhold design outputs as well.
     #[arg(long, global = true)]
-    require_pass: bool,
+    pub require_pass: bool,
 }
 impl Evidence {
     pub fn validate(&self, command: &super::Command) -> Result<(), String> {
         use super::Command::*;
-        if (self.steps.is_some() || self.table.is_some() || self.require_pass)
-            && !matches!(command, Inspect { json: true, .. })
-        {
-            return Err("--steps, --table and --require-pass need inspect --json".into());
+        if !matches!(command, Inspect { json: true, .. }) {
+            if self.steps.is_some() || self.table.is_some() {
+                return Err("--steps and --table need inspect --json".into());
+            }
+            if self.require_pass && !matches!(command, Eval(a) if a.json && a.checks.is_some()) {
+                return Err("--require-pass needs inspect --json or eval --checks --json".into());
+            }
         }
         if let Some(p) = &self.receipt {
             if !matches!(command, Eval(a) if a.json && !a.summary)
@@ -95,6 +98,10 @@ impl Evidence {
                                             f["published"] == true && f["verified"] == true
                                         })
                                 }))
+                    }
+                    None if result["acceptance"]["mode"] == "acceptance" => {
+                        result["delivery_blocked"] != true
+                            && result["acceptance"]["status"] == "pass"
                     }
                     Some("acceptance") => {
                         result["status"] == "pass"

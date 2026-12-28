@@ -39,6 +39,17 @@ fn encode_segments(v: &mut Vec<f64>, p: &Point3, segs: &[Segment], path: bool) -
                 v.push(0.);
                 v.extend(p)
             }
+            Segment::CircularArc {
+                center,
+                radius,
+                start,
+                sweep,
+            } => {
+                if path {
+                    return Err("center-defined arcs require a local XY profile".into());
+                }
+                v.extend([4., center[0], center[1], *radius, *start, *sweep]);
+            }
             Segment::Ellipse {
                 center,
                 major,
@@ -155,7 +166,9 @@ impl Kernel for OcctKernel {
                 let (name, mut v) = if let Op::Sweep { xdir, .. } = op {
                     (Operation::Sweep, xdir.unwrap_or_default().to_vec())
                 } else {
-                    let conic = segs.iter().any(|s| matches!(s, Segment::Ellipse { .. }));
+                    let conic = segs.iter().any(|s| {
+                        matches!(s, Segment::Ellipse { .. } | Segment::CircularArc { .. })
+                    });
                     (
                         if matches!(segs.as_slice(), [Segment::Spline(_)]) {
                             Operation::SplineProfile

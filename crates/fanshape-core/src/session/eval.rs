@@ -11,6 +11,9 @@ pub(super) struct Eval {
     profile: bool,
     #[serde(default)]
     summary: bool,
+    checks: Option<Json>,
+    #[serde(default)]
+    require_pass: bool,
     code: Option<String>,
     patch: Option<String>,
     base_revision: Option<u64>,
@@ -84,6 +87,23 @@ impl<B: Backend> Session<B> {
         }
     }
     fn evaluate(&mut self, args: Eval, patch: Option<(String, &PatchMap)>) -> Result<Json> {
+        // Validate the entire plan before committing an edit or touching outputs.
+        // The checks are request-local, never persisted as implicit build rules.
+        let acceptance = match args.checks {
+            Some(value) => {
+                if args.mode.as_deref().is_some_and(|mode| mode != "exact") {
+                    return Err(invalid("--checks requires exact mode"));
+                }
+                let crate::Query::Acceptance { checks, keepouts } = crate::Query::parse(value)?
+                else {
+                    return Err(invalid("--checks requires a kind=acceptance query"));
+                };
+                crate::acceptance::inspection::Inspection::with_keepouts(&checks, &keepouts)?;
+                Some((checks, keepouts))
+            }
+            None if args.require_pass => return Err(invalid("eval --require-pass needs --checks")),
+            None => None,
+        };
         let mut options = export::Options::new(
             args.part,
             args.view,
@@ -287,6 +307,58 @@ impl<B: Backend> Session<B> {
         self.publish(Active { snapshot, report });
         // No error below this boundary is a failed edit. In particular, never
         // project delivery failures back through the patch diagnostic map.
+        if let Some((checks, keepouts)) = acceptance {
+            // The selected export is not the scope of the design requirements.
+            // Query the committed worker, including solved --set and patch poses.
+            let expected: Vec<_> = checks
+                .iter()
+                .map(|c| c.id().to_owned())
+                .chain(keepouts.iter().map(|g| g.id.clone()))
+                .collect();
+            let reading = self
+                .backend
+                .request(Request::Inspect {
+                    part: None,
+                    selection: vec![],
+                    lint: false,
+                    query: Some(crate::Query::Acceptance { checks, keepouts }),
+                })
+                .and_then(Response::report);
+            let mut report = match reading {
+                Ok(report)
+                    if report["mode"] == "acceptance"
+                        && report["results"].as_array().is_some_and(|rows| {
+                            rows.len() == expected.len()
+                                && rows.iter().zip(&expected).all(|(r, id)| r["id"] == *id)
+                        }) =>
+                {
+                    report
+                }
+                other => {
+                    reply["error"] = json!(other.err().unwrap_or_else(Response::mismatch));
+                    reply["delivery_blocked"] = json!(true);
+                    return Ok(reply);
+                }
+            };
+            report["revision"] = json!(self.revision);
+            let passed = report["status"] == "pass"
+                && report["passed"] == expected.len()
+                && report["violations"] == 0
+                && report["unresolved"] == 0
+                && report["unchecked"] == 0
+                && report["results"]
+                    .as_array()
+                    .is_some_and(|rows| rows.iter().all(|r| r["status"] == "pass"));
+            reply["acceptance"] = report;
+            if args.require_pass && !passed {
+                reply["delivery_blocked"] = json!(true);
+                reply["exports"] = json!([]);
+                reply["recovery"] = json!(
+                    "No design, cache, bundle or export was written. Fix the failed requirements and rerun from the original inputs."
+                );
+                return Ok(reply);
+            }
+        }
         let delivery = self.deliver(args.cache, args.bundle, &args.out, &options);
         if edits.is_some() && delivery.files_failed() {
             reply["recovery"] =

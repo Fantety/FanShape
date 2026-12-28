@@ -24,7 +24,7 @@ pub(crate) const GENERAL: &str =
     "check query kind and fields in topic=inspection; omit unused fields, not null";
 const SOURCE: &str = "supply a local param, let, template or part name and optional byte offset; see topic=parameters";
 const EXPORT: &str = "supply file and query.kind=export; see topic=export";
-const ACCEPTANCE: &str = "provide checks with id, type, a, b; minimum for clearance or range for a measurement; see topic=validation";
+const ACCEPTANCE: &str = "provide keepouts or checks with id, type, a, b (ordered parts for contact_chain); minimum for clearance or range for a measurement; see topic=validation";
 const STUDY: &str = "provide cases with id and numeric set, checks, rigid names and/or interference:true; see topic=validation";
 const TRIAL: &str = "provide candidates with id and numeric set, plus shared acceptance checks; see topic=validation";
 const PATH: &str = "check trajectory, path and clearance fields; see topic=paths";

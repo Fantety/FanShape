@@ -29,6 +29,20 @@ For coupled inputs, try at least one representative non-default value on a new c
 
 Report **pass**, **violation** or **unverified** per requirement with file, objects, state and evidence. A measured contradiction is a violation. `unchecked`, `uncertain`, null decisions, missing targets/evidence and unresolved locations are not passes. Zero distance alone can hide penetration. Report only pairs and states covered; a clean lint result does not extend that coverage. Correct violations and retest, or explicitly identify outstanding issues.
 
+## Check the load and its space
+
+`contact_chain` in acceptance, trial or study is shorthand for adjacent `contact` checks only. `{"id":"train","type":"contact_chain","parts":["input","sleeve","hub"]}` produces `train:1` and `train:2`; repeat the first name at the end only for a closing contact. Use `distance_range` for intended running fits. IDs must be distinct **after** expansion. Contact at any face is not proof of a specific seat or coupling.
+
+In a static `acceptance` query, `keepouts` may accompany or replace `checks`. Reserve room for a missing part, a rotating envelope, a service tool, an insertion path or a flow passage. For example:
+
+```json
+{"kind":"acceptance","keepouts":[{"id":"opening","center":[25,0,40],"shape":{"box":[14,25,18]},"minimum":0.5},{"id":"stock","center":[0,0,100],"shape":{"cylinder":{"axis":"x","radius":12,"height":90}},"minimum":2}]}
+```
+
+These are temporary exact B-Reps centered in **world** mm, against all visible solids including those hidden in previews or outside an export selection. Box sizes are full XYZ spans; cylinder axis is x/y/z. They never enter the assembly or STEP. Zero permits contact, not penetration. Only use the portion that must remain free, away from intentional seats. Update fixed centers and dimensions after edits. Inspect candidate pairs and bounds exclusions. At most eight gauges within 128 total requirements; their candidate pairs share the 64-pair budget. This tests a specified volume, not a continuous trajectory. Use reach for sampled motion.
+
+`eval model.iforge --checks '@interfaces.json' --require-pass --out model.step --receipt full.json --issues-only --json` checks this exact edited build before delivery, independent of exported subset. If any requirement is violated, unresolved or unchecked, expect `gate_passed:false`, `delivery_blocked:true`, exit 6, and no new design outputs, saves, cache or bundle. The receipt is still written. Rerun from the original input with the edits. Without `--require-pass`, non-passing measurements are diagnostic. Errors and independent exchange verification still apply. `--fit` never gates publication. See the [working module](modeling.md#design-a-working-module).
+
 ## Functional acceptance studies
 
 Copy the [stepped gauge](../../assets/studies/engagement.iforge), [travel](../../assets/studies/engagement-reach.json), [endpoint candidates](../../assets/studies/engagement-trial.json), [service lanes](../../assets/studies/service.iforge) and [withdrawal samples](../../assets/studies/service-reach.json) together into a writable directory. These are explicit demonstration gauges, not sourced mating hardware.

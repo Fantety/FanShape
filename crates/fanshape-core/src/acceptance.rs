@@ -1,15 +1,69 @@
 //! Requirements on solved geometry, not constraints for the solver. Read-only
 //! inspection reports every result; the internal commit gate remains separate.
 pub(crate) mod inspection;
+mod keepout;
 use crate::proximity::{self, Facts, Measurement, State};
 use fanshape_kernel::{ShapeSummary, TOL};
 use fanshape_lang::{Error, Result, invalid};
 pub use inspection::AcceptanceCheck;
+pub use keepout::{GaugeShape, Keepout};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
 const MAX_CHECKS: usize = 128;
 const MAX_PAIRS: usize = 64;
+
+/// One shorthand, one canonical check per actual edge. All consumers still
+/// use Inspection for IDs, unordered-pair budgets, measurement and decisions.
+pub(crate) fn expand_chains(query: &mut serde_json::Value) -> Result<()> {
+    use serde_json::{Value as Json, json};
+    if !matches!(
+        query["kind"].as_str(),
+        Some("acceptance" | "trial" | "study")
+    ) {
+        return Ok(());
+    }
+    let Some(rows) = query.get_mut("checks").and_then(Json::as_array_mut) else {
+        return Ok(());
+    };
+    if !rows.iter().any(|r| r["type"] == "contact_chain") {
+        return Ok(());
+    }
+    let mut expanded = Vec::new();
+    for row in rows.drain(..) {
+        if row["type"] != "contact_chain" {
+            expanded.push(row);
+        } else {
+            let (Some(id), Some(parts)) = (row["id"].as_str(), row["parts"].as_array()) else {
+                return Err(invalid("contact_chain requires id and parts:[a,b,...]"));
+            };
+            if !valid_id(id) || row.as_object().is_none_or(|o| o.len() != 3) || parts.len() < 2 {
+                return Err(invalid(
+                    "contact_chain takes only id, type and at least two ordered parts",
+                ));
+            }
+            if parts.len() - 1 > MAX_CHECKS - expanded.len() {
+                return Err(Error::new(
+                    "E_BUDGET",
+                    "maximum 128 requirements after contact_chain expansion",
+                ));
+            }
+            for (i, pair) in parts.windows(2).enumerate() {
+                expanded.push(
+                    json!({"id":format!("{id}:{}", i+1),"type":"contact","a":pair[0],"b":pair[1]}),
+                );
+            }
+        }
+        if expanded.len() > MAX_CHECKS {
+            return Err(Error::new(
+                "E_BUDGET",
+                "maximum 128 requirements after contact_chain expansion",
+            ));
+        }
+    }
+    *rows = expanded;
+    Ok(())
+}
 
 pub(crate) fn valid_id(id: &str) -> bool {
     !id.trim().is_empty() && id.len() <= 128 && !id.chars().any(char::is_control)

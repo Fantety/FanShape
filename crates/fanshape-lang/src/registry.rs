@@ -419,6 +419,7 @@ const OPS: &[Operation] = &[
     op!(profiles, ellipse => Profile; major: Num, minor: Num, angle: Num Optional),
     op!(profiles, rect => Profile; w: Num, l: Num),
     op!(profiles, polygon => Profile; points: List),
+    op!(profiles, wrap => Profile; disks: List, offset: Num Optional, wall: Num Optional),
     op!(profiles, profile => Profile; points: CurveSource, t: List Optional, tol: Num Optional),
     op!(profiles, arc => Segment; mid: List, end: List),
     op!(profiles, line => Segment; end: List),

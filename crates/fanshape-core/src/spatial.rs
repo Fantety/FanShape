@@ -133,14 +133,18 @@ impl<K: Kernel> Engine<K> {
             Index { items, root }
         })
     }
+    pub(super) fn bounds_candidates(&self, bounds: Bounds, gap: f64) -> Vec<&str> {
+        let index = self.spatial_index();
+        let mut found = vec![];
+        index.root.visit(&index.items, bounds, gap, &mut found);
+        found.sort_unstable();
+        found
+    }
     pub(super) fn in_bounds(&self, bounds: Bounds, names: &mut Vec<String>) -> Result<()> {
         if (0..3).any(|i| bounds[0][i] > bounds[1][i]) {
             return Err(invalid("scene bounds require min <= max"));
         }
-        let index = self.spatial_index();
-        let mut found = vec![];
-        index.root.visit(&index.items, bounds, 0., &mut found);
-        found.sort_unstable();
+        let found = self.bounds_candidates(bounds, 0.);
         names.retain(|s| found.binary_search(&s.as_str()).is_ok());
         Ok(())
     }

@@ -276,6 +276,9 @@ struct EvalArgs {
     /// Diagnose static proximity on the same exact build after delivery. Not an export gate.
     #[arg(long, requires="json", value_parser=parse_fit)]
     fit: Option<f64>,
+    /// Acceptance query JSON or @file for this exact build. With --require-pass block all design outputs on non-pass.
+    #[arg(long, requires = "json")]
+    checks: Option<String>,
     /// Omit per-occurrence build tables in the JSON receipt; checks and exports still run in full.
     #[arg(long, requires = "json")]
     summary: bool,
@@ -285,7 +288,11 @@ struct EvalArgs {
 }
 
 impl EvalArgs {
-    fn run(self, session: &mut Session<Isolated>) -> Result<(Value, bool), String> {
+    fn run(
+        self,
+        session: &mut Session<Isolated>,
+        require_pass: bool,
+    ) -> Result<(Value, bool), String> {
         let EvalArgs {
             mut source,
             mut code,
@@ -306,6 +313,7 @@ impl EvalArgs {
             size,
             profile,
             summary,
+            checks,
             fit,
             part,
             json,
@@ -365,6 +373,14 @@ impl EvalArgs {
             "selection":(!selection.is_empty()).then_some(&selection), "out":out, "profile":profile, "summary":summary, "no_overwrite":no_overwrite,
             "view":view, "preview":preview, "previews":previews, "size":size, "part":part, "skip_verify":skip_verify
         });
+        if let Some(checks) = checks {
+            let query = json_arg("--checks", &checks)?;
+            if query["kind"] != "acceptance" {
+                return Err("--checks requires a kind=acceptance query".into());
+            }
+            request["checks"] = query;
+            request["require_pass"] = json!(require_pass);
+        }
         if let Some(fragment) = patch {
             // Load once, with no outputs. Only this invocation owns this revision.
             let loaded = session.call("eval", json!({"file":source,"summary":true}));
@@ -399,8 +415,11 @@ impl EvalArgs {
                     "query":{"kind":"fit","gap":gap}
                 }),
             );
+            // A secondary scan cannot supersede a failed delivery gate (exit 6).
+            // Keep the full scan error under fit even when publication was blocked.
             if let Some(error) = scan.get("error")
                 && result.get("error").is_none()
+                && result["delivery_blocked"] != true
             {
                 result["error"] = error.clone();
             }
@@ -411,7 +430,10 @@ impl EvalArgs {
                 "inspect the newly saved .iforge with --json for all parts, or use --query for assembly or source. If not saved, repeat the patch on the original input with --save."
             );
         }
-        if result.get("base_revision").is_some() && result["state_changed"] == true {
+        if result.get("base_revision").is_some()
+            && result["state_changed"] == true
+            && result["delivery_blocked"] != true
+        {
             result["recovery"] = json!(
                 "Retry failed outputs from the saved .iforge, or use the original input plus --patch in a fresh process. Never reapply to an edited file."
             );
@@ -557,7 +579,7 @@ fn run(cmd: Command, evidence: &evidence::Evidence) -> Result<Option<(Value, boo
                 (json!({"topic":topic,"text":text}),true)
             }
         }
-        Command::Eval(args) => args.run(&mut session)?,
+        Command::Eval(args) => args.run(&mut session, evidence.require_pass)?,
         Command::Preview {
             source, node, out, no_overwrite, sha256, redraw, quick, show_partial,
             selection, view, size, preview, profile: _, json,
@@ -719,16 +741,16 @@ fn run(cmd: Command, evidence: &evidence::Evidence) -> Result<Option<(Value, boo
         } => {
             let (preview, previews) = preview_args(preview)?;
             (
-            session.call(
-                "eval",
-                json!({
-                    "file":source,"selection":(!selection.is_empty()).then_some(selection),
-                    "bundle":bundle,"part":part,"out":out,"profile":profile,"no_overwrite":no_overwrite,
-                    "view":view,"preview":preview,"previews":previews,"size":size,"skip_verify":skip_verify
-                }),
-            ),
-            json,
-        )
+                session.call(
+                    "eval",
+                    json!({
+                        "file":source,"selection":(!selection.is_empty()).then_some(selection),
+                        "bundle":bundle,"part":part,"out":out,"profile":profile,"no_overwrite":no_overwrite,
+                        "view":view,"preview":preview,"previews":previews,"size":size,"skip_verify":skip_verify
+                    }),
+                ),
+                json,
+            )
         }
     };
     Ok(Some((r, machine)))

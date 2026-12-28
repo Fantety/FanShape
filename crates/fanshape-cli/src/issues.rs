@@ -76,6 +76,9 @@ fn clearances(v: &mut Value) {
     v["passed"] = json!(passed);
 }
 fn geometry(v: &mut Value) {
+    if let Some(report) = v.get_mut("acceptance") {
+        project(report);
+    }
     if let Some(scan) = v.get_mut("fit") {
         project(scan);
     }
@@ -295,7 +298,14 @@ pub(super) fn project(v: &mut Value) {
                 omit(v, "groups");
             }
         }
-        Some("acceptance") => checks(v),
+        Some("acceptance") => {
+            checks(v);
+            if let Some(rows) = v["results"].as_array_mut() {
+                for row in rows.iter_mut().filter(|r| r["type"] == "keepout") {
+                    clearance_pairs(&mut row["evidence"]);
+                }
+            }
+        }
         Some("reach" | "compare") => clearances(v),
         Some("trial" | "study") => {
             let key = if v["mode"] == "study" {

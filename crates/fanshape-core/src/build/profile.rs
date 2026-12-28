@@ -320,6 +320,12 @@ impl<K: Kernel> Builder<'_, K> {
                     ],
                 )
             }
+            "wrap" => {
+                return self
+                    .wrap(c)
+                    .map(|loops| (loops, None))
+                    .map_err(|e| e.at(c.line, "wrap"));
+            }
             "profile" | "polygon" => {
                 if let Value::Function(f) = c.arg("points")? {
                     let (start, spline) = fit::fit(c, f, |n| self.charge(n))?;

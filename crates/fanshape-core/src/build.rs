@@ -12,6 +12,7 @@ mod selection;
 mod shell;
 mod workplane;
 pub(crate) mod world;
+mod wrap;
 use crate::diagnostic::classified;
 use fanshape_inspect as inspect;
 use fanshape_kernel::{self as k, Boolean, Edge, GeometryKind, Kernel, Op, Point3, Segment};
@@ -126,18 +127,26 @@ impl<K: Kernel> Builder<'_, K> {
                     } else {
                         (Op::Chamfer(c.positive("w")?, ids), "E_CHAMFER_FAILED")
                     };
+                    let explain = |e| {
+                        selection::treatment_error(e, c, &op, &edges, || {
+                            self.kernel.exact_bounds(&s).ok()
+                        })
+                    };
                     let result = self
                         .kernel
                         .make(&op, &[&s], tag)
-                        .map_err(|e| classified(code, e))?;
+                        .map_err(|e| explain(classified(code, e)))?;
                     let (before, mb) = self.measured(&s)?;
-                    let (after, ma) = self.measured(&result)?;
+                    let (after, ma) = self.measured(&result).map_err(explain)?;
                     if (before.area - after.area).abs()
                         <= mb.area_error + ma.area_error + k::TOL.area
                         && (before.volume - after.volume).abs()
                             <= mb.volume_error + ma.volume_error + k::TOL.volume
                     {
-                        return Err(Error::new(code, "edge treatment had no measurable effect"));
+                        return Err(explain(Error::new(
+                            code,
+                            "edge treatment had no measurable effect",
+                        )));
                     }
                     Ok(result)
                 }

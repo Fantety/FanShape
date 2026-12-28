@@ -121,3 +121,72 @@ pub(super) fn matching(
     }
     Ok(ids)
 }
+
+/// Describe the *requested* treatment, not a guessed failing edge. A general
+/// solid's extents are not a radius limit, especially after cuts and blends.
+pub(super) fn treatment_error(
+    mut error: Error,
+    call: &Call,
+    op: &Op,
+    edges: &[Edge],
+    bounds: impl FnOnce() -> Option<[Point3; 2]>,
+) -> Error {
+    if matches!(error.code.as_str(), "E_KERNEL" | "E_BUDGET") {
+        return error;
+    }
+    let (parameter, size, ids) = match op {
+        Op::Fillet(r, ids) => ("r", r, ids),
+        Op::Chamfer(w, ids) => ("w", w, ids),
+        _ => return error,
+    };
+    let samples = ids.iter().take(4).filter_map(|&id| {
+        edges.iter().find(|e| e.id == id).map(|e| {
+            format!(
+                "{} {:?} center={:?} length={}",
+                id, e.kind, e.center, e.length
+            )
+        })
+    });
+    error.selection = Some(Box::new(fanshape_lang::Selection {
+        object_path: format!("{}/edges", call.name),
+        candidate_count: ids.len(),
+        candidates: samples.collect(),
+    }));
+    let extent = bounds().map(|[lo, hi]| k::geometry::sub(hi, lo));
+    error.reason = format!(
+        "{}; {} {parameter}={size} mm, {} selected edges, stock XYZ size (mm)={}",
+        error.reason,
+        call.name,
+        ids.len(),
+        serde_json::json!(extent)
+    )
+    .into();
+    // Only a single axis-aligned box with all four Z edges treated has
+    // this simple half-span bound. Never infer it from a general AABB.
+    if let Some(Value::Call(src)) = &call.input
+        && src.name == "box"
+        && edges.len() == 12
+        && ids.len() == 4
+        && call.symbol("edges", "").ok() == Some("vertical")
+        && let (Ok(w), Ok(l), Ok(h)) = (src.num("w"), src.num("l"), src.num("h"))
+        && *size >= w.min(l) / 2.
+    {
+        let thin = if w < l { "x" } else { "y" };
+        let mut hint = format!(
+            "vertical selects Z-parallel edges; keep {parameter} below {} mm (half the smaller XY span) to leave a straight land",
+            w.min(l) / 2.
+        );
+        if *size < w.max(l).min(h) / 2. {
+            hint.push_str(&format!(
+                "; for a rounded broad-face outline instead, check | {}(edges(type=line,axis={thin}),{size}) before other cuts", call.name
+            ));
+        }
+        error.suggestion = hint.into();
+    } else if matches!(
+        error.code.as_str(),
+        "E_FILLET_FAILED" | "E_CHAMFER_FAILED" | "E_FEATURE_FAILED"
+    ) {
+        error.suggestion = "Check adjacent lands and edge direction before reducing size. For a thin plate's outline select lines parallel to its thickness, e.g. edges(type=line,axis=y) for an XZ panel. Treat the outline before nearby cuts. The samples are selected edges, not identified culprits.".into();
+    }
+    error
+}

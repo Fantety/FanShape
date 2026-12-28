@@ -2,11 +2,31 @@
 
 Keep dimensions, names and comments meaningful. Parameterize the controlling feature first. Use `fanshape spec --topic profiles` or `--topic sketches` for exact signatures; check `requires exactly one of` before combining alternatives. Use semantic selectors such as `edges(from=mounts)` rather than transient IDs. For openings crossing the outer boundary use `cut`.
 
+## Design a working module
+
+Start with the working volume. Decide what carries torque, thrust or reaction, what slides, what seats and what comes off first. Separate the support, moving train, guard and work interface. A grounded solid is not a bearing. Use one coordinate layout for bores, shoulders, shafts and openings. Show how a cover and controls actually attach. Cut the cavity before adding external detail.
+
+For a finished product, read the first render at two scales. At thumbnail size the load-bearing silhouette, working direction and operator side should be obvious. Up close, inspect a section through each control, bearing or clamp: is there a bore and backing material behind the visible head? Use a single list of centers for the front bores, backing seats and fasteners. Let the same layout drive a shaped bezel and trim ring. Avoid floating markings or decorative solid overlays that intersect the mechanism. Check both unloaded space and, where relevant, a separate loaded pose with the actual mating object. Recheck every changed interface; never count the demonstration object as an equipment component.
+
+For an analytic outline use `wrap([(0,0,12),(72,0,23)])`. The 2..64 **exposed** disks are in convex boundary order (either direction). Each contributes an arc; straight edges are external tangents. No repeated start, invisible contacts, crossed belts or internal idlers. `offset` adds to every radius, retaining positive radii. For a solid omit `wall`; for a gasket, shell or band give a positive `wall` growing **outwards** from that offset. This also works for unequal bosses, three-point flanges, vent slots, passages and loft sections. A continuous contour does not specify pretension, load capacity or tracking.
+
+Copy the [drive](../../assets/studies/belt-drive.iforge), [checks](../../assets/studies/belt-interfaces.json), [closed view](../../assets/studies/belt-closed.json) and [service view](../../assets/studies/belt-open.json) to a writable project. The D flats transmit rotation geometrically. Two bored bushes and thrust faces locate the spindle. Fit the base bolts before the shroud; remove the cap and output flange before the lid. The finned motor is an envelope with an output socket; the fixed-center band assumes elasticity. Threads, welds at braced supports, torque, end play under load, installation stretch and continuous motion are not verified.
+
+```powershell
+& $cli eval belt-drive.iforge --checks '@belt-interfaces.json' --require-pass --fit 0.5 --out drive.step --out closed.png --out open.png --preview '@belt-closed.json' --preview '@belt-open.json' --receipt drive.json --issues-only --json
+& $cli eval belt-drive.iforge --set belt_gap=0.2 --checks '@belt-interfaces.json' --require-pass --fit 0.5 --out loose.step --issues-only --json
+& $cli eval belt-drive.iforge --set slot_w=7 --checks '@belt-interfaces.json' --require-pass --out blocked.step --issues-only --json
+```
+
+Expect 44 solids, 48 passing requirements and verified readback first. The other two deliberately exit 6 without writing design outputs. A loose belt still gives one proximity group but fails **both** wheel contacts. The narrower mounting slots collide with an 8 mm access gauge even though the device itself has no new clashes. Check `acceptance.results` and nested `evidence.pairs`. Change `span` to 140 for a longer rebuild. Show the inside by hiding parts in the preview, never by deleting them from the delivered design.
+
 ## Diagnose a machining member
 
 `face=top` selects the highest supporting plane of the **current** solid, not the local surface below the requested point. A raised boss can put that plane above another land. For a localized failure, read `error.argument.machining`: one-based `member`, `face`, workplane `uv`, definition-local `entry`, outward `normal` and, for a bore, `diameter` in mm. Compare any entry coverage in the reason with the cutter area. No member is guessed for a failed compound boolean. Check placement, existing openings, recess, floor and operation order before changing the operation.
 
 If a deliberate opening needs an explicit cutter, keep the specified **diameter**: `hole(d=9)` corresponds to `cyl(d=9,h=...)`, not `cyl(9,...)` (radius 9). Set axis, start and end explicitly, reconstruct counterbores or countersinks if required, and recheck the bore, wall and depth using `features`, `faces` or `section`. A successful cut alone does not verify intent.
+
+For fillet/chamfer failures, check the requested size, stock spans and `error.selection` samples before reducing edge quality. The sample is not the failing edge. A thin XZ panel usually needs `fillet(edges(type=line,axis=y),r)` around its outline, not `vertical` across its thickness. Form the outline before ports and small reliefs.
 
 For repeated solids with varying dimensions, or links between moving bodies, see [templates and mechanisms](mechanisms.md).
 

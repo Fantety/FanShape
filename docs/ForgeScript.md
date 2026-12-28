@@ -243,9 +243,21 @@ part plate = box(100, 60, 10)
 - `box(w,l,h, at=..., z0=...)`
 - `cyl(r=...|d=..., h=..., at=..., z0=...)`
 - `cone(r1,r2,h,...)`、`sphere(r,...)`、`torus(r,tube,...)`、`pipe(ro,ri,h,...)`
-- `circle(r=...|d=...)`、`ellipse(major,minor,angle=0)`、`rect(w,l)`、`polygon(points)`、`profile(points)`
+- `circle(r=...|d=...)`、`ellipse(major,minor,angle=0)`、`rect(w,l)`、`wrap(disks,offset=0,wall=...)`、`polygon(points)`、`profile(points)`
 - `extrude(profile,h,axis=z,z0=...,at=...)`
 - `revolve(profile,angle=360,axis=z,at=...)`
+
+`wrap` 用一组局部 XY 圆盘的**公外切线和圆弧**生成闭合轮廓，可用于异径轮带、连接板、法兰、密封环和中空罩壳。`disks` 是沿外轮廓顺时针或逆时针排列的 2..64 个 `(x,y,半径)`，不重复首项。每个圆必须有非退化的包角，每条切线必须支承所有圆。错序、内含、被遮蔽、三圆共切于同一边或低于几何容差时拒绝，不会悄悄跳过中间轮。允许相交的构造圆（例如圆头支架），不代表物理滚轮可以相交。
+
+`offset` 是加到**所有半径**的有符号距离，原半径和调整后的半径都必须为正。不写 `wall` 时填满轮廓；给出正的 `wall` 时，以调整后的轮廓为**内边界**，沿法向向外等厚扩展，形成一个带孔轮廓。只构造几何，不计算预紧力、节径、摩擦或绕入式张紧路径。交叉或内切路线请显式构造 `profile`。
+
+```text
+param span=72
+let pads=[(0,0,12),(span,0,23)]
+part belt=extrude(wrap(pads,wall=3),14)
+part guard=extrude(wrap(pads,offset=7,wall=2),20,z0=-3)
+part plate=extrude(wrap(pads,offset=9),4,z0=-7) | hole(d=8,at=[(0,0),(span,0)])
+```
 
 `ellipse(15,6,30)` 以局部原点为中心，长、短**半轴**分别为 15 和 6 mm，长轴从局部 +X 逆时针旋转 30°。可用于拉伸、截面或型腔，不是 `path` 路径段。
 

@@ -420,6 +420,28 @@ try {
         $sweep.measurement_counts.pass -ne 27 -or $sweep.measurement_counts.measured -ne 18 -or $sweep.measurement_counts.unchecked -ne 0 -or
         $sweep.measurement_counts.violation -ne 0 -or $null -ne $sweep.first_measurement_issue) { throw 'Coupled discrete linkage study failed' }
     Write-Host 'PASS parametric closed linkage, table fusion, solved measurements and coupled drives'
+    foreach ($file in 'belt-drive.iforge','belt-interfaces.json','belt-closed.json','belt-open.json') {
+        Copy-Item -LiteralPath "$Package/assets/studies/$file" -Destination $file
+    }
+    $drive = Invoke-ForgeCheck @('eval','belt-drive.iforge','--checks','@belt-interfaces.json','--require-pass','--fit','0.5',
+        '--out','drive.step','--out','closed.png','--out','open.png','--preview','@belt-closed.json','--preview','@belt-open.json',
+        '--receipt','drive.json','--issues-only')
+    if (!$drive.gate_passed -or $drive.acceptance.passed -ne 48 -or $drive.acceptance.keepout_pairs -ne 2 -or
+        !$drive.fit.resolved -or $drive.fit.selected -ne 44 -or $drive.fit.group_count -ne 1 -or $drive.fit.pairs.Count -ne 0 -or
+        !$drive.exchange_checks[0].verified -or !$drive.exchange_checks[0].published -or $drive.exchange_checks[0].solids -ne 44 -or
+        (Get-FileHash 'closed.png').Hash -eq (Get-FileHash 'open.png').Hash) { throw 'Belt drive or working-space check failed' }
+    $raw = & $exe eval belt-drive.iforge --set belt_gap=0.2 --checks '@belt-interfaces.json' --require-pass --fit 0.5 --out loose.step --issues-only --json
+    if ($LASTEXITCODE -ne 6 -or (Test-Path 'loose.step')) { throw 'Loose belt was not blocked' }
+    $loose = $raw | ConvertFrom-Json
+    if (!$loose.delivery_blocked -or $loose.fit.group_count -ne 1 -or ($loose.acceptance.results.id -join ',') -cne 'drive:2,drive:3') {
+        throw 'Expected two missing contacts even with a single proximity group'
+    }
+    $raw = & $exe eval belt-drive.iforge --set slot_w=7 --checks '@belt-interfaces.json' --require-pass --out blocked.step --issues-only --json
+    if ($LASTEXITCODE -ne 6 -or (Test-Path 'blocked.step')) { throw 'Narrow mounting slot was not blocked' }
+    $narrow = $raw | ConvertFrom-Json
+    if (!$narrow.delivery_blocked -or $narrow.acceptance.results[0].id -cne 'anchor_access' -or
+        $narrow.acceptance.results[0].evidence.violations -ne 2) { throw 'Expected two interferences with mounting gauge' }
+    Write-Host 'PASS tangent drive, contact chains, mounting gauge and blocked publication'
     $concept = [regex]::Match($skill, '(?s)```text\s+(.*?)```').Groups[1].Value
     if (!$concept) { throw 'Missing concept example in Skill entry' }
     [IO.File]::WriteAllText((Join-Path $PWD 'concept.iforge'), $concept, [Text.Encoding]::UTF8)

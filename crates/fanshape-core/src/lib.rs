@@ -1,5 +1,5 @@
 mod acceptance;
-pub use acceptance::AcceptanceCheck;
+pub use acceptance::{AcceptanceCheck, GaugeShape, Keepout};
 mod analysis;
 mod assembly;
 mod assets;
@@ -467,11 +467,11 @@ impl<K: Kernel> Engine<K> {
             Query::Export(_) => Err(invalid("export checks require an external file")),
             Query::Study { .. } => Err(invalid("study requires a session with a committed design")),
             Query::Trial { .. } => Err(invalid("trial requires a session with a committed design")),
-            Query::Acceptance { checks } => {
+            Query::Acceptance { checks, keepouts } => {
                 if part.is_some() {
                     return Err(invalid("acceptance uses checks[].a and b instead of part"));
                 }
-                self.acceptance_report(&checks)
+                self.acceptance_report(&checks, &keepouts)
             }
             Query::Path(request) => self.path_report(part, request),
             Query::Reach(request) => {

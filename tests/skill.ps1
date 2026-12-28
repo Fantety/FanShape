@@ -35,6 +35,7 @@ foreach ($file in 'SKILL.md','agents/openai.yaml','references/core/editing.md','
     'references/engineering/index.md','references/engineering/manufacturing/index.md','references/domains/index.md',
     'references/domains/frc-robotics/index.md','references/domains/enclosures/index.md',
     'references/core/mechanisms.md','assets/studies/paired-linkage.iforge','assets/studies/linkage-motion.json','assets/studies/linkage-pose.json',
+    'assets/studies/belt-drive.iforge','assets/studies/belt-interfaces.json','assets/studies/belt-closed.json','assets/studies/belt-open.json',
     'assets/studies/telescoping.iforge','assets/studies/telescoping-study.json',
     'assets/studies/port-fit.iforge','assets/studies/roller-gap.iforge',
     'assets/studies/engagement.iforge','assets/studies/engagement-reach.json','assets/studies/engagement-trial.json',
@@ -48,8 +49,8 @@ foreach ($file in 'SKILL.md','agents/openai.yaml','references/core/editing.md','
 $guide = Get-Content -LiteralPath "$root/SKILL.md" -Raw -Encoding UTF8
 if ($guide -cnotmatch '\A---\r?\nname: fanshape\r?\ndescription: [^\r\n]{1,1024}\r?\n---\r?\n' -or
     $guide -notmatch '--patch' -or $guide -notmatch '--against' -or $guide -notmatch 'FANSHAPE_CLI') { throw 'Invalid FanShape skill entry' }
-foreach ($term in '--fit','fit.groups','--steps','update_available','FANSHAPE_NO_UPDATE_CHECK=1','--no-update-check') {
-    if (!$guide.Contains($term)) { throw "Missing update guidance: $term" }
+foreach ($term in '--checks','--require-pass','contact_chain','keepouts','wrap(','--fit','fit.groups','--steps','update_available','FANSHAPE_NO_UPDATE_CHECK=1','--no-update-check') {
+    if (!$guide.Contains($term)) { throw "Missing entry guidance: $term" }
 }
 $ui = Get-Content -LiteralPath "$root/agents/openai.yaml" -Raw -Encoding UTF8
 $parts = Get-Content -LiteralPath "$root/references/core/parts.md" -Raw -Encoding UTF8
