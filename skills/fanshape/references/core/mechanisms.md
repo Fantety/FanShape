@@ -1,0 +1,45 @@
+# Build a mechanism, not a collection of fixed poses
+
+Use this workflow for closed chains, grippers, adjustable jigs, steering, folding mechanisms and synchronized stages. Keep the original design. Resolve the executable as described in [the entry guide](../../SKILL.md); the commands below use that executable as `fanshape`.
+
+## Separate design inputs from solved outputs
+
+1. Identify the reference body, rigid members, pivots, interface frames, independent adjustments, locked coordinates and stops. Preserve real source parts and the requested configuration. If a dimension or mating component is missing, label the corresponding check **unverified**. A reduced linkage can test an idea, not certify a supplied assembly.
+2. Put independent inputs in `param`, formulas in `let` and local attachment coordinates in the source. Use `place` as a seed and `ground` only for genuinely stationary bodies. Link moving bodies with joints, `mate_point`, `mate_distance` and other mates. A link length is constant; do not recompute it from each desired output pose. Equal endpoint distance alone does not model the link solid, spin, articulation limits or joint clearance.
+3. Check `assembly` before adding detail. Read `dof`, `drift_dof`, `redundant`, joint singularities and datum warnings. With `--issues-only`, `reported_instances` and `grounded_instances` count only reported top-level bodies. `all_reported_grounded:true` for a multi-body page signals a fixed snapshot of those bodies. Neither zero DOF nor a feasible solution proves the desired branch. Remove the flag for poses, axes and residuals.
+4. Rebuild independent extreme and asymmetric combinations as well as the nominal pose. Check lengths, travel, angles and branch continuity. Use `motion` for joint drives; use `eval --set ... --save ...` for other input combinations. `reach` checks a prescribed rigid trajectory, not a joint solution. Test the relevant solid pairs, tool access, full engagement and removal separately using [design checks](quality.md).
+
+## Worked test bench
+
+Copy [paired-linkage.iforge](../../assets/studies/paired-linkage.iforge), [linkage-pose.json](../../assets/studies/linkage-pose.json) and [linkage-motion.json](../../assets/studies/linkage-motion.json) into the same writable project. Run from there:
+
+```powershell
+fanshape eval paired-linkage.iforge --issues-only --json
+fanshape inspect paired-linkage.iforge --query '@linkage-pose.json' --issues-only --json
+fanshape eval paired-linkage.iforge --set lift_R=30 --set lift_L=-30 --set slide_mm=35 --save offset.iforge --no-overwrite --json
+fanshape inspect offset.iforge --query '@linkage-pose.json' --json
+fanshape inspect paired-linkage.iforge --query '@linkage-motion.json' --issues-only --json
+```
+
+There are nine bodies, just one grounded. In the edited file, expect right/left lifts of +30/-30 mm and a right tie length near 157.013 mm. The original file's sweep checks two pairs at nine positions, not every possible collision. Expect 18 separated pair samples, 27 in-range measurement samples, 18 observations with no acceptance range, and no unchecked measurements. The pointer is prescribed, not a contact simulation. The links are kinematic proxies, not production interfaces or a verified mechanism for any specific product.
+
+## Read the right evidence
+
+- `assembly` (without part or paging) and `motion` accept `measurements`. Each needs a unique `id`, `type`, and `a`/`b` instance or rigid leaf paths. `pa`/`pb` are optional **local** points, defaulting to the respective origins. Use `point_distance` for distance, `projected_displacement` for signed B minus A along local `da` (mm), or `axis_angle` with `da` and `db` only for unsigned directions (0 to 180 degrees). For a signed rotation in a plane, use `signed_angle` with `da`, `db` and a `normal` in A coordinates. The angle from projected A to projected B is right-handed about that normal (-180 to 180 degrees). Check for projection degeneracy (`unresolved`) and wraparound. Directions are nonzero triples. Neither angle reports accumulated turns. Pose output filters do not restrict instruments. Maximum 64 instruments and 2048 samples per query.
+- Set inclusive `range:[min,max]` in the reported unit, including the intended tolerance. No range means `measured`, not `pass`. Read `measurement_summary` for extrema and `measurement_counts` for passed, violated, measured and unchecked samples. Failed solves produce no fabricated values. Look at `first_measurement_issue`, `first_issue`, `failed_ranges` and individual frames independently. A static or sampled measurement is evidence, not a solver constraint or an exit-code gate.
+- Use `motion.couplings` for a prescribed follower: `target = ratio * direct_source + offset`, in target units (for example degrees per mm with a degree offset). No chains, duplicate targets or zero ratios. Total drives including followers: 16. Include the same relationship in the design for saved poses; queries do not edit source. If the design ratio changes, update the corresponding query too.
+- `--issues-only --json` removes pose tables and clear evidence. In `scene` request `interference:true` explicitly. `pair_counts` summarizes actual candidates before paging, not all possible pairs. For `motion`, an unchecked frame is not clear. `check_count` / `passed` refer to tested pairs / separated pairs only. Contact remains visible. `closest_separated` identifies the smallest measured positive separation among these candidates, not a certified global minimum; motion includes the frame index. If absent, never substitute zero. Omit the flag for complete evidence. Sampling never certifies continuous collision freedom.
+
+## Avoid repetitive script generation
+
+Use `place_array` for independent copies of one definition. For one connected part with different positions, angles or sizes, use a restricted solid template and explicit rows:
+
+```text
+template rib(x,h,a)=box(8,4,h) | rotate(axis=z,angle=a) | move(x,0,0)
+let stations=[(0,10,0),(5,14,8),(10,12,-5)]
+part bracket=fuse_rows(rib,stations)
+```
+
+A template has 1 to 12 positional numeric arguments (scalars, pairs or triples). It expands to registered geometry, not an arbitrary program. Use pure `let` functions only for math. No nested templates, recursion, external files, solved-pose feedback or assembly declarations inside a template. `fuse_rows` expands 1 to 64 explicit argument lists to ordered additions. Every step must yield a valid connected solid. Check a failing one-based row and its source line; never drop it silently. Inspect the declaration with `kind=source`, its inputs with `kind=dependencies`, and rebuild with changed parameters.
+
+External analysis can still be appropriate for load models, optimization or reports. Do not let a script become the only editable source, silently redraw requested parts, bake every body into a ground constraint, or claim an external estimate is an exact CAD check.

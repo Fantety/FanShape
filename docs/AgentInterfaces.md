@@ -25,6 +25,7 @@ CLI 发现更新时通过 JSON 的 `update_available` 或文本模式的 stderr 
 | 参考图还原 | `references/core/reconstruction.md`、本地 PNG、另存改参副本复测 |
 | 大型 CAD 浏览 | `inspect STEP --query` 使用 `tree/node/reference/batch`；`preview STEP/STP/BREP --out` 可用 `--cad-cache`，`--show-partial` 仅作残面诊断，`inspect --member-timeout-ms` 超时须报告 `indeterminate`，不验收。见[工作流](Agent.md#大型装配浏览与预览) |
 | 局部检查 | 读项目文件、`inspect SOURCE --query`、`lint` |
+| 机构建模与检查 | [模板、双侧闭环和测量](../skills/fanshape/references/core/mechanisms.md)，从 `assembly` 与 `motion` 区分测量、干涉和未检查样本 |
 | 批量验收 | `inspect SOURCE --query` 传 `kind=acceptance`，对保存的候选逐一复查 |
 | 参数试算 | `inspect SOURCE --query` 传 `kind=trial`；选定后从原文件 `--set` 另存 |
 | 纠错与恢复 | 留存原文件，丢弃失败候选，重新打开选定版本 |

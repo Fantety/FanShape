@@ -146,6 +146,7 @@ pub(super) fn expand(
         out.insert(
             id,
             Value::Call(Arc::new(Call {
+                expansion: None,
                 line: c.line,
                 name: "place".into(),
                 args,

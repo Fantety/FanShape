@@ -215,3 +215,96 @@ fn compact_travel_keeps_both_unresolved_frames_and_midstroke_failure() {
     assert_eq!(r["frames"][2]["state"], "unresolved");
     assert_eq!(r["continuous_verified"], false);
 }
+
+#[test]
+fn compact_scene_distinguishes_page_scope_fixed_snapshots_and_actual_pair_evidence() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    fs::write(root.join("fixed.iforge"),"part pin=cyl(2,4);instance pins=place_array(pin,positions=[(0,0),(3,0),(0,4),(3,4),(25,5)],fixed=true)").unwrap();
+    let args = [
+        "inspect",
+        "fixed.iforge",
+        "--query",
+        "@scene.json",
+        "--issues-only",
+    ];
+    let write = |query: Json| fs::write(root.join("scene.json"), query.to_string()).unwrap();
+    write(json!({"kind":"scene","interference":true}));
+    let full = run(root, &args[..4], 0);
+    let small = run(root, &args, 0);
+    let rows = &small["interference"];
+    assert_eq!(
+        rows["pair_counts"],
+        json!({"contact":2,"penetrating":2,"separated":2})
+    );
+    let issues: Vec<_> = full["interference"]["pairs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|v| v["state"] != "separated")
+        .collect();
+    assert_eq!(rows["pairs"], json!(issues));
+    assert!((rows["closest_separated"]["distance"].as_f64().unwrap() - 1.).abs() < 1e-6);
+    assert_eq!(small["assembly"]["all_reported_grounded"], true);
+    assert_eq!(small["assembly"]["grounded_instances"], 5);
+    assert_eq!(small["omitted"]["objects"], 5);
+    assert!(small.to_string().len() * 4 < full.to_string().len());
+    write(json!({"kind":"scene","limit":2,"interference":true}));
+    let page = run(root, &args, 0);
+    assert_eq!(page["assembly"]["reported_instances"], 2);
+    assert_eq!(page["omitted"]["objects"], 2);
+    assert_eq!(page["next_offset"], 2);
+    assert_eq!(page["check_count"], 6);
+    assert_eq!(page["passed"], 2);
+    assert_eq!(page["interference"]["pairs"], rows["pairs"]);
+    write(json!({"kind":"scene"}));
+    assert_eq!(run(root, &args, 0)["interference_checked"], false);
+    write(json!({"kind":"assembly","limit":2,"offset":2}));
+    let a = run(root, &args, 0);
+    assert_eq!(a["grounded_instances"], 2);
+    assert_eq!(a["total"], 5);
+    assert_eq!(a["next_offset"], 4);
+}
+#[test]
+fn compact_motion_keeps_contact_violations_unchecked_and_failed_samples_separate() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    fs::write(root.join("stage.iforge"),"part p=box(3,3,4);instance base=place(p);instance slide=place(p);mate lock=ground(base);mate guide=prismatic(base,slide,travel=6,travel_limit=[0,6])").unwrap();
+    let args = [
+        "inspect",
+        "stage.iforge",
+        "--query",
+        "@motion.json",
+        "--issues-only",
+    ];
+    let mut q = json!({"kind":"motion","duration":2,"steps":5,"drives":[{"joint":"guide","coordinate":"travel","from":7,"to":3}],"pairs":[["base","slide"]],"measurements":[{"id":"gap","type":"point_distance","a":"base","b":"slide","range":[5.5,6.5]}]});
+    let write = |query: &Json| fs::write(root.join("motion.json"), query.to_string()).unwrap();
+    write(&q);
+    let full = run(root, &args[..4], 0);
+    let r = run(root, &args, 0);
+    assert_eq!(r["check_count"], 4);
+    assert_eq!(r["passed"], 2);
+    assert_eq!(
+        r["measurement_counts"],
+        json!({"pass":1,"measured":0,"violation":3,"unchecked":1})
+    );
+    assert_eq!(r["closest_separated"]["index"], 2);
+    assert_eq!(r["frames"][0]["error"], full["frames"][0]["error"]);
+    assert_eq!(r["frames"][0]["error"]["code"], "E_JOINT_LIMIT");
+    assert_eq!(r["omitted"]["frames"], 1);
+    assert_eq!(r["frames"][1]["index"], 2);
+    assert_eq!(r["frames"][1]["measurements"][0]["status"], "violation");
+    for (at, state) in [(2, "contact"), (3, "penetrating")] {
+        assert_eq!(r["frames"][at]["state"], state);
+        assert_eq!(
+            r["frames"][at]["interference"],
+            full["frames"][at + 1]["interference"]
+        );
+    }
+    q["pairs"] = json!([]);
+    write(&q);
+    let r = run(root, &args, 0);
+    assert_eq!(r["frames"][1]["state"], "unchecked");
+    assert_eq!(r["check_count"], 0);
+    assert_eq!(r["passed"], 0);
+}

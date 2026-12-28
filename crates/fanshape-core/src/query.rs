@@ -76,7 +76,51 @@ pub struct Drive {
 }
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct Coupling {
+    pub source_joint: String,
+    pub source_coordinate: String,
+    pub joint: String,
+    pub coordinate: String,
+    pub ratio: f64,
+    #[serde(default)]
+    pub offset: f64,
+}
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MeasurementType {
+    PointDistance,
+    AxisAngle,
+    SignedAngle,
+    ProjectedDisplacement,
+}
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Measurement {
+    pub id: String,
+    #[serde(rename = "type")]
+    pub kind: MeasurementType,
+    pub a: String,
+    pub b: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pa: Option<Vector3>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pb: Option<Vector3>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub da: Option<Vector3>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub db: Option<Vector3>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub normal: Option<Vector3>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub range: Option<[f64; 2]>,
+}
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Motion {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub measurements: Vec<Measurement>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub couplings: Vec<Coupling>,
     pub drives: Vec<Drive>,
     pub steps: usize,
     pub duration: f64,
@@ -361,6 +405,8 @@ pub enum Query {
         samples: Option<usize>,
     },
     Assembly {
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        measurements: Vec<Measurement>,
         #[serde(skip_serializing_if = "Option::is_none")]
         offset: Option<usize>,
         #[serde(skip_serializing_if = "Option::is_none")]

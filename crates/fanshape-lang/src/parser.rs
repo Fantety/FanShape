@@ -297,29 +297,43 @@ impl<'a> Parser<'a> {
         let decl = self.name()?;
         if !matches!(
             decl.as_str(),
-            "param" | "let" | "part" | "external" | "instance" | "mate"
+            "param" | "let" | "part" | "external" | "instance" | "mate" | "template"
         ) {
             return Err(Error::parse(
                 line,
-                "expected param, let, part, external, instance or mate",
+                "expected param, let, template, part, external, instance or mate",
             ));
         }
         let name = self.name()?;
         let mut formals = Vec::new();
-        if decl == "let" && self.eat("(") {
-            if registry::lookup(&name).is_some() || function::builtin(&name) || name == "pi" {
+        if decl == "template" {
+            self.need("(")?;
+        }
+        if decl == "template" || (decl == "let" && self.eat("(")) {
+            // This spelling was a valid numeric function before explicit tables.
+            let legacy_function = decl == "let" && name == "fuse_rows";
+            if (!legacy_function && registry::lookup(&name).is_some())
+                || function::builtin(&name)
+                || name == "pi"
+            {
                 return Err(Error::parse(
                     line,
                     format!("cannot redefine built-in {name}"),
                 ));
             }
             formals.push(self.name()?);
-            if self.eat(",") {
-                let second = self.name()?;
-                if second == formals[0] {
+            while self.eat(",") {
+                if formals.len() >= if decl == "template" { 12 } else { 2 } {
+                    return Err(Error::parse(
+                        line,
+                        "too many parameters (function: 2, template: 12)",
+                    ));
+                }
+                let next = self.name()?;
+                if formals.contains(&next) {
                     return Err(Error::parse(line, "duplicate function parameter"));
                 }
-                formals.push(second);
+                formals.push(next);
             }
             self.need(")")?;
         }

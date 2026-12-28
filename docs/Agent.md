@@ -75,10 +75,10 @@ fanshape inspect v2.iforge --query '{"kind":"section","axis":"x","offset":3}' --
 
 ## 增量编辑与局部纠错
 
-新建用 `eval --code` 或完整源文件，改已有数值用 `--set`，追加加工或新增本地声明用 `--patch`。一批片段可新增 `param/let/part`，或用 `extend` 为已有本地零件追加管道。不要与 `--set`、外部更新、缓存、打包或布局模式混用。
+新建用 `eval --code` 或完整源文件，改已有数值用 `--set`，追加加工或新增本地声明用 `--patch`。一批片段可新增 `param/let/template/part`，或用 `extend` 为已有本地零件追加管道。不要与 `--set`、外部更新、缓存、打包或布局模式混用。
 
 - `edited/added` 描述源码；`rebuilt` 是重新构建的定义，不等于形状一定不同；`parts/validation` 仅详列受影响的可见实体，`unchanged` 是其余数量。共享 `dowel` 更新 `pin_a/pin_b`，未放置定义列在 `unplaced`。装配项的 `change` 区分 `definition_rebuilt` 与 `pose_only`，`pose` 是世界标架。有效不等于已验干涉。截断看 `truncated`、`more`；详查用 `inspect SOURCE --json`、`--part`、`assembly`、`dependencies` 或 `assets`。
-- `inspect` 的 `query={"kind":"source","name":"plate"}` 仅读取活动快照内一个本地 `param/let/part`，使用位置参数传入源文件，不可指定实例、外部件或其他筛选。`line` 从 1 起，`span` 为整份源中从 0 起的半开字节区间；`source` 每页最多 8192 UTF-8 字节，按声明内的 `offset=next_offset` 继续。若文件变化，丢弃旧页重新读取。
+- `inspect` 的 `query={"kind":"source","name":"plate"}` 仅读取活动快照内一个本地 `param/let/template/part`，使用位置参数传入源文件，不可指定实例、外部件或其他筛选。`line` 从 1 起，`span` 为整份源中从 0 起的半开字节区间；`source` 每页最多 8192 UTF-8 字节，按声明内的 `offset=next_offset` 继续。若文件变化，丢弃旧页重新读取。
 - 提交前失败 `state_changed=false`，按 `error`、`edit.target`、`patch_line` 和合成源的 `source_line` 修正。若命令中断，先检查目标文件和声明是否已更新，避免把加工重复追加到已编辑的源上。
 
 CLI 每次从文件建立独立基线，不能用 stdin 或 `--code` 配合 `--patch`，不覆盖输入：
@@ -180,6 +180,33 @@ fanshape inspect examples/linear-stage.iforge --query '{"kind":"motion","steps":
 - `instances` 可选，默认返回全部实例的世界位姿，显式给出时须非空且不重复。仅过滤位姿，不影响求解与干涉对。`pairs` 可选，须为不同实例组成的不重复无序对。返回位姿按字节预算检查，实例对检查总数（`steps × 对数`）最多 128 次。勿和 `part`、`file`、`lint` 合用。只在活动装配可用；不改变源文件或已导出结果。
 - `frames` 每帧给出 `index,time,values`（值按 `drives` 顺序），成功时返回 `poses`、全装配 `dof` 及 `interference`。只解算驱动涉及的连通分量，沿用本次查询上一成功帧的初值，首帧从当前设计开始。`color_rgb` 按实例列一次。欠约束位姿只是可行样本，不能据此认定轨迹唯一。
 - `counts` 按帧汇总 `state`。未指定检查对是 `unchecked`，不是无干涉；多对时按 `penetrating`、`uncertain`、`contact`、`separated` 的优先级汇总，逐对结果保留距离、公共体积或错误。`failed` 表示越限、冲突或求解失败，此帧只提供错误，不发布虚构位姿或间隙。`failed_ranges` 为连续失败的闭区间索引。`first_issue` 指首个穿透、不确定或失败帧，接触单独计数。即使为 `null` 也**不能证明连续运动无碰撞**。若要保存某帧，请用对应设计参数重新 `eval`、核对位姿后再导出。
+
+### 机构测量与比例联动
+
+先固定真实机架，用局部铰点、定长连接和运动副建立约束，再装入细节件。所有零件分别 `ground` 只会得到静态快照，不能用其零自由度宣称机构闭合。把独立输入保存在 `param`，用 `let` 表达派生量。可变尺寸构件参见[实体模板](ForgeScript.md#实体模板与显式数值表)。
+
+将[模型](../skills/fanshape/assets/studies/paired-linkage.iforge)、[位姿查询](../skills/fanshape/assets/studies/linkage-pose.json)和[运动查询](../skills/fanshape/assets/studies/linkage-motion.json)复制到同一可写目录，从该目录执行：
+
+```powershell
+fanshape eval paired-linkage.iforge --set lift_R=30 --set lift_L=-30 --set slide_mm=35 --save offset.iforge --no-overwrite --json
+fanshape inspect offset.iforge --query '@linkage-pose.json' --issues-only --json
+fanshape inspect paired-linkage.iforge --query '@linkage-motion.json' --issues-only --json
+```
+
+`assembly`（不指定 `part`、`offset`、`limit`）和 `motion` 可加 `measurements` 数组。每项包含非空唯一 `id`（最多 128 字节，不含控制字符）、`type`、实例或刚性子装配叶片路径 `a,b`。点和方向均为**各自局部**三元组，按求解后的世界位姿变换；`pa,pb` 默认为原点，点坐标绝对值不超过 10⁹ mm，方向须可归一化。与 `instances` 回传筛选无关。每次至多 64 项、总计 2048 个测量样本。
+
+| `type` | 局部输入 | 结果 |
+|---|---|---|
+| `point_distance` | 可选 `pa,pb` | 两点距离，mm |
+| `projected_displacement` | 可选 `pa,pb`，必填 `da` | B 点减 A 点，沿 A 的 `da` 有符号投影，mm；不是相对首帧的差值 |
+| `axis_angle` | 仅 `da,db` | 两有向轴夹角，0–180°，无旋向和累计圈数 |
+| `signed_angle` | `da,db` 及 A 局部 `normal` | 两轴沿法向投影到平面，从 A 转到 B，按右手规则有符号，−180° 至 180°。投影退化标为 `unresolved`，跨越 ±180° 不自动展开 |
+
+可选 `range:[min,max]` 用原始值按闭区间判定，公差须包含在上下界内。静态或成功帧的 `measurements` 记录数值；`measurement_counts` 分别累计 `pass`、无区间的 `measured`、`violation`、`unchecked`。每项 `measurement_summary` 给出有效样本的极值、次数、违反及未检查数。存在违反优先标为 `violation`；否则缺样标为 `unresolved`。求解失败不复用前帧数值。`first_measurement_issue` 标出运动中首个测量问题或求解失败，它与求解和干涉的 `first_issue` 分开。范围检查是报告而非附加约束，不改变 CLI 退出码。
+
+`motion.couplings` 允许从直接驱动派生线性目标，例如 `{"source_joint":"guide","source_coordinate":"travel","joint":"indicator","coordinate":"angle","ratio":3,"offset":0}`。目标 = 源 × 非零比例 + 偏置（默认 0），比例的单位是目标单位/源单位，可反向，支持 `to` 或 `rate`。目标保留其限位；不能串联、成环或重复指定。直接驱动与派生驱动合计最多 16 项，回执 `drives` 按此顺序展开。只读采样不会重算任意源公式；正式姿态应以同一输入参数驱动源文件中的各个坐标，修改比例后同步修改查询。
+
+样例的左右升降为 +30/−30 mm，右侧定长约 157.013 mm。原始模型的 9 帧采样只验证两对实体的 18 次分离、27 个有范围的测量样本和 18 个无范围的观测值。它不模拟齿轮接触、弹性或载荷，不代表整个装配无干涉。另查装配、拆卸、啮合全程和实际接口。
 
 ## 面查询和静态干涉
 
@@ -625,6 +652,9 @@ fanshape inspect changed.brep --against changed.iforge --query '{"kind":"export"
 PowerShell 建议把 JSON 保存为 UTF-8 文件，写成 `--query '@checks.json'`、`--preview '@view.json'`、`--asset-updates '@updates.json'`。按命令工作目录解析，支持带空格及中文路径，保留内联形式。文本输入允许开头的 UTF-8 BOM；摘要仍覆盖原始字节。语法错误和重复键会被拒绝。
 
 `eval`、`export`、`lint`、`inspect` 支持 `--issues-only --json`（不与 `--summary` 同用）：保留核验状态、警告、错误、违反及未决，省去成功要求和几何大表，`omitted` 记录数量。`reach/compare` 只省略明确达到间隙要求的对象对；保留未决帧及 `continuous_verified:false`。`check_count/passed` 在验收或试算时计要求，在运动检查时计对象对，在交付核验时计请求的检查阶段，在多文件导出时计精确交换目标（已验证并发布才计通过）。未知查询不会猜测性过滤。要获得通过证据，去掉此选项。输出精简不减少计算，也不改变退出码。
+
+- `scene` 省略对象、语义锚点和基准大表；显式要求 `interference:true` 时以 `interference.pair_counts` 统计分页前实际检查的候选对。`scene` 和 `motion` 仅将 `separated` 计作通过，保留接触、穿透、不确定、错误、未检查与求解失败。`closest_separated` 给出实际测得分离的候选对中距离最小的一对，运动还标出采样索引；没有此字段不是零间隙，也不能把候选对最小值当作全局下界。运动省略位姿和正常帧，测量统计与干涉对计数分开；检查 `measurement_summary`、`first_measurement_issue` 和剩余自由度。
+- `assembly` 和 `scene.assembly` 保留冗余、奇异、未约束分量；`reported_instances`、`grounded_instances` 只计本次报告的顶层刚体。至少两个且全部固定时出现 `all_reported_grounded:true`，分页时不能外推至整机。同一对象中完全相同的建模告警来源可合并为 `count`，不同特征不合并。
 
 `fanshape --help` 列出命令，`fanshape inspect --help` 等子命令帮助说明参数。`doctor --json` 检查内核和交换格式。`eval` 支持 `.iforge`、`--code` 或标准输入，可重复传 `--set` 和 `--out`。`--save` 生成可供下次调用的完整 `.iforge`，也计入输出数量。外部 CAD 可独立 `inspect`，或由 `.iforge` 的 `external` 引用；不能把 CAD 文件本身作为可编辑设计源。
 

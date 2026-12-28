@@ -156,7 +156,7 @@ fn mixed_members_keep_their_own_entry_direction_and_termination() {
         let members = &mut cuts[..n];
         assert_eq!(boolean::separated(members, |cut| &cut.bounds), n == 3);
         for _ in 0..2 {
-            let result = b.execute_cuts(stock.clone(), members, 0).unwrap();
+            let result = b.execute_cuts(stock.clone(), members, 0, |_, e| e).unwrap();
             let removed = volume - b.info(&result).unwrap().volume;
             let expected = PI * (4. * total_depth + 5. * n as f64);
             assert!((removed - expected).abs() < 1e-6);
@@ -172,4 +172,39 @@ fn mixed_members_keep_their_own_entry_direction_and_termination() {
             members.reverse();
         }
     }
+}
+
+#[test]
+fn raised_workplanes_name_the_failing_member_and_keep_the_specified_diameter() {
+    let mut engine = crate::Engine::new(OcctKernel::new().unwrap());
+    for (face, z, sign) in [("top", 16., 1.), ("bottom", -16., -1.)] {
+        let error=engine.rebuild(format!("part p=box(50,40,10)|add(cyl(6,12,at=(0,0,{})))|hole(d=9,face={face},at=[(0,0),(15,0)])",10.*sign)).unwrap_err();
+        assert_eq!(error.code, "E_TYPE");
+        assert!(error.reason.contains("entry coverage 0 of"), "{error:?}");
+        assert!(error.suggestion.contains("cyl(d=9,h="));
+        let m = error.argument.unwrap().machining.unwrap();
+        assert_eq!(m.member, 2);
+        assert_eq!(m.face, face);
+        assert_eq!(m.uv, [15., 0.]);
+        assert_eq!(m.normal, [0., 0., sign]);
+        assert!((m.entry[2] - z).abs() < 1e-6);
+        assert_eq!(m.diameter, Some(9.));
+    }
+    for op in ["hole(d=9)", "cut(cyl(d=9,h=12))"] {
+        let model = engine
+            .rebuild(format!("part p=box(50,40,10)|{op}"))
+            .unwrap();
+        let removed = 20000. - model["parts"]["p"]["volume"].as_f64().unwrap();
+        assert!((removed - PI * 4.5 * 4.5 * 10.).abs() < 1e-6);
+    }
+    let bad = engine
+        .rebuild(
+            "template post(x,r)=cyl(r,10,at=(x,0,0))\npart p=fuse_rows(post,[(0,2),(1,-3),(2,4)])"
+                .into(),
+        )
+        .unwrap_err();
+    assert!(
+        bad.reason.contains("template post called at line 2, row 2"),
+        "{bad:?}"
+    );
 }

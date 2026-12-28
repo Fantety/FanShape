@@ -97,6 +97,7 @@ pub(crate) fn same_geometry(a: &Value, b: &Value) -> bool {
                     continue;
                 }
                 if x.name != y.name
+                    || x.row_step() != y.row_step()
                     || (matches!(
                         x.name.as_str(),
                         "datum_plane" | "datum_axis" | "datum_child"

@@ -6,16 +6,24 @@ source      = declaration, { separator, declaration }, [ ";" ] ;
    parts, once per target. Calls must be registered pipeline features. *)
 patch       = edit, { separator, edit }, [ ";" ] ;
 edit        = ("param" | "let" | "part"), name, "=", expression
-            | function
+            | function | template
             | "extend", name, "|", call, { "|", call } ;
 separator   = ";" | ? a line break between complete declarations ? ;
 declaration = ("param" | "let" | "part" | "instance" | "mate"), name, "=", expression
-            | function
+            | function | template
             | "external", name, "=", "asset", "(", argument, { ",", argument }, [ "," ], ")" ;
 function    = "let", name, "(", name, [ ",", name ], ")", "=", expression ;
 (* Distinct local scalar parameters. Pure arithmetic, numeric captures, positional
    math or user functions only. Result: number, pair or triple. No recursion,
    geometry, pipelines, builtin redefinition or higher-order calls. *)
+template    = "template", name, "(", name, { ",", name }, ")", "=", expression ;
+(* 1..12 distinct formals. An application is an ordinary call with positional
+   numbers or numeric pairs/triples. Body: a registered solid constructor with
+   optional pipeline; numeric captures and pure math, no nested templates,
+   assembly or external I/O. At most 65536 expression visits across expansions.
+   fuse_rows(shape,rows) takes a template identifier and a list of 1..64
+   argument lists. It expands to the first solid followed by ordered add calls.
+   This is not an instance array or an iteration statement. *)
 string      = ? UTF-8 double-quoted JSON string with JSON escapes ? ;
 (* asset(path, member=N, sha256=HASH) takes literal string path and exactly
    64 hexadecimal characters in HASH (string). STEP/STP/BREP: 1-based

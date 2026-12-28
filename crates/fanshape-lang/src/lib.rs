@@ -12,6 +12,7 @@ pub use function::Function;
 pub use parser::patch::{Edit, PatchMap, apply_patch, source_declaration};
 mod registry;
 mod schedule;
+mod template;
 use parser::{Def, Expr, Kind};
 pub use registry::spec;
 pub use schedule::{Declaration, Reference, SourceGraph};
@@ -20,6 +21,7 @@ use std::{
     collections::{BTreeMap, HashSet},
     sync::Arc,
 };
+pub use template::{RowStep, Site as ExpansionSite};
 const MAX_DATUM_DEPTH: usize = 128;
 fn datum_depth_error(line: usize, op: &str) -> Error {
     Error::new(
@@ -45,7 +47,19 @@ pub struct MateDiagnostic {
     pub mates: Vec<String>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MachiningDiagnostic {
+    pub face: String,
+    pub member: usize,
+    pub uv: [f64; 2],
+    pub entry: [f64; 3],
+    pub normal: [f64; 3],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub diameter: Option<f64>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ArgumentDiagnostic {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machining: Option<MachiningDiagnostic>,
     pub operation: String,
     pub parameter: String,
     pub expected: String,
@@ -167,8 +181,10 @@ pub enum Value {
     List(Arc<Vec<Value>>),
     Call(Arc<Call>),
 }
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Call {
+    /// Original template and one-based table row, independent of the feature line.
+    pub expansion: Option<Arc<ExpansionSite>>,
     /// Height of this datum subtree, zero for non-datum operations.
     pub datum_depth: usize,
     /// Direct source names before folding. Literal symbols are not references.
@@ -294,6 +310,8 @@ pub fn set(source: &str, changes: &Params) -> Result<String> {
     Ok(text)
 }
 struct Graph<'a> {
+    scope: Option<template::Scope>,
+    expansion_budget: usize,
     function_budget: usize,
     defs: &'a BTreeMap<String, Def>,
     radii: BTreeMap<&'a str, &'a RadiusBinding>,
@@ -335,6 +353,8 @@ impl<'a> Graph<'a> {
             .collect();
         Self {
             defs,
+            scope: None,
+            expansion_budget: 65_536,
             function_budget: 1_048_576,
             radii: BTreeMap::new(),
             driven: false,
@@ -363,6 +383,11 @@ impl<'a> Graph<'a> {
                 _ => Err(Error::new("E_DEPENDENCY", format!("undefined name: {key}"))),
             };
         };
+        if def.decl == "template" {
+            return Err(invalid(format!(
+                "{key} is a solid template; supply its arguments"
+            )));
+        }
         if !self.active.insert(key.into()) {
             return Err(Error::new(
                 "E_DEPENDENCY",
@@ -381,6 +406,14 @@ impl<'a> Graph<'a> {
         Ok(v)
     }
     fn eval(&mut self, e: &Expr) -> Result<Value> {
+        if self.scope.is_some() {
+            self.expansion_budget = self.expansion_budget.checked_sub(1).ok_or_else(|| {
+                Error::new(
+                    "E_BUDGET",
+                    "template expansion exceeds 65536 expression visits",
+                )
+            })?;
+        }
         self.depth += 1;
         if self.depth > 128 {
             return Err(invalid("dependency depth limit"));
@@ -400,7 +433,22 @@ impl<'a> Graph<'a> {
     }
     fn eval_inner(&mut self, e: &Expr) -> Result<Value> {
         match &e.kind {
-            Kind::Name(s) => self.resolve(s),
+            Kind::Name(s) => {
+                if let Some(scope) = &self.scope {
+                    if let Some(v) = scope.locals.get(s) {
+                        return Ok(v.clone());
+                    }
+                    let v = self.resolve(s)?;
+                    if !matches!(v, Value::Num(_) | Value::Function(_) | Value::Symbol(_)) {
+                        return Err(invalid(
+                            "templates may only capture numbers and numeric functions",
+                        ));
+                    }
+                    Ok(v)
+                } else {
+                    self.resolve(s)
+                }
+            }
             Kind::Text(s) => Ok(Value::Text(s.clone())),
             Kind::Number(n) => finite(*n),
             Kind::List(v) => Ok(Value::List(Arc::new(
@@ -461,6 +509,18 @@ impl<'a> Graph<'a> {
         input: Option<Value>,
         ready: &mut BTreeMap<usize, Value>,
     ) -> Result<Value> {
+        if self.defs.get(n).is_some_and(|d| d.decl == "template") {
+            if input.is_some() || args.iter().any(|(k, _)| !k.is_empty()) {
+                return Err(invalid(
+                    "templates are solid expressions with positional arguments",
+                ));
+            }
+            let values = args
+                .iter()
+                .map(|(_, e)| self.argument(e))
+                .collect::<Result<Vec<_>>>()?;
+            return self.instantiate(n, &values, line, None);
+        }
         if function::builtin(n) || self.defs.get(n).is_some_and(|d| !d.formals.is_empty()) {
             if input.is_some() || args.iter().any(|(k, _)| !k.is_empty()) {
                 return Err(invalid("positional math arguments only"));
@@ -526,6 +586,10 @@ impl<'a> Graph<'a> {
             if let Kind::Name(s) = &expr.kind
                 && !param.literal_in(n, s, self)
                 && self.declared(s)
+                && !self
+                    .scope
+                    .as_ref()
+                    .is_some_and(|t| t.locals.contains_key(s))
             {
                 references.insert(key.into(), s.clone());
             }
@@ -574,6 +638,9 @@ impl<'a> Graph<'a> {
             mapped.insert(key.into(), v);
         }
         op.check(&mapped).map_err(|e| e.at(line, n))?;
+        if n == "fuse_rows" {
+            return self.fuse_rows(mapped["shape"].symbol()?, mapped["rows"].list()?, line);
+        }
         if matches!(n, "profile" | "path" | "surface") {
             function::check_geometry(n, &mapped).map_err(|e| e.at(line, n))?;
         }
@@ -636,6 +703,7 @@ impl<'a> Graph<'a> {
             0
         };
         Ok(Value::Call(Arc::new(Call {
+            expansion: self.scope.as_ref().map(|s| s.site.clone()),
             datum_depth,
             name: n.into(),
             line,
@@ -657,7 +725,11 @@ pub fn sketch_inputs(source: &str, name: &str) -> Result<(Value, BTreeMap<String
     let mut graph = Graph::new(&defs);
     let source_graph = SourceGraph::collect(&graph);
     for (key, _) in source_graph.order(Some(name), &graph)? {
-        graph.resolve(key)?;
+        if defs[key].decl == "template" {
+            graph.check_template(key)?;
+        } else {
+            graph.resolve(key)?;
+        }
     }
     let value = graph.resolve(name)?;
     if !matches!(
@@ -726,6 +798,10 @@ pub fn compile_with_radii(
         }
         g.driven = driven;
         let d = &defs[key];
+        if d.decl == "template" {
+            g.check_template(key)?;
+            continue;
+        }
         let v = g.resolve(key)?;
         match d.decl.as_str() {
             "param" => {

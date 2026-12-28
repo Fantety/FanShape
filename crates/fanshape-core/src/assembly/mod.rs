@@ -1,6 +1,7 @@
 //! A definition lives in its local coordinate system. Only the solved poses
 //! cross into the geometry layer. Replaying the same source uses the same seeds.
 mod joint;
+mod measurement;
 mod motion;
 mod solver;
 mod sparse;

@@ -22,8 +22,7 @@ pub struct QuerySpec {
 
 pub(crate) const GENERAL: &str =
     "check query kind and fields in topic=inspection; omit unused fields, not null";
-const SOURCE: &str =
-    "supply a local param, let or part name and optional byte offset; see topic=parameters";
+const SOURCE: &str = "supply a local param, let, template or part name and optional byte offset; see topic=parameters";
 const EXPORT: &str = "supply file and query.kind=export; see topic=export";
 const ACCEPTANCE: &str =
     "provide checks with id, type, a, b and minimum for clearance only; see topic=validation";
@@ -31,7 +30,8 @@ const TRIAL: &str = "provide candidates with id and numeric set, plus shared acc
 const PATH: &str = "check trajectory, path and clearance fields; see topic=paths";
 const REFERENCE: &str = "check occurrence ids, file digests and frame fields in topic=reference";
 const SCENE: &str = "check definition, name, instance and pagination in topic=scene";
-const MOTION: &str = "check drives, duration, steps and pairs; see topic=motion";
+const MOTION: &str =
+    "check drives, couplings, duration, steps, pairs and measurements; see topic=motion";
 const SKETCH: &str =
     "supply name with instance for active projection, or code/file for a draft; see topic=sketches";
 const STRUCTURE: &str = "check allowed fields and limits in topic=structure";

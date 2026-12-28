@@ -109,6 +109,19 @@ impl<K: Kernel> Builder<'_, K> {
         tag: u32,
     ) -> Result<K::Shape> {
         let t = self.solid(c.arg("tool")?)?;
+        if c.row_step() == Some(fanshape_lang::RowStep::Join) {
+            // Each row was checked at its boundary. Reuse the effect check's
+            // post-union summary rather than integrating the result again.
+            let (result, _, after) = self.checked_boolean(&s, &t, Boolean::Add, tag)?;
+            if after.solids != 1 {
+                return Err(Error::new(
+                    "E_TOPOLOGY", "row does not form one connected solid with previous rows",
+                ).with_suggestion(
+                    "check the row position, orientation and overlap; order connecting rows first or use separate instances",
+                ));
+            }
+            return Ok(result);
+        }
         let b = match c.name.as_str() {
             "add" => Boolean::Add,
             "cut" => Boolean::Cut,

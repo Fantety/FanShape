@@ -328,3 +328,205 @@ fn drives_cannot_override_a_ground_and_roundoff_is_not_a_limit_violation() {
     );
     assert_eq!(q["counts"], json!({"unchecked":4}));
 }
+
+const LINKAGE: &str = include_str!("../../../skills/fanshape/assets/studies/paired-linkage.iforge");
+#[test]
+fn paired_linkage_uses_one_ground_and_solves_independent_lifts_and_cross_slide() {
+    let pose: Json = serde_json::from_str(include_str!(
+        "../../../skills/fanshape/assets/studies/linkage-pose.json"
+    ))
+    .unwrap();
+    let sweep: Json = serde_json::from_str(include_str!(
+        "../../../skills/fanshape/assets/studies/linkage-motion.json"
+    ))
+    .unwrap();
+    let mut e = model(LINKAGE);
+    let before = scene(&e);
+    let q = inspect(&e, sweep);
+    assert_eq!(q["counts"], json!({"separated":9}));
+    assert_eq!(q["drives"][1]["from"], -150.);
+    assert_eq!(
+        q["measurement_counts"],
+        json!({"pass":27,"measured":18,"unchecked":0,"violation":0})
+    );
+    assert!(q["first_measurement_issue"].is_null());
+    let sums = &q["measurement_summary"];
+    assert_eq!(sums[0]["status"], "pass");
+    assert_eq!(sums[2]["status"], "measured");
+    assert!(sums[2]["max"].as_f64().unwrap() > 15.);
+    assert!(sums[2]["min"].as_f64().unwrap() < -15.);
+    assert!((sums[3]["max"].as_f64().unwrap() - 150.).abs() < 1e-6);
+    assert_eq!(scene(&e), before);
+    for [right, left, x] in [
+        [0, 0, 0],
+        [30, 0, 0],
+        [60, 60, 50],
+        [-55, -55, -50],
+        [0, 0, 65],
+        [-35, 35, -65],
+        [70, -65, 0],
+        [30, -30, 35],
+        [-65, 70, 65],
+    ] {
+        let settings = [
+            ("lift_R".to_owned(), right as f64),
+            ("lift_L".to_owned(), left as f64),
+            ("slide_mm".to_owned(), x as f64),
+        ]
+        .into();
+        let build = e
+            .rebuild(fanshape_lang::set(LINKAGE, &settings).unwrap())
+            .unwrap();
+        assert!(build["datum_warnings"].is_null() || build["datum_warnings"] == json!([]));
+        let q = inspect(&e, pose.clone());
+        assert_eq!(q["dof"], 0);
+        assert_eq!(
+            q["instances"]
+                .as_object()
+                .unwrap()
+                .values()
+                .filter(|i| i["grounded"] == true)
+                .count(),
+            1
+        );
+        assert_eq!(q["instances"]["base"]["grounded"], true);
+        assert_eq!(q["measurement_counts"]["pass"], 3, "{q}");
+        let ms = &q["measurements"];
+        near(
+            [
+                ms[0]["value"].as_f64().unwrap(),
+                ms[1]["value"].as_f64().unwrap(),
+                ms[2]["value"].as_f64().unwrap(),
+            ],
+            [right as f64, left as f64, 157.012738336735],
+        );
+        assert_eq!(ms[3]["status"], "measured");
+    }
+}
+#[test]
+fn coupled_motion_measures_local_points_and_oriented_axes_outside_the_pose_filter() {
+    let e = model(
+        "part p=box(2,3,4);instance a=place(p,(8,2,5),y,90);instance b=place(p);mate fix=ground(a);mate j=cylindrical(a,b,angle=0,travel=0,angle_limit=[-100,110])",
+    );
+    let orig = scene(&e);
+    let q = json!({"kind":"motion","steps":3,"duration":2,"instances":["a"],
+        "drives":[{"joint":"j","coordinate":"travel","from":-2,"rate":2}],
+        "couplings":[{"source_joint":"j","source_coordinate":"travel","joint":"j","coordinate":"angle","ratio":-45,"offset":10}],
+        "measurements":[
+            {"id":"depth","type":"projected_displacement","a":"a","b":"b","da":[0,0,3],"pa":[0,0,1],"range":[-4,0]},
+            {"id":"tilt","type":"axis_angle","a":"a","b":"b","da":[2,0,0],"db":[1,0,0]},
+            {"id":"length","type":"point_distance","a":"a","b":"b","pb":[1,0,0]}]});
+    let r = inspect(&e, q.clone());
+    assert_eq!(r["counts"], json!({"unchecked":3}));
+    assert_eq!(
+        r["measurement_counts"],
+        json!({"pass":2,"measured":6,"violation":1,"unchecked":0})
+    );
+    assert_eq!(r["first_measurement_issue"]["index"], 2);
+    assert!(r["first_issue"].is_null());
+    for (i, f) in r["frames"].as_array().unwrap().iter().enumerate() {
+        let t = 2. * i as f64 - 2.;
+        let angle = 10. - 45. * t;
+        assert_eq!(f["values"], json!([t, angle]));
+        assert!(f["poses"]["b"].is_null());
+        let m = &f["measurements"];
+        near(
+            [
+                m[0]["value"].as_f64().unwrap(),
+                m[1]["value"].as_f64().unwrap(),
+                m[2]["value"].as_f64().unwrap(),
+            ],
+            [t - 1., angle.abs(), (t * t + 1.).sqrt()],
+        );
+    }
+    let mut limited = q.clone();
+    limited["couplings"][0]["ratio"] = json!(100);
+    let partial = inspect(&e, limited);
+    assert_eq!(partial["failed_ranges"], json!([[0, 0], [2, 2]]));
+    assert_eq!(partial["frames"][0]["error"]["code"], "E_JOINT_LIMIT");
+    assert_eq!(partial["measurement_counts"]["unchecked"], 6);
+    for (key, value) in [
+        ("ratio", json!(1e9)),
+        ("ratio", json!(0)),
+        ("source_coordinate", json!("angle")),
+        ("coordinate", json!("travel")),
+    ] {
+        let mut bad = q.clone();
+        bad["couplings"][0][key] = value;
+        assert!(e.inspect(None, false, Some(&bad)).is_err(), "{bad}");
+    }
+    let mut over = q.clone();
+    over["steps"] = json!(128);
+    over["measurements"] = json!(vec![q["measurements"][0].clone(); 17]);
+    assert_eq!(
+        e.inspect(None, false, Some(&over)).unwrap_err().code,
+        "E_BUDGET"
+    );
+    assert_eq!(orig, scene(&e));
+}
+#[test]
+fn an_unsolved_frame_never_inherits_the_last_measurement_or_passes_a_range() {
+    let e = model(&format!("{PAIR}mate lock=ground(b);mate j=prismatic(a,b)"));
+    let m = json!({"type":"point_distance","id":"gap","a":"a","b":"b","range":[0,0]});
+    let q = inspect(
+        &e,
+        json!({"kind":"motion","steps":3,"duration":1,"drives":[{"joint":"j","coordinate":"travel","from":0,"to":2}],"measurements":[m]}),
+    );
+    assert_eq!(q["measurement_summary"][0]["status"], "unresolved");
+    assert_eq!(q["measurement_counts"]["unchecked"], 2);
+    assert_eq!(q["first_measurement_issue"]["index"], 1);
+    assert!(q["frames"][1].get("measurements").is_none());
+    let request = json!({"kind":"assembly","measurements":[m]});
+    assert_eq!(
+        inspect(&e, request.clone())["measurement_counts"]["pass"],
+        1
+    );
+    for (key, value) in [
+        ("da", json!([0, 0, 0])),
+        ("id", json!("\n")),
+        ("b", json!("none")),
+        ("a", json!("a/wrong")),
+        ("range", json!([10, 2])),
+        ("type", json!("axis_angle")),
+        ("typo", json!(1)),
+    ] {
+        let mut bad = request.clone();
+        bad["measurements"][0][key] = value;
+        assert!(e.inspect(None, false, Some(&bad)).is_err(), "{bad}");
+    }
+    for bad in [
+        json!({"kind":"assembly","limit":1,"measurements":[m]}),
+        json!({"kind":"assembly","measurements":[m,m]}),
+        json!({"kind":"assembly","measurements":[{"id":"d","a":"a","b":"b","type":"projected_displacement","da":[0,0,0]}]}),
+    ] {
+        assert!(e.inspect(None, false, Some(&bad)).is_err(), "{bad}");
+    }
+    assert!(e.inspect(Some("a"), false, Some(&request)).is_err());
+}
+
+#[test]
+fn signed_angles_project_about_local_normals_and_never_fabricate_a_singular_value() {
+    let e = model(
+        "part p=box(2,3,4);instance a=place(p,(8,2,5),y,90);instance b=place(p);mate fix=ground(a);mate j=revolute(a,b,angle=0)",
+    );
+    let q = json!({"kind":"motion","steps":3,"duration":2,
+        "drives":[{"joint":"j","coordinate":"angle","from":-50,"to":50}],
+        "measurements":[
+            {"id":"yaw","type":"signed_angle","a":"a","b":"b","da":[1,0,2],"db":[1,0,-1],"normal":[0,0,3]},
+            {"id":"reverse","type":"signed_angle","a":"a","b":"b","da":[1,0,0],"db":[1,0,0],"normal":[0,0,-1]},
+            {"id":"edge","type":"signed_angle","a":"a","b":"b","da":[0,1,0],"db":[1,0,0],"normal":[1,0,0],"range":[-180,180]}]});
+    let r = inspect(&e, q.clone());
+    for (i, f) in r["frames"].as_array().unwrap().iter().enumerate() {
+        let angle = 50. * i as f64 - 50.;
+        let m = &f["measurements"];
+        assert!((m[0]["value"].as_f64().unwrap() - angle).abs() < 1e-6);
+        assert!((m[1]["value"].as_f64().unwrap() + angle).abs() < 1e-6);
+    }
+    assert_eq!(r["first_measurement_issue"]["index"], 1);
+    assert_eq!(r["measurement_summary"][2]["status"], "unresolved");
+    assert_eq!(r["measurement_summary"][2]["unchecked"], 1);
+    assert!(r["frames"][1]["measurements"][2].get("value").is_none());
+    let mut invalid = q;
+    invalid["measurements"][0]["normal"] = json!([0, 0, 0]);
+    assert!(e.inspect(None, false, Some(&invalid)).is_err());
+}

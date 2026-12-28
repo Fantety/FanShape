@@ -181,7 +181,11 @@ impl Function {
                     }
                     (Code::Math(n.clone()), slots[0], *slots.last().unwrap())
                 } else {
-                    if !g.defs.get(n).is_some_and(|d| !d.formals.is_empty()) {
+                    if !g
+                        .defs
+                        .get(n)
+                        .is_some_and(|d| d.decl == "let" && !d.formals.is_empty())
+                    {
                         return Err(invalid(format!("expected a pure math function, got {n}")));
                     }
                     let Value::Function(f) = g.resolve(n)? else {

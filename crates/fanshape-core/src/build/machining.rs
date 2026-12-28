@@ -12,6 +12,50 @@ enum Setup {
     Datum(Frame),
 }
 
+impl Setup {
+    /// Report the definition-space location, not an assumed world placement.
+    /// Only decorate an identified member, never guess on compound failures.
+    fn diagnostic(self, c: &Call, index: usize, uv: Point3, mut e: Error) -> Error {
+        if !matches!(
+            e.code.as_str(),
+            "E_TYPE" | "E_FEATURE_FAILED" | "E_BOOLEAN_FAILED"
+        ) || uv[2] != 0.
+            || e.argument.is_some()
+        {
+            return e;
+        }
+        let (face, entry, normal) = match self {
+            Self::Extreme(frame, offset) => (
+                c.symbol("face", "top").unwrap_or("top"),
+                frame.position(uv, offset),
+                frame.plane(offset).normal,
+            ),
+            Self::Datum(frame) => ("datum", frame.transform(uv), frame.normal()),
+        };
+        let diameter = c.num("d").ok();
+        let mut suggestion = "check this member's workplane, entry, floor and prior openings; machine a recessed land before adding a raised feature if appropriate".to_owned();
+        if let Some(d) = diameter {
+            suggestion.push_str(&format!("; if an explicit cut is intended preserve diameter with cyl(d={d},h=...), not positional radius; choose axis, start and depth, preserve recesses and verify the result"));
+        }
+        e.argument = Some(Box::new(fanshape_lang::ArgumentDiagnostic {
+            operation: c.name.clone(),
+            parameter: "at".into(),
+            expected: "supported cutter footprint and valid termination".into(),
+            actual: format!("member {} on {face} at {entry:?} mm", index + 1),
+            example: format!("at=({},{})", uv[0], uv[1]),
+            machining: Some(fanshape_lang::MachiningDiagnostic {
+                face: face.into(),
+                member: index + 1,
+                uv: [uv[0], uv[1]],
+                entry,
+                normal,
+                diameter,
+            }),
+        }));
+        e.with_suggestion(&suggestion)
+    }
+}
+
 /// Keep the member coordinates, not the whole setup, through execution.
 /// A point in a pattern is unique and stays identifiable on reordering.
 #[derive(Clone, Copy)]
@@ -202,8 +246,11 @@ impl<K: Kernel> Builder<'_, K> {
     ) -> Result<()> {
         match entry {
             Entry::Extreme(plane) => {
-                if !self.supported(tool, stock, plane)? {
-                    return Err(invalid(missing));
+                let (full, covered) = self.kernel.footprint(tool, stock, plane).map_err(err)?;
+                if !Self::coverage_ok(full, covered) {
+                    return Err(invalid(format!(
+                        "{missing}; entry coverage {covered} of {full} mm^2"
+                    )));
                 }
                 Ok(())
             }
@@ -216,7 +263,10 @@ impl<K: Kernel> Builder<'_, K> {
 
     fn supported(&self, tool: &K::Shape, stock: &K::Shape, plane: k::Plane) -> Result<bool> {
         let (full, covered) = self.kernel.footprint(tool, stock, plane).map_err(err)?;
-        Ok(full > 0. && (full - covered).abs() <= k::TOL.area + full * k::TOL.relative)
+        Ok(Self::coverage_ok(full, covered))
+    }
+    fn coverage_ok(full: f64, covered: f64) -> bool {
+        full > 0. && (full - covered).abs() <= k::TOL.area + full * k::TOL.relative
     }
 
     fn plan_cut(
@@ -313,9 +363,12 @@ impl<K: Kernel> Builder<'_, K> {
         mut stock: K::Shape,
         cuts: &[PlannedCut<K::Shape>],
         tag: u32,
+        contextualize: impl Fn(usize, Error) -> Error,
     ) -> Result<K::Shape> {
         let batch = cuts.len() > 1 && boolean::separated(cuts, |cut| &cut.bounds);
-        for chunk in cuts.chunks(if batch { 32 } else { 1 }) {
+        let size = if batch { 32 } else { 1 };
+        for (block, chunk) in cuts.chunks(size).enumerate() {
+            let start = block * size;
             if let [cut] = chunk {
                 // The stock may have changed since preflight. This also covers
                 // a lone trailing member of an otherwise disjoint batch.
@@ -326,19 +379,19 @@ impl<K: Kernel> Builder<'_, K> {
                         cut.entry,
                         "overlapping machining pattern",
                     )
-                    .map_err(|e| cut.entry.context(e))?;
+                    .map_err(|e| contextualize(start, cut.entry.context(e)))?;
                 }
                 stock = self
                     .boolean(&stock, &cut.tool, Boolean::Cut, tag)
-                    .map_err(|e| cut.entry.context(e))?;
+                    .map_err(|e| contextualize(start, cut.entry.context(e)))?;
             } else {
                 let tools = chunk.iter().map(|cut| &cut.tool).collect::<Vec<_>>();
                 let set = self.op(Op::Compound, &tools, 0)?;
                 stock = self.boolean(&stock, &set, Boolean::Cut, tag)?;
             }
-            for cut in chunk {
+            for (i, cut) in chunk.iter().enumerate() {
                 cut.verify(self.kernel, &stock)
-                    .map_err(|e| cut.entry.context(e))?;
+                    .map_err(|e| contextualize(start + i, cut.entry.context(e)))?;
             }
         }
         Ok(stock)
@@ -376,11 +429,17 @@ impl<K: Kernel> Builder<'_, K> {
             }
         };
         let cutter = self.cutter(c, setup, Depth::resolve(c, span)?)?;
-        let cuts = pattern(c.args.get("at"))?
-            .into_iter()
-            .map(|uv| self.plan_cut(&stock, &cutter, uv))
+        let positions = pattern(c.args.get("at"))?;
+        let context = |index, error| setup.diagnostic(c, index, positions[index], error);
+        let cuts = positions
+            .iter()
+            .enumerate()
+            .map(|(i, &uv)| {
+                self.plan_cut(&stock, &cutter, uv)
+                    .map_err(|e| context(i, e))
+            })
             .collect::<Result<Vec<_>>>()?;
-        self.execute_cuts(stock, &cuts, tag)
+        self.execute_cuts(stock, &cuts, tag, context)
     }
 }
 

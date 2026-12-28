@@ -210,7 +210,7 @@ struct EvalArgs {
     /// Complete ForgeScript text instead of SOURCE, e.g. 'part p=box(80,50,8)'.
     #[arg(long)]
     code: Option<String>,
-    /// Edit a .iforge input once: add param/let/part or extend a local part. Use --save to persist.
+    /// Edit a .iforge input once: add param/let/template/part or extend a local part. Use --save to persist.
     #[arg(long)]
     patch: Option<String>,
     /// Base directory for relative references in --code or stdin.

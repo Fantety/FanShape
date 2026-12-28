@@ -235,6 +235,7 @@ mod tests {
         }
         let make = |i: usize| {
             Value::Call(Arc::new(Call {
+                expansion: None,
                 datum_depth: 1,
                 name: "datum".into(),
                 references: BTreeMap::new(),

@@ -6,7 +6,7 @@ Each command reads an explicit source. Keep the original and name each candidate
 
 - Create a complete UTF-8 `.iforge` or pass a complete script via `eval --code 'part body=box(60,30,5)' --save body.iforge --json`. Use `--base-dir` for relative references in inline source.
 - `--set width=100 --set depth=60` replaces entire `param` expressions with numbers. Use each parameter once and unique keys in JSON objects. Preserve derived values as `let`. Recheck a second value to test whether dependent geometry really follows.
-- `--patch` takes one fragment against an existing file. It can add new `param`, `let` and `part` declarations, including forward references. Each existing local part may be extended once per batch, with multiple operations. Editing a shared definition affects all its instances. Once instances exist, new definitions are unplaced until instantiated in full source.
+- `--patch` takes one fragment against an existing file. It can add new `param`, `let`, `template` and `part` declarations, including forward references. Each existing local part may be extended once per batch, with multiple operations. Editing a shared definition affects all its instances. Once instances exist, new definitions are unplaced until instantiated in full source.
 - Example fragment for the [plain plate](../../assets/examples/incremental-base.iforge), supplied as **one** argument:
 
 ```text

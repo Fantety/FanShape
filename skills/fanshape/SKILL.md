@@ -16,6 +16,8 @@ Use the local FanShape CLI. Work in a writable project, not inside the installat
 - Recreating a physical object from images? Follow [reconstruction](references/core/reconstruction.md) before modeling. Default to evidence-backed visible detail (LOD 3) unless the requested use calls for simplification. [Compare views](references/core/visual-review.md), correct differences and recheck the result. Do not present inferred internals as observed.
 - For connections, fit or coupled parameters, [verify design intent](references/core/quality.md). Use `inspect` with `kind=trial` to compare parameter sets before saving. A successful build is not evidence of assembly access, function or manufacturability.
 
+- For linkages, slides, synchronized joints or other moving assemblies, start with [mechanism modeling and measurements](references/core/mechanisms.md). Keep design inputs and fixed lengths in the source; solve the joints before adding details. An all-grounded snapshot is not a motion test. Use native queries before writing a second solver, geometry generator or JSON filter.
+
 ## Locate the program
 
 Resolve paths relative to **this SKILL.md**, not the project directory.
@@ -73,7 +75,7 @@ Run `fanshape spec --topic NAME` without a model. The installed registry gives t
 | `assets` | Locked files, rigid groups, BOM, bundles, layout |
 | `design` | Requirements, design order, edit checks |
 | `reconstruction` | Photos and drawings, fidelity, visual correction and acceptance |
-| `parameters` | Expressions, file edits, rebuilds and profiling |
+| `parameters` | Expressions, solid templates, file edits, rebuilds and profiling |
 | `profiles` | Datums, extrusion, revolve, loft, sweep, function curves and surfaces |
 | `sketches` | Constraints, projection, regions and diagnosis |
 | `features` | Holes, slots, pockets, [plate lightening with ribs and keepouts](references/core/modeling.md#plate-lightening), shells, fillets, chamfers |
@@ -81,7 +83,7 @@ Run `fanshape spec --topic NAME` without a model. The installed registry gives t
 | `selectors` | Geometric and feature-based selections |
 | `scene` | Interfaces, datums, dependencies and projections |
 | `assembly` | Instances, mates, poses and degrees of freedom |
-| `motion` | Joints, limits and sampled interference |
+| `motion` | Joints, limits, couplings, pose measurements and sampled interference |
 | `paths` | Prescribed travel, bend radius and sweep clearance |
 | `inspection` | Features, faces, edges, adjacency, sections and `lighten` reports |
 | `reference` | Mixed CAD members and cross-model comparison |

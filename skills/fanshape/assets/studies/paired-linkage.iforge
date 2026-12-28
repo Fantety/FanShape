@@ -1,0 +1,52 @@
+# Bilateral linkage test bench. Kinematic members only, not production solids.
+# A cross-slide drives two independent closed chains through fixed-length links.
+# Only the base is grounded. The wheel/output centers are the hub frame origins.
+param slide_mm=0
+param lift_R=0
+param lift_L=0
+param link_radius=6
+param deg_per_mm=3
+let rod_length=sqrt(155*155+22*22+12*12)
+
+template bar(a,b,r)=sweep(circle(r),path([a,b]))
+part bed=box(1020,150,20,at=(0,0,100))
+part carriage=bar((-520,0,0),(520,0,0),7)
+part pointer=box(58,6,6,at=(25,0,0)) | add(cyl(9,10) | rotate(axis=x,angle=90))
+part lower=bar((0,0,0),(425,14,-55),link_radius)
+part upper=bar((0,0,0),(292,-24,60),link_radius)
+# Explicit rows: two endpoints and radius in the local hub frame.
+let hub_members=[((-40,14,-170),(-68,-24,170),11),
+                 ((-46,6,-100),(-75,-130,-100),7),
+                 ((-54,-5,0),(0,0,0),9)]
+part output_link=fuse_rows(bar,hub_members)
+part lower_left=lower | mirror(axis=x)
+part upper_left=upper | mirror(axis=x)
+part output_left=output_link | mirror(axis=x)
+
+instance base=place(bed)
+instance slide=place(carriage,at=(0,-108,232))
+instance dial=place(pointer,at=(0,-108,320))
+mate anchor=ground(base)
+mate guide=prismatic(base,slide,fa=datum((0,-108,232),u=y,v=z,space=part,owner=bed),fb=datum((0,0,0),u=y,v=z,space=part,owner=carriage),travel=slide_mm,travel_limit=[-65,65])
+# Prescribed coordinate ratio, not a gear-contact simulation.
+mate indicator=revolute(base,dial,fa=datum((0,-108,320),u=z,v=x,space=part,owner=bed),fb=datum((0,0,0),u=z,v=x,space=part,owner=pointer),angle=slide_mm*deg_per_mm,angle_limit=[-240,240])
+
+instance armBR=place(lower,at=(285,0,205))
+instance armTR=place(upper,at=(390,0,430))
+instance hubR=place(output_link,at=(750,0,320))
+mate lowR=revolute(base,armBR,fa=datum((285,0,205),u=z,v=x,space=part,owner=bed),fb=datum((0,0,0),u=z,v=x,space=part,owner=lower))
+mate highR=revolute(base,armTR,fa=datum((390,0,430),u=z,v=x,space=part,owner=bed),fb=datum((0,0,0),u=z,v=x,space=part,owner=upper))
+mate lowjointR=mate_point(armBR,hubR,(425,14,-55),(-40,14,-170))
+mate highjointR=mate_point(armTR,hubR,(292,-24,60),(-68,-24,170))
+mate tierodR=mate_distance(slide,hubR,rod_length,(520,0,0),(-75,-130,-100))
+mate heightR=mate_offset(base,hubR,z,320+lift_R)
+
+instance armBL=place(lower_left,at=(-285,0,205))
+instance armTL=place(upper_left,at=(-390,0,430))
+instance hubL=place(output_left,at=(-750,0,320))
+mate lowL=revolute(base,armBL,fa=datum((-285,0,205),u=z,v=x,space=part,owner=bed),fb=datum((0,0,0),u=z,v=x,space=part,owner=lower_left))
+mate highL=revolute(base,armTL,fa=datum((-390,0,430),u=z,v=x,space=part,owner=bed),fb=datum((0,0,0),u=z,v=x,space=part,owner=upper_left))
+mate lowjointL=mate_point(armBL,hubL,(-425,14,-55),(40,14,-170))
+mate highjointL=mate_point(armTL,hubL,(-292,-24,60),(68,-24,170))
+mate tierodL=mate_distance(slide,hubL,rod_length,(-520,0,0),(75,-130,-100))
+mate heightL=mate_offset(base,hubL,z,320+lift_L)

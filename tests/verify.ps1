@@ -139,6 +139,8 @@ try {
     foreach ($topic in $topics) {
         $guide = & $exe spec --topic $topic
         if ($topic -eq 'parameters') { $parameterGuide = $guide -join "`n" }
+        if ($topic -eq 'motion' -and (($guide -join "`n") -notmatch 'signed_angle' -or ($guide -join "`n") -notmatch 'couplings')) { throw 'Missing CLI instrument guidance' }
+        if ($topic -eq 'patterns' -and ($guide -join "`n") -notmatch 'fuse_rows') { throw 'Missing CLI table guidance' }
         if ($topic -eq 'features') {
             foreach ($term in 'lighten(', 'keepout(', 'tool_r', 'rib_width', 'hole_wall') {
                 if (!($guide -join "`n").Contains($term)) { throw "Missing CLI lightening guidance: $term" }
@@ -392,6 +394,20 @@ try {
     $cutaway=Invoke-ForgeCheck @('export','fixture.iforge','--preview',"@$Package/assets/studies/fixture-cutaway.json",'--out','cutaway.png','--out','cutaway.brep','--no-overwrite')
     if (!$cutaway.exchange_checks[0].verified -or $cutaway.exchange_checks[0].solids -ne 3 -or (Get-FileHash 'cutaway.png').Hash -eq (Get-FileHash 'fixture.png').Hash) { throw 'Selective cutaway or independent exact export failed' }
     Write-Host 'PASS selective section cap, persistent display settings and independent BREP'
+    foreach ($file in 'paired-linkage.iforge','linkage-pose.json','linkage-motion.json') {
+        Copy-Item -LiteralPath "$Package/assets/studies/$file" -Destination $file
+    }
+    $offset = Invoke-ForgeCheck @('eval','paired-linkage.iforge','--set','lift_R=30','--set','lift_L=-30','--set','slide_mm=35','--save','offset.iforge','--no-overwrite','--issues-only')
+    $pose = Invoke-ForgeCheck @('inspect','offset.iforge','--query','@linkage-pose.json','--issues-only')
+    if (!$offset.valid -or $pose.dof -ne 0 -or $pose.grounded_instances -ne 1 -or $pose.reported_instances -ne 9 -or
+        $pose.measurement_counts.pass -ne 3 -or [math]::Abs($pose.measurement_summary[0].min-30) -gt 0.001 -or
+        [math]::Abs($pose.measurement_summary[1].max+30) -gt 0.001) { throw 'Closed-chain rebuild or measurements failed' }
+    $sweep = Invoke-ForgeCheck @('inspect','paired-linkage.iforge','--query','@linkage-motion.json','--issues-only')
+    if ($sweep.measurement_summary[2].min -ge 0 -or $sweep.measurement_summary[2].max -le 0 -or
+        $sweep.drives[1].to -ne 150 -or $sweep.passed -ne 18 -or $sweep.check_count -ne 18 -or $sweep.omitted.frames -ne 9 -or
+        $sweep.measurement_counts.pass -ne 27 -or $sweep.measurement_counts.measured -ne 18 -or $sweep.measurement_counts.unchecked -ne 0 -or
+        $sweep.measurement_counts.violation -ne 0 -or $null -ne $sweep.first_measurement_issue) { throw 'Coupled discrete linkage study failed' }
+    Write-Host 'PASS parametric closed linkage, table fusion, solved measurements and coupled drives'
     $studies = @(
         @{ page='enclosures/port-study'; name='port-fit'; ids='centered,shifted,relieved'; gaps=@(1,0.25,0.75) },
         @{ page='frc-robotics/gap-study'; name='roller-gap'; ids='nominal,tight,loose'; gaps=@(50,49,51) }

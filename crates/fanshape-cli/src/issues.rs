@@ -13,7 +13,7 @@ fn omit(v: &mut Value, key: &str) {
         v["omitted"][key] = json!(table_len(&table));
     }
 }
-fn filter(v: &mut Value, key: &str, keep: impl Fn(&Value) -> bool) {
+fn filter(v: &mut Value, key: &str, keep: impl FnMut(&Value) -> bool) {
     if let Some(rows) = v.get_mut(key).and_then(Value::as_array_mut) {
         let total = rows.len();
         rows.retain(keep);
@@ -84,7 +84,10 @@ fn geometry(v: &mut Value) {
     }
     if let Some(rows) = v.get_mut("validation").and_then(Value::as_object_mut) {
         let n = rows.len();
-        rows.retain(|_, row| warned(row) || row.get("error").is_some());
+        rows.retain(|_, row| {
+            compact_sources(row);
+            warned(row) || row.get("error").is_some()
+        });
         let omitted = n - rows.len();
         v["omitted"]["validation"] = json!(omitted);
     }
@@ -101,14 +104,189 @@ fn geometry(v: &mut Value) {
         }
     }
 }
+// A zero-DOF snapshot is not evidence of a physical linkage. Keep this
+// distinction even when we drop the large page of instance poses.
+fn assembly(v: &mut Value) {
+    let n = table_len(&v["instances"]);
+    let fixed = v["instances"]
+        .as_object()
+        .into_iter()
+        .flat_map(|m| m.values())
+        .filter(|i| i["grounded"] == true)
+        .count();
+    v["reported_instances"] = json!(n);
+    v["grounded_instances"] = json!(fixed);
+    if n > 1 && fixed == n {
+        v["all_reported_grounded"] = json!(true);
+    }
+    if let Some(mates) = v.get_mut("mates").and_then(Value::as_object_mut) {
+        let total = mates.len();
+        mates.retain(|_, m| {
+            m["rank_gain"] == 0
+                || m["joint"]["singular"] == true
+                || warned(m)
+                || m.get("error").is_some()
+        });
+        let omitted = total - mates.len();
+        v["omitted"]["mates"] = json!(omitted);
+    }
+    for k in ["instances", "groups", "leaves"] {
+        omit(v, k);
+    }
+    filter(v, "components", |c| {
+        c["dof"] != 0 || c["drift_dof"] != 0 || warned(c)
+    });
+    relationships(v);
+    filter(v, "measurements", |m| {
+        m["status"] != "pass" && m["status"] != "measured"
+    });
+}
+fn relationships(v: &mut Value) {
+    filter(v, "relationships", |r| {
+        let m = &r["evidence"];
+        m["rank_gain"] == 0
+            || m["joint"]["singular"] == true
+            || warned(r)
+            || warned(m)
+            || m.get("error").is_some()
+            || r.get("error").is_some()
+    });
+}
+// Only positive separation can be suppressed. Contact is not a general
+// pass, and an unmeasured pair or failed frame is never counted as clear.
+fn interference(v: &mut Value, key: &str) -> (usize, usize) {
+    let total = table_len(&v[key]);
+    let mut counts = std::collections::BTreeMap::new();
+    let mut closest: Option<(f64, Value)> = None;
+    filter(v, key, |p| {
+        let state = p["state"].as_str().unwrap_or("unknown");
+        *counts.entry(state.to_owned()).or_insert(0usize) += 1;
+        if state == "separated"
+            && let Some(distance) = p["distance"].as_f64()
+            && closest.as_ref().is_none_or(|(d, _)| distance < *d)
+        {
+            closest = Some((distance, json!({"a":p["a"],"b":p["b"],"distance":distance})));
+        }
+        state != "separated" || warned(p) || p.get("error").is_some()
+    });
+    // Only the measured candidates, never a claim about broad-phase exclusions.
+    if let Some((_, pair)) = closest {
+        v["closest_separated"] = pair;
+    }
+    v["pair_counts"] = json!(counts);
+    (total, counts.get("separated").copied().unwrap_or(0))
+}
+fn scene(v: &mut Value) {
+    if let Some(a) = v.get_mut("assembly") {
+        assembly(a);
+    }
+    relationships(v);
+    omit(v, "objects");
+    if let Some(d) = v.get_mut("source_datums") {
+        omit(d, "entries");
+    }
+    if let Some(i) = v.get_mut("interference") {
+        let (total, separated) = interference(i, "pairs");
+        v["check_count"] = json!(total);
+        v["passed"] = json!(separated);
+    } else {
+        v["interference_checked"] = json!(false);
+    }
+}
+fn motion(v: &mut Value) {
+    let (mut total, mut separated) = (0, 0);
+    let mut closest: Option<(f64, Value)> = None;
+    if let Some(frames) = v.get_mut("frames").and_then(Value::as_array_mut) {
+        for f in frames {
+            omit(f, "poses");
+            if f["interference"].is_array() {
+                let (n, ok) = interference(f, "interference");
+                total += n;
+                separated += ok;
+                if let Some(distance) = f["closest_separated"]["distance"].as_f64()
+                    && closest.as_ref().is_none_or(|(d, _)| distance < *d)
+                {
+                    let mut pair = f["closest_separated"].clone();
+                    pair["index"] = f["index"].clone();
+                    closest = Some((distance, pair));
+                }
+            }
+            filter(f, "measurements", |m| {
+                m["status"] != "pass" && m["status"] != "measured"
+            });
+        }
+    }
+    filter(v, "frames", |f| {
+        f["state"] != "separated"
+            || f["dof"] != 0
+            || f.get("error").is_some()
+            || warned(f)
+            || table_len(&f["interference"]) != 0
+            || table_len(&f["measurements"]) != 0
+    });
+    if let Some((_, pair)) = closest {
+        v["closest_separated"] = pair;
+    }
+    omit(v, "color_rgb");
+    v["check_count"] = json!(total);
+    v["passed"] = json!(separated);
+}
+
+// Kernel events with identical provenance can repeat. Preserve distinct
+// source sites and the original full JSON, report multiplicity in this view.
+fn compact_sources(row: &mut Value) {
+    let Some(sources) = row.get_mut("warning_sources") else {
+        return;
+    };
+    if let Some(by_name) = sources.as_object_mut() {
+        for items in by_name.values_mut() {
+            compact_events(items);
+        }
+    } else {
+        compact_events(sources);
+    }
+}
+fn compact_events(events: &mut Value) {
+    if let Some(items) = events.as_array_mut() {
+        if items
+            .iter()
+            .any(|event| !event.is_object() || event.get("count").is_some())
+        {
+            return;
+        }
+        let mut seen = std::collections::BTreeMap::<String, usize>::new();
+        let mut unique = Vec::<Value>::new();
+        for item in items.drain(..) {
+            let index = *seen.entry(item.to_string()).or_insert(unique.len());
+            if index == unique.len() {
+                unique.push(item);
+            } else {
+                let n = unique[index]["count"].as_u64().unwrap_or(1);
+                unique[index]["count"] = json!(n + 1);
+            }
+        }
+        *items = unique;
+    }
+}
 pub(super) fn project(v: &mut Value) {
     match v["mode"].as_str() {
+        None if v["schema"] == "fanshape.scene.v1" => scene(v),
+        None if v["sampling"] == "discrete" && v["drives"].is_array() && v["frames"].is_array() => {
+            motion(v)
+        }
+        None if v["instances"].is_object()
+            && v["mates"].is_object()
+            && v["components"].is_array() =>
+        {
+            assembly(v)
+        }
         Some("acceptance") => checks(v),
         Some("reach" | "compare") => clearances(v),
         Some("trial") => {
             if let Some(rows) = v.get_mut("candidates").and_then(Value::as_array_mut) {
                 let (mut count, mut passed) = (0, 0);
                 for row in rows {
+                    compact_sources(row);
                     checks(row);
                     count += row["check_count"]
                         .as_u64()
@@ -185,4 +363,29 @@ pub(super) fn project(v: &mut Value) {
         v["passed"] = json!(passed);
     }
     v["issues_only"] = json!(true);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn compact_identical_events_but_not_different_features_or_parts() {
+        let a = json!({"definition":"p","feature_index":1,"line":3,"operation":"add","kernel_message":"same"});
+        let mut b = a.clone();
+        b["feature_index"] = json!(2);
+        let mut v = json!({"valid":true,"validation":{"p":{"warning_sources":[a,b,a]},"q":{}}});
+        project(&mut v);
+        let rows = &v["validation"]["p"]["warning_sources"];
+        assert_eq!(rows[0]["count"], 2);
+        assert_eq!(rows[1], b);
+        assert_eq!(v["omitted"]["validation"], 1);
+        let mut trial =
+            json!({"mode":"trial","candidates":[{"warning_sources":{"p":[a,a],"q":[b]}}]});
+        project(&mut trial);
+        assert_eq!(
+            trial["candidates"][0]["warning_sources"]["p"][0]["count"],
+            2
+        );
+        assert_eq!(trial["candidates"][0]["warning_sources"]["q"][0], b);
+    }
 }

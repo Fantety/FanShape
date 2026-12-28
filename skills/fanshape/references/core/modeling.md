@@ -2,6 +2,14 @@
 
 Keep dimensions, names and comments meaningful. Parameterize the controlling feature first. Use `fanshape spec --topic profiles` or `--topic sketches` for exact signatures; check `requires exactly one of` before combining alternatives. Use semantic selectors such as `edges(from=mounts)` rather than transient IDs. For openings crossing the outer boundary use `cut`.
 
+## Diagnose a machining member
+
+`face=top` selects the highest supporting plane of the **current** solid, not the local surface below the requested point. A raised boss can put that plane above another land. For a localized failure, read `error.argument.machining`: one-based `member`, `face`, workplane `uv`, definition-local `entry`, outward `normal` and, for a bore, `diameter` in mm. Compare any entry coverage in the reason with the cutter area. No member is guessed for a failed compound boolean. Check placement, existing openings, recess, floor and operation order before changing the operation.
+
+If a deliberate opening needs an explicit cutter, keep the specified **diameter**: `hole(d=9)` corresponds to `cyl(d=9,h=...)`, not `cyl(9,...)` (radius 9). Set axis, start and end explicitly, reconstruct counterbores or countersinks if required, and recheck the bore, wall and depth using `features`, `faces` or `section`. A successful cut alone does not verify intent.
+
+For repeated solids with varying dimensions, or links between moving bodies, see [templates and mechanisms](mechanisms.md).
+
 ## Plate lightening
 
 Use `lighten` on one constant-thickness plate with perpendicular sides and line or circular boundaries. Cut through holes and slots first. Leave counterbores, blind pockets and edge finishing for later. Use `fanshape spec --topic features` for workplane axes: coordinates are not relative to the translated part center.

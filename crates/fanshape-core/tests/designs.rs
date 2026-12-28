@@ -166,3 +166,35 @@ fn agent_scene_query_uses_instance_world_frames() {
     assert_eq!(scene["relationships"][0]["source"], "assembly");
     assert!(scene["assembly"]["mates"].is_object());
 }
+
+#[test]
+fn table_fusion_preserves_order_even_with_a_warm_ordinary_add_cache() {
+    let mut e = Engine::new(OcctKernel::new().unwrap());
+    let manual =
+        "part p=box(4,2,2,at=(0,0,0))|add(box(4,2,2,at=(6,0,0)))|add(box(4,2,2,at=(3,0,0)))";
+    let ok = e.rebuild(manual.into()).unwrap();
+    let table = "template pad(x)=box(4,2,2,at=(x,0,0))\npart p=fuse_rows(pad,[[0],[6],[3]])";
+    // Ordinary add may join through a later bridge; rows require connectivity after each join.
+    for engine in [&mut e, &mut Engine::new(OcctKernel::new().unwrap())] {
+        let err = engine.rebuild(table.into()).unwrap_err();
+        assert_eq!(err.code, "E_TOPOLOGY");
+        assert!(
+            err.reason.contains("template pad called at line 2, row 2"),
+            "{err:?}"
+        );
+    }
+    assert_eq!(e.inspect(None, false, None).unwrap()["parts"], ok["parts"]);
+    let invalid_first = "template pair(x)=box(2,2,2)|add(box(2,2,2,at=(x,0,0)))\npart p=box(24,10,1)|cut(fuse_rows(pair,[[6]]))";
+    let err = e.rebuild(invalid_first.into()).unwrap_err();
+    assert_eq!(err.code, "E_TOPOLOGY");
+    assert!(err.reason.contains("row 1"), "{err:?}");
+    let good = e.rebuild(table.replace("[6],[3]", "[3],[6]")).unwrap();
+    assert!((good["parts"]["p"]["volume"].as_f64().unwrap() - 40.).abs() < 1e-6);
+    let varying = "param web=4;template rib(x,h,a)=box(8,web,h)|rotate(axis=z,angle=a)|move(x,0,0);let stations=[(0,10,0),(5,14,8),(10,12,-5)];part p=fuse_rows(rib,stations)";
+    let first = e.rebuild(varying.into()).unwrap();
+    let changed = e.rebuild(varying.replace("web=4", "web=5")).unwrap();
+    assert!(
+        changed["parts"]["p"]["volume"].as_f64().unwrap()
+            > first["parts"]["p"]["volume"].as_f64().unwrap()
+    );
+}

@@ -20,10 +20,10 @@ use profile::Timer;
 mod scene;
 mod spatial;
 pub use query::{
-    Alignment, AnalysisMode, Axis, Compare, CompareObject, DependencyDirection, Drive, ExportCheck,
-    ExportComparison, ExportFormat, ExportInterface, FaceQuery, FeatureType, InterfaceQuery,
-    Motion, PathQuery, Query, QueryScope, QuerySpec, Reach, Reference, RelationType, Trajectory,
-    TrialCandidate,
+    Alignment, AnalysisMode, Axis, Compare, CompareObject, Coupling, DependencyDirection, Drive,
+    ExportCheck, ExportComparison, ExportFormat, ExportInterface, FaceQuery, FeatureType,
+    InterfaceQuery, Measurement, MeasurementType, Motion, PathQuery, Query, QueryScope, QuerySpec,
+    Reach, Reference, RelationType, Trajectory, TrialCandidate,
 };
 use session::BuildReport;
 mod sketch;
@@ -515,6 +515,7 @@ impl<K: Kernel> Engine<K> {
                     .motion(self, request)
             }
             Query::Assembly {
+                measurements,
                 expanded,
                 offset,
                 limit,
@@ -549,6 +550,14 @@ impl<K: Kernel> Engine<K> {
                         .is_ok()
                 };
                 let mut output = scene.inspect_subset(selected);
+                if !measurements.is_empty() {
+                    if part.is_some() || offset.is_some() || limit.is_some() {
+                        return Err(invalid(
+                            "assembly measurements require an unpaged query without part",
+                        ));
+                    }
+                    scene.measure_pose(self, &measurements, &mut output)?;
+                }
                 page.annotate(&mut output);
                 if self.parts.keys().any(|n| n.contains('/')) && expanded != Some(false) {
                     let mut groups = self.group_poses();

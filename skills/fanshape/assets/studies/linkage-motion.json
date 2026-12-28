@@ -1,0 +1,14 @@
+{
+  "kind":"motion", "steps":9, "duration":2,
+  "drives":[{"joint":"guide","coordinate":"travel","from":-50,"to":50}],
+  "couplings":[{"source_joint":"guide","source_coordinate":"travel","joint":"indicator","coordinate":"angle","ratio":3}],
+  "instances":["slide","hubL","hubR","dial"],
+  "pairs":[["slide","base"],["slide","dial"]],
+  "measurements":[
+    {"id":"right_tie","type":"point_distance","a":"slide","b":"hubR","pa":[520,0,0],"pb":[-75,-130,-100],"range":[157.012,157.014]},
+    {"id":"left_tie","type":"point_distance","a":"slide","b":"hubL","pa":[-520,0,0],"pb":[75,-130,-100],"range":[157.012,157.014]},
+    {"id":"right_yaw","type":"signed_angle","a":"base","b":"hubR","da":[0,1,0],"db":[0,1,0],"normal":[0,0,1]},
+    {"id":"dial_angle","type":"axis_angle","a":"base","b":"dial","da":[1,0,0],"db":[1,0,0]},
+    {"id":"travel","type":"projected_displacement","a":"base","b":"slide","da":[1,0,0],"range":[-50.001,50.001]}
+  ]
+}

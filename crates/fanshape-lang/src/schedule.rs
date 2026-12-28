@@ -117,10 +117,12 @@ impl SourceGraph {
                         ));
                     }
                     Kind::Call(n, args) => {
-                        if defs.get(n).is_some_and(|d| !d.formals.is_empty()) {
+                        let op = if defs.get(n).is_some_and(|d| !d.formals.is_empty()) {
                             edge(n, "depends_on", format!("{path}function"), expr.line);
-                        }
-                        let op = registry::lookup(n);
+                            None
+                        } else {
+                            registry::lookup(n)
+                        };
                         for (i, (k, v)) in args.iter().enumerate() {
                             let p = op.and_then(|op| {
                                 if k.is_empty() {
@@ -138,7 +140,9 @@ impl SourceGraph {
                                 if let Kind::Name(s) = &v.kind
                                     && p.literal_in(n, s, bindings)
                                 {
-                                    if n == "datum" && role == "owner" {
+                                    if n == "fuse_rows" && role == "shape" {
+                                        edge(s, "depends_on", arg, v.line);
+                                    } else if n == "datum" && role == "owner" {
                                         edge(s, "owned_by", arg, v.line);
                                     } else if (matches!(n.as_str(), "place" | "place_array")
                                         && role == "part")
@@ -214,7 +218,7 @@ impl SourceGraph {
                     if driven {
                         let node = &self.nodes[name];
                         match node.kind.as_str() {
-                            "let" => {
+                            "let" | "template" => {
                                 numeric.insert(name.as_str());
                             }
                             "param" | "instance" | "mate" => {

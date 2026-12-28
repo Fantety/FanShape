@@ -362,6 +362,16 @@ mate hold=ground(right)"#,
         json!({"file":"top.iforge","asset_updates":{"drive":{"sha256":sha},"block":{"sha256":sha}},"out":["all.step"],"bundle":"packed"}),
     );
     assert_eq!(built["parts"].as_object().unwrap().len(), 5);
+    let pose = ok(
+        &mut m,
+        "inspect",
+        json!({"query":{"kind":"assembly","measurements":[
+            {"id":"peg_offset","type":"projected_displacement","a":"right","b":"right/peg","da":[1,0,0]},
+            {"id":"height","type":"point_distance","a":"right/base","b":"right/peg","range":[2.999,3.001]}
+        ]}}),
+    );
+    assert!((number(&pose["measurements"][0]["value"]) - 3.).abs() < 1e-6);
+    assert_eq!(pose["measurements"][1]["status"], "pass");
     let datums = ok(&mut m, "inspect", json!({"query":"datums"}));
     for (name, child, x, z) in [
         ("tip", "peg", 3., 5.),

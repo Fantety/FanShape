@@ -120,7 +120,27 @@ impl<K: Kernel> Builder<'_, K> {
         self.charge(1)?;
         let before = (start < LIMIT).then(|| self.tags.clone());
         let fit_start = self.cache.fits.borrow().len();
-        let result = self.execute(c).map_err(|e| e.at(c.line, &c.name))?;
+        let result = self
+            .execute(c)
+            .and_then(|shape| {
+                if c.row_step() == Some(fanshape_lang::RowStep::Member)
+                    && self.info(&shape)?.solids != 1
+                {
+                    return Err(Error::new(
+                        "E_TOPOLOGY",
+                        "fuse_rows expects one solid per row",
+                    ));
+                }
+                Ok(shape)
+            })
+            .map_err(|mut e| {
+                if e.line == 0
+                    && let Some(site) = &c.expansion
+                {
+                    site.context(&mut e);
+                }
+                e.at(c.line, &c.name)
+            })?;
         let alignment = self.cache.pending_alignment.take();
         self.cache.alignments.extend(alignment);
         self.cache.count += 1;

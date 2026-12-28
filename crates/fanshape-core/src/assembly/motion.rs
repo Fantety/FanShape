@@ -78,9 +78,39 @@ impl Assembly {
         }
         Ok(drivers)
     }
-    pub(crate) fn motion<K: Kernel>(&self, engine: &Engine<K>, q: Motion) -> Result<Json> {
+    pub(crate) fn motion<K: Kernel>(&self, engine: &Engine<K>, mut q: Motion) -> Result<Json> {
+        // A coupling denotes a second prescribed coordinate, not physical contact.
+        // Resolve only against the original drives: no cycles or order dependence.
+        let direct = q.drives.len();
+        if direct.saturating_add(q.couplings.len()) > 16 {
+            return Err(Error::new(
+                "E_BUDGET",
+                "motion limits drives plus couplings to 16",
+            ));
+        }
+        for link in &q.couplings {
+            let source = q.drives[..direct]
+                .iter()
+                .find(|d| d.joint == link.source_joint && d.coordinate == link.source_coordinate)
+                .ok_or_else(|| invalid("coupling source must be a direct motion drive"))?;
+            if !link.ratio.is_finite() || link.ratio == 0. || !link.offset.is_finite() {
+                return Err(invalid(
+                    "coupling requires a nonzero finite ratio and finite offset",
+                ));
+            }
+            let map = |value| link.ratio * value + link.offset;
+            q.drives.push(crate::Drive {
+                joint: link.joint.clone(),
+                coordinate: link.coordinate.clone(),
+                from: map(source.from),
+                to: source.to.map(map),
+                rate: source.rate.map(|rate| rate * link.ratio),
+            });
+        }
         let drivers = self.drivers(&q)?;
         let names = self.instances.keys().cloned().collect::<Vec<_>>();
+        let mut instruments =
+            measurement::Instruments::new(self, engine, &names, &q.measurements, q.steps)?;
         let all = engine.parts.keys().cloned().collect::<Vec<_>>();
         let selected = q.instances.as_ref().unwrap_or(&all);
         let budget = fanshape_lang::ResourceBudget::current();
@@ -199,6 +229,7 @@ impl Assembly {
                         );
                         let (state, checks) = self.check_pairs(engine, &q.pairs, &poses, &indices);
                         frame["interference"] = json!(checks);
+                        instruments.sample(&poses, &mut frame);
                         last = poses;
                         (
                             state.map_or("unchecked", State::label),
@@ -213,11 +244,38 @@ impl Assembly {
             }
             frames.push(frame);
         }
-        Ok(json!({
+        let mut result = json!({
             "sampling":"discrete", "duration":q.duration, "drives":q.drives,
             "color_rgb":colors, "pairs":q.pairs, "counts":counts,
             "first_issue":first_issue,"failed_ranges":failures, "frames":frames
-        }))
+        });
+        instruments.report(&mut result);
+        if !q.measurements.is_empty() {
+            // Keep the established first_issue specific to solving and interference.
+            let first = result["frames"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find_map(|frame| {
+                    let evidence = if frame["state"] == "failed" {
+                        json!({"status":"unresolved", "reason":"solve failed"})
+                    } else {
+                        frame["measurements"]
+                            .as_array()?
+                            .iter()
+                            .find(|m| m["status"] == "violation" || m["status"] == "unresolved")?
+                            .clone()
+                    };
+                    Some(
+                        json!({"index":frame["index"],"time":frame["time"],"measurement":evidence}),
+                    )
+                });
+            result["first_measurement_issue"] = json!(first);
+        }
+        if !q.couplings.is_empty() {
+            result["couplings"] = json!(q.couplings);
+        }
+        Ok(result)
     }
     fn check_pairs<K: Kernel>(
         &self,

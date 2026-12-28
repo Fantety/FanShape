@@ -191,6 +191,7 @@ impl Parameter {
         ))
         .with_suggestion(&format!("example: {example}; see topic={}", op.topic));
         err.argument = Some(Box::new(super::ArgumentDiagnostic {
+            machining: None,
             operation: operation.into(),
             parameter: parameter.into(),
             expected: expected.into(),
@@ -339,6 +340,7 @@ macro_rules! op {
     };
 }
 const OPS: &[Operation] = &[
+    op!(patterns, fuse_rows => Solid; shape: Symbol, rows: List),
     op!(assets, asset => External; path: Text, member: Num OneOf, sha256: Text, part: Text OneOf, assembly: Flag OneOf),
     op!(assembly, mate_distance => Mate; a: Symbol, b: Symbol, value: Num, pa: Triple Optional, pb: Triple Optional, fa: Datum Optional, fb: Datum Optional),
     op!(assembly, mate_frame => Mate; a: Symbol, b: Symbol, fa: Datum, fb: Datum),

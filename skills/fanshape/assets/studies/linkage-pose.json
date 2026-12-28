@@ -1,0 +1,9 @@
+{
+  "kind":"assembly",
+  "measurements":[
+    {"id":"lift_R","type":"projected_displacement","a":"base","b":"hubR","pa":[0,0,320],"da":[0,0,1],"range":[-65.001,70.001]},
+    {"id":"lift_L","type":"projected_displacement","a":"base","b":"hubL","pa":[0,0,320],"da":[0,0,1],"range":[-65.001,70.001]},
+    {"id":"tie_R","type":"point_distance","a":"slide","b":"hubR","pa":[520,0,0],"pb":[-75,-130,-100],"range":[157.012,157.014]},
+    {"id":"actuator_length","type":"point_distance","a":"base","b":"armBR","pa":[475,10,690],"pb":[330,10,-43]}
+  ]
+}

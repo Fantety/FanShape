@@ -86,8 +86,12 @@ pub fn source_declaration<'a>(source: &'a str, name: &str) -> Result<SourceDecla
     let mut defs = parse(source)?;
     let d = defs
         .remove(name)
-        .filter(|d| matches!(d.decl.as_str(), "param" | "let" | "part"))
-        .ok_or_else(|| invalid(format!("expected local param, let or part: {name}")))?;
+        .filter(|d| matches!(d.decl.as_str(), "param" | "let" | "part" | "template"))
+        .ok_or_else(|| {
+            invalid(format!(
+                "expected local param, let, template or part: {name}"
+            ))
+        })?;
     let span = d.start..d.expr.span.end;
     Ok(SourceDeclaration {
         kind: d.decl,
@@ -146,10 +150,10 @@ fn parse_edits(
             }
             (name, "extend".into(), start, def.expr.span.end, pipe_line)
         } else {
-            if !matches!(p.peek(), "param" | "let" | "part") {
+            if !matches!(p.peek(), "param" | "let" | "part" | "template") {
                 return Err(Error::parse(
                     line,
-                    "patch expects param, let, part or extend",
+                    "patch expects param, let, template, part or extend",
                 ));
             }
             let (name, def) = p.declaration()?;
