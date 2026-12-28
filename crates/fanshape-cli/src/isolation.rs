@@ -341,6 +341,11 @@ impl Process {
     fn spawn(program: &Path, nested: bool) -> io::Result<Self> {
         let _spawn = performance::span("spawn_ms");
         let mut command = Command::new(program);
+        // glibc can reserve 64 MiB per thread arena against RLIMIT_AS.
+        #[cfg(all(target_os = "linux", target_env = "gnu"))]
+        if fanshape_lang::ResourceBudget::current().memory_mb <= 256 {
+            command.env("MALLOC_ARENA_MAX", "1");
+        }
         let mut wire = channel(&mut command)
             .map_err(|e| io::Error::new(e.kind(), format!("worker IPC: {e}")))?;
         #[cfg(windows)]

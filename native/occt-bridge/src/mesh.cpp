@@ -248,7 +248,9 @@ Data meshSample(const TopoDS_Shape &src, const Data &args, std::atomic<size_t> *
       }
       gp_Vec flat = gp_Vec(points[0], points[1]).Crossed(gp_Vec(points[0], points[2]));
       // Parametric poles may be represented by two coincident UV boundary nodes.
-      if (flat.SquareMagnitude() == 0.)
+      // Fused multiply-add can leave a residual even for identical vectors.
+      if (points[0].IsEqual(points[1], 0.) || points[1].IsEqual(points[2], 0.) ||
+          points[2].IsEqual(points[0], 0.) || flat.SquareMagnitude() == 0.)
         continue;
       flat /= flat.Magnitude();
       for (int k = 0; k < 3; ++k) {

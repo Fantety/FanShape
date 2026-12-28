@@ -12,6 +12,8 @@
 #include <BRepBuilderAPI_Transform.hxx>
 #include <BRepLib.hxx>
 #include <BRepOffsetAPI_MakePipe.hxx>
+#include <BRepPrimAPI_MakePrism.hxx>
+#include <Geom_BSplineCurve.hxx>
 #include <BRepTools.hxx>
 #include <BRepTools_WireExplorer.hxx>
 #include <BRep_Builder.hxx>
@@ -497,6 +499,20 @@ TopoDS_Shape constantPipe(const Spine &spine, const TopoDS_Face &profile) {
   gp_Trsf frame;
   frame.SetDisplacement(gp_Ax3(), gp_Ax3(start, gp_Dir(tangent), first.x));
   auto section = BRepBuilderAPI_Transform(profile, frame, true).Shape();
+  // A straight fitted path has no Frenet normal. Avoid unstable pipe seams
+  // only when every control point advances along the same straight line.
+  if (spine.spans.size() == 1 && first.travel) {
+    const auto curve = first.curve.BSpline();
+    const gp_Vec delta(start, curve->EndPoint());
+    bool straight = !curve->IsPeriodic() && delta.SquareMagnitude() > 0.;
+    for (int i = 2; straight && i <= curve->NbPoles(); ++i) {
+      const gp_Vec step(curve->Pole(i - 1), curve->Pole(i));
+      straight = step.Dot(delta) > 0. &&
+                 step.Crossed(delta).Magnitude() <= 1.e-12 * step.Magnitude() * delta.Magnitude();
+    }
+    if (straight)
+      return BRepPrimAPI_MakePrism(section, delta).Shape();
+  }
   BRepOffsetAPI_MakePipe sweep(spine.wire, section);
   check(sweep.IsDone(), Status::Feature, "sweep failed");
   return sweep.Shape();
