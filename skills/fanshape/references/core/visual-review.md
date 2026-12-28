@@ -14,3 +14,15 @@ fanshape export fixture.iforge --out top.png --size 768 --preview '{"direction":
 - For each material discrepancy, identify the affected feature or controlling input, [revise a copy](editing.md), repeat the affected measurements and render fresh filenames with the same direction, up, center, span, visibility, colors and pixel size for each repeated view. Reopen the new images. If the evidence cannot resolve a difference, record it instead of inventing a fix.
 
 Use working previews for review, not as additional deliverables unless requested. An unclipped final view and the saved design must describe the same configuration.
+
+## Repeatable display-only cutaway
+
+Copy [fixture.iforge](../../assets/examples/fixture.iforge) and [fixture-cutaway.json](../../assets/studies/fixture-cutaway.json) together. This clips only the plate, keeps the pins intact and hatches the section around the bores.
+
+```powershell
+& $cli export fixture.iforge --preview '@fixture-cutaway.json' --out cutaway.png --size 640 --no-overwrite --json
+```
+
+`colors`, `offsets`, `hide` or `isolate`, `ghost` and `clip.objects` accept leaf instances, rigid group paths, solved `place_array` roots and definitions (`def:dowel`). Use names inside the export selection. Leaf overrides group/array, then definition, then defaults; offsets are in world mm. Bare definition names also work unless occupied by an instance or group. An array called `row` does not include an unrelated `row_other`. Unknown names fail unless `ignore_unknown:true` explicitly requests warnings; never ignore an empty view. `labels:false` hides view text, `background` is RGB.
+
+Omit `clip.objects` for all layers. The retained side satisfies dot(unit(normal),display point) <= offset. The default is an open cut. For `cap:true` add optional `fill` RGB and `hatch:true`. The cap is computed from display triangles, not an exact section. If contours are open, coincident or ambiguous, move the plane or disable the cap; never present an incomplete mesh as a solid. Use `section` for dimensional evidence. These settings affect only PNG rendering, not materials, exact shapes or exchange files.

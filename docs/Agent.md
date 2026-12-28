@@ -193,6 +193,8 @@ fanshape inspect examples/linear-stage.iforge --query '{"kind":"motion","steps":
 
 ## 本地零件库
 
+`doctor.parts.status` 仅报告注册状态，不探测远程路径。`parts search` 的 `status` 区分 `unregistered`、`disabled`、`unavailable`、`partial`、`no_match` 和 `matched`；检查 `coverage`、`sources` 及 `search_available`。不可用的来源可能仍返回历史线索，但不能当作实时匹配或确认缺件。
+
 “为 FanShape 添加这个零件库”表示把指定位置注册给当前用户，不是复制目录、运行库内程序、安装服务或把路径写入 Skill。新会话或新项目选购标准件、商用组件或设计其配套结构时，先用 `parts search`。所有启用的库自动参与，不需要再次提供目录。无需在建模或导出时加载任何注册表。完整的离线练习见 [Skill 零件库指南](../skills/fanshape/references/core/parts.md)。
 
 ```powershell
@@ -526,7 +528,8 @@ fanshape inspect examples/sketch-sector.iforge --query '{"kind":"sketch","name":
 
 - `direction` 从场景指向观察者（例如 `[0,-1,0]` 为正视），使用单幅正投影，省略命名视图。可选 `up` 不能平行，默认取世界 Z，近竖直视向改用 Y。`center` 和 `span` 必须成对给出，分别为世界中心点和图幅全宽（mm，10⁻⁶–10⁹）。固定两者、方向和像素尺寸可避免比较时各自缩放；超出画面的内容会被裁去。
 - 先应用 `part`，再按当前可见名指定 `hide` 或 `isolate` 数组，两者互斥。`colors` 为对象名到 `[R,G,B]`（0–255）的映射，表面仍有明暗。`ghost` 数组指定半透明对象，每个像素只叠加最近且未被遮挡的半透明表面，权重 40%，不模拟光学透射。`offsets` 按对象给出世界平移量（mm），只用于分离图。
-- `clip` 保留 `单位化法向 · 显示点 ≤ offset` 一侧，不封口。用 `section` 查询精确截面。`markers` 最多 64 个世界点，显示为红色十字，可填入同修订最近点或异常位置；遮挡时仍显示，不自动跟随分离偏移。颜色、标记和裁切不是碰撞或尺寸证据。引用未知对象或画面为空会导致该 PNG 输出失败，按 `E_EXPORT` 核对其他目标。
+- `clip` 保留 `单位化法向 · 显示点 ≤ offset` 一侧，默认全局裁切且不封口。用 `clip.objects` 仅裁切指定对象，`clip.cap:true` 时可设 `fill` RGB 和 `hatch:true`。显示网格上的闭合截线按奇偶规则保留孔、空腔和多环；轮廓开放、有歧义或超预算时拒绝该图，调整平面或取消封口。用 `section` 查询精确截面。`markers` 最多 64 个世界点，显示为红色十字，可填入同修订最近点或异常位置；遮挡时仍显示，不自动跟随分离偏移。颜色、标记和裁切不是碰撞或尺寸证据。默认未知对象报错；`ignore_unknown:true` 可明确忽略并在网格质量报告中告警。不允许空画面；按 `E_EXPORT` 核对其他目标。
+- `colors`、`offsets`、`ghost`、`hide`、`isolate`、`clip.objects` 使用相同选择器：实际叶实例、刚性组路径、解算后的 `place_array` 根或定义（可写 `def:NAME`）。单实例覆盖组或阵列，组或阵列覆盖定义，最后才用默认样式。独立 CAD 预览用 `member_N` 或有目录定义时的 `def:definition_N`。`labels:false` 关闭视图字样，`background` 是 RGB。用 `--preview '@view.json'` 复用配置；参见[只剖底板、保留定位销的配置](../skills/fanshape/assets/studies/fixture-cutaway.json)。展示不改变材料、工程位姿、精确测量或其他导出。
 
 以下按实际参数生成两个关键帧，并另做分离剖视图；检查 `pin_b` 的求解高度只变了 6 mm，不能把分离示意的额外 14 mm 计入。`motion`/`reach` 查询不会提交姿态，需用实际可编辑参数重建要输出的关键帧。
 
@@ -550,6 +553,8 @@ fanshape export examples/function-spring.iforge --out spring.png --out spring.st
 ```
 
 ## 导出与交付验证
+
+`eval` 和 `export` 默认逐个核验暂存的 STEP/STP/BREP，重新读取文件并和本次精确设计及实际选区比较。仅摘要对照通过才原子发布；检查 `exchange_checks[]` 的 `path`、`published`、`verified`、`checks` 和失败原因。失败、未决或超预算均不覆盖原文件，按 `E_EXPORT` 和退出码 5 处理；其余成功文件、已提交编辑不回滚。`--skip-verify` 仅用于定位故障，状态 `skipped` 的文件不能正式交付。摘要不能证明完整形状或功能；对独立重建、换版、关键材料差与接口仍使用下述 `--against`。
 
 `exports` 说明写入成功，不代表文件合格。用只读 `inspect` 检查**已写出的文件**，不改动源或输出文件。CLI 示例：
 
@@ -616,6 +621,10 @@ fanshape inspect changed.brep --against changed.iforge --query '{"kind":"export"
 - `profile.outputs` 按目标给出 `written`、`elapsed_ms`、`triangulation_ms` 及剩余 `export_ms`（含通信、渲染、编码和落盘，不是纯 I/O）。无需三角化的成功目标该项为 0，失败目标的分项为 `null`。`E_EXPORT` 时仍须核对提交状态和每个目标。
 
 ## CLI
+
+PowerShell 建议把 JSON 保存为 UTF-8 文件，写成 `--query '@checks.json'`、`--preview '@view.json'`、`--asset-updates '@updates.json'`。按命令工作目录解析，支持带空格及中文路径，保留内联形式。文本输入允许开头的 UTF-8 BOM；摘要仍覆盖原始字节。语法错误和重复键会被拒绝。
+
+`eval`、`export`、`lint`、`inspect` 支持 `--issues-only --json`（不与 `--summary` 同用）：保留核验状态、警告、错误、违反及未决，省去成功要求和几何大表，`omitted` 记录数量。`reach/compare` 只省略明确达到间隙要求的对象对；保留未决帧及 `continuous_verified:false`。`check_count/passed` 在验收或试算时计要求，在运动检查时计对象对，在交付核验时计请求的检查阶段，在多文件导出时计精确交换目标（已验证并发布才计通过）。未知查询不会猜测性过滤。要获得通过证据，去掉此选项。输出精简不减少计算，也不改变退出码。
 
 `fanshape --help` 列出命令，`fanshape inspect --help` 等子命令帮助说明参数。`doctor --json` 检查内核和交换格式。`eval` 支持 `.iforge`、`--code` 或标准输入，可重复传 `--set` 和 `--out`。`--save` 生成可供下次调用的完整 `.iforge`，也计入输出数量。外部 CAD 可独立 `inspect`，或由 `.iforge` 的 `external` 引用；不能把 CAD 文件本身作为可编辑设计源。
 
@@ -726,3 +735,11 @@ fanshape inspect examples/bound_interfaces.iforge --query '{"kind":"dependencies
 同一次构建内，普通定义与外部组叶的 `datum_plane` / `datum_axis` 共用 **1,048,576 次面访问**上限。按每次选择扫描的来源面数累计，命中拓扑缓存也计数；复用同一 `let` 绑定，不要反复书写相同选择。`datum_child` 读取命名接口，不扫描面。草图草稿与只读布局各有独立的同等上限，超出返回 `E_BUDGET`。
 
 场景和接口候选的 `resolution.count` 是未精化规则在整个对象上的匹配数。完整模式的 `candidates` 最多预览 16 项，超出标记 `candidates_truncated`。事务最多列出 256 条基准告警，超出时另附 `W_DATUM_WARNINGS_TRUNCATED` 和省略数量。
+
+## 精确子集、特征定位和功能验收
+
+`fanshape parts subset assembly.step --sha256 HASH --members '@members.json' --out module.iforge --json` 直接读取本地 STEP/STP/BREP，不需要登记。`members.json` 示例 `[1,3]`，编号仅取全局 `reference` 的 occurrence（1 起，非 `node` 局部编号或仅实体索引）。先用 `tree/node` 缩小范围，`--cad-cache` 配合 `batch` 浏览，再指定成员深检。子集生成不信任浏览缓存，使用原始摘要和既有位姿，每个所选项都须通过；只写新文件，保留原始依赖。`members` 和 `excluded_ranges`（闭区间）只覆盖成功转换的目录，`subset_verified` 不能当作 `aggregate_verified`。经用户允许部分覆盖后才可交付；父项目使用回执 `forge_script`，打包用 `--bundle`。见[可执行混合装配示例](../skills/fanshape/references/core/parts.md#local-rigid-subset)。
+
+告警按 `validation.<实例>.warning_sources` 定位定义、操作、源行、从 1 开始的后序特征号（含工具）和内核文本，旧 `warnings` 仍可用。布尔失败附可得的操作数包围盒，不把相切等猜测当作证据。`path.endpoints.start/end` 提供截面方向，实体查询的 `whole_solid_projection` 是整个实体在端点标架、法线、以端点为原点的世界轴上的投影，不是端面测量。倾斜截面越过中心线的世界轴边界并不意味着扫掠错误。
+
+先约定原件和可替代范围、内外操作面、支承定位和紧固顺序、行程、啮合、退路、维护工具、公差和制造状态。缺少真实配合件或关键尺寸标为未验证，不以自绘件冒充指定原件。见[完整啮合与拆卸研究](../skills/fanshape/references/core/quality.md#functional-acceptance-studies)；静态终点与过程分测，离散采样不能证明连续无干涉。

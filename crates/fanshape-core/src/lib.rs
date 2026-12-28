@@ -384,6 +384,7 @@ impl<K: Kernel> Engine<K> {
                         .with_features(
                             p.solid.report().fits.clone(),
                             p.solid.report().lighten.clone(),
+                            p.solid.report().warning_sources.clone(),
                         );
                         if verified.summary() != p.solid.summary()
                             && (self.assembly.is_none()

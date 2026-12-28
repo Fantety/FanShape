@@ -197,7 +197,24 @@ impl<K: Kernel> Engine<K> {
         } else {
             json!({"kind":"centerline_bbox","bbox":info.bbox})
         };
+        let mut endpoints = json!({});
+        for (key, f) in [("start", info.frames.first()), ("end", info.frames.last())] {
+            let f = f.ok_or_else(|| invalid("missing endpoint frame"))?;
+            let frame = pose.compose(f.frame);
+            let mut row = json!({"frame":frame,"section_normal":frame.normal()});
+            if let Some(name) = part {
+                let solid = &self.part(name)?.solid;
+                let aligned = self
+                    .kernel
+                    .occurrence(solid.shape(), frame.inverse())
+                    .map_err(query_error)?;
+                let bbox = self.kernel.exact_bounds(&aligned).map_err(query_error)?;
+                row["whole_solid_projection"] = json!({"in_endpoint_frame":bbox,"along_normal":[bbox[0][2],bbox[1][2]],"world_relative_to_origin":solid.summary().bbox.map(|p|fanshape_kernel::geometry::sub(p,frame.origin()))});
+            }
+            endpoints[key] = row;
+        }
         let mut report = json!({
+            "endpoints":endpoints,
             "mode":"path", "units":"mm", "part":part, "name":q.name,
             "space":if part.is_some() {"world"} else {"source"}, "closed":route.spine.closed,
             "length":info.length,"guide_length":info.guide_length,"segments":segments,

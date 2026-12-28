@@ -182,7 +182,24 @@ impl Store {
             .iter()
             .map(|l| json!({"id":l.id,"name":l.name,"enabled":l.enabled,"entries":l.entries}))
             .collect();
-        json!({"registered":libraries.len(),"enabled":self.libraries.iter().filter(|l|l.enabled).count(),"libraries":libraries})
+        let enabled = self.libraries.iter().filter(|l| l.enabled).count();
+        let (status, suggestion) = if libraries.is_empty() {
+            (
+                "unregistered",
+                "No libraries registered. Use an explicit file or ask before library add.",
+            )
+        } else if enabled == 0 {
+            (
+                "disabled",
+                "All libraries disabled. Request permission before library enable.",
+            )
+        } else {
+            (
+                "configured",
+                "Run parts search to check live coverage; doctor does not probe remote paths.",
+            )
+        };
+        json!({"registered":libraries.len(),"enabled":enabled,"libraries":libraries,"status":status,"suggestion":suggestion})
     }
 
     pub fn list(&self) -> Value {

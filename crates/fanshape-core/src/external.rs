@@ -445,12 +445,15 @@ impl<S: Clone> Catalog<S> {
     }
 }
 
+fn member_budget() -> Error {
+    Error::new(
+        "E_BUDGET",
+        "member exceeds topology budget (50000 visits or 32 levels)",
+    )
+}
 fn eligible<S>(item: &ReferenceMember<S>) -> Result<()> {
     if !item.within_budget {
-        return Err(Error::new(
-            "E_BUDGET",
-            "member exceeds topology budget (50000 visits or 32 levels)",
-        ));
+        return Err(member_budget());
     }
     if item.kind != "solid" {
         return Err(asset_error(format!(
@@ -606,6 +609,18 @@ fn page<K: Kernel>(
     for i in start + 1..=end {
         // A bad leaf does not suppress the rest of this page. Metadata alone
         // is never evidence that a member is fit for exact analysis.
+        // Over-budget blocks are deliberately never stored. The catalog alone
+        // is sufficient to reject the member; retransfer cannot make it eligible.
+        if let Some(meta) = catalog.file.entries.get(i as usize - 1)
+            && !meta.within_budget
+        {
+            members.push(
+                json!({"member":i,"name":meta.name,"path":meta.path,"kind":meta.kind,
+                "location":meta.location,"within_budget":false,"bbox":null,
+                "status":"unavailable","error":member_budget()}),
+            );
+            continue;
+        }
         let item = match catalog.get(k, i) {
             Ok(item) => item,
             Err(e) => {
@@ -688,6 +703,7 @@ fn page<K: Kernel>(
             "roots":catalog.file.roots, "transferred":catalog.file.transferred
         },
         "total":total, "offset":start, "members":members,
+        "guidance":"Reuse --cad-cache DIR and --sha256; batch pages, inspect tree/node for STEP, verify selected global reference members only.",
         "next_offset":(q.member.is_none() && end<total).then_some(end)
     }))
 }

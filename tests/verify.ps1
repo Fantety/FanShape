@@ -161,6 +161,15 @@ try {
         $replicaGuide -notmatch '--preview' -or $replicaGuide -notmatch '--save trial.iforge') { throw 'Missing reconstruction guide' }
     $probe = Invoke-ForgeCheck @('doctor')
     if ($probe.update_available -or $probe.platform -cne $manifest.platform -or !$probe.ok -or !$probe.isolated -or $probe.roundtrip.Count -ne 2) { throw 'Missing STEP/BREP readback' }
+    if ($probe.parts.status -ne 'unregistered' -or (Invoke-ForgeCheck @('parts','search','missing')).status -ne 'unregistered') { throw 'Empty registry reported as a search miss' }
+    & "$PSScriptRoot/structured-input.ps1" -Cli $exe -Output (Join-Path $work 'structured input')
+    $bom = [Text.UTF8Encoding]::new($true)
+    [IO.File]::WriteAllText((Join-Path $work 'space model.iforge'), 'part test=box(4,5,6)', $bom)
+    [IO.File]::WriteAllText((Join-Path $work 'space view.json'), '{"colors":{"test":[1,2,3]}}', $bom)
+    [IO.File]::WriteAllText((Join-Path $work 'space check.json'), '{"kind":"export"}', $bom)
+    $fileArgs = Invoke-ForgeCheck @('eval','space model.iforge','--out','guard.stp','--out','guard.png','--preview','@space view.json','--issues-only')
+    $fileCheck = Invoke-ForgeCheck @('inspect','guard.stp','--against','space model.iforge','--query','@space check.json','--issues-only')
+    if (!$fileArgs.exchange_checks[0].verified -or !$fileArgs.exchange_checks[0].published -or !$fileCheck.verified -or $fileCheck.omitted.members -ne 1) { throw 'Staged verification, UTF-8 files or compact receipt failed' }
     # Replay the parts exercise in separate processes, never using the developer profile.
     $null = New-Item -ItemType Directory -Path 'demo-library','fresh-project'
     $null = Invoke-ForgeCheck @('eval','--code','part pin=cyl(3,12)','--out','demo-library/pin.step','--no-overwrite')
@@ -356,6 +365,33 @@ try {
     $null = New-Item -ItemType Directory -Path 'occupied-cache','occupied-bundle'
     # Replay only the documented inspect queries, never shell code from Markdown.
     # Both examples deliberately fail one clearance check without a collision.
+    foreach ($file in 'engagement.iforge','engagement-reach.json','engagement-trial.json','service.iforge','service-reach.json','mixed-reference.brep','members.json','reference.json') {
+        Copy-Item -LiteralPath "$Package/assets/studies/$file" -Destination $file
+    }
+    $trial = Invoke-ForgeCheck @('inspect','engagement.iforge','--query','@engagement-trial.json','--issues-only')
+    if (($trial.candidates.status -join ',') -ne 'violation,violation,pass' -or $trial.candidates[0].results[0].id -ne 'full_insertion' -or $trial.candidates[1].results[0].id -ne 'panel_gap') { throw 'Short stroke or blocked shoulder missed' }
+    foreach ($study in 'engagement','service') {
+        $set = if ($study -eq 'engagement') { 'opening=12' } else { 'height=8' }
+        $before = Invoke-ForgeCheck @('inspect',"$study.iforge",'--query',"@$study-reach.json")
+        $null = Invoke-ForgeCheck @('eval',"$study.iforge",'--set',$set,'--save',"$study-clear.iforge")
+        $after = Invoke-ForgeCheck @('inspect',"$study-clear.iforge",'--query',"@$study-reach.json")
+        if ($before.failed -lt 1 -or $after.failed -or $after.unresolved -or $after.continuous_verified -ne $false) { throw "Bad reach study: $study" }
+    }
+    $ref = Invoke-ForgeCheck @('inspect','mixed-reference.brep','--query','@reference.json','--cad-cache','study-cache')
+    $all = 'external original = asset("mixed-reference.brep",assembly=true,sha256="' + $ref.asset.sha256 + '")'
+    [IO.File]::WriteAllText((Join-Path $PWD 'whole.iforge'), $all + "`ninstance unit = place(original)")
+    $bad = & $exe eval whole.iforge --json
+    if (!$LASTEXITCODE -or ($bad | ConvertFrom-Json).error.reason -notmatch 'member 2') { throw 'Expected member-level assembly rejection' }
+    $subset = Invoke-ForgeCheck @('parts','subset','mixed-reference.brep','--sha256',$ref.asset.sha256,'--members','@members.json','--out','module.iforge')
+    if (!$subset.subset_verified -or $subset.aggregate_verified -or ($subset.members -join ',') -ne '1,3' -or ($subset.excluded_ranges[0] -join ',') -ne '2,2') { throw 'Incorrect subset coverage' }
+    [IO.File]::WriteAllText((Join-Path $PWD 'parent.iforge'), $subset.forge_script + "`ninstance unit = place(module)")
+    $null = Invoke-ForgeCheck @('export','parent.iforge','--bundle','portable-subset')
+    $rebuilt = Invoke-ForgeCheck @('eval','portable-subset/main.iforge')
+    if (@($rebuilt.parts.psobject.Properties).Count -ne 2) { throw 'Missing subset member after bundle' }
+    Write-Host 'PASS stepped engagement, maintenance clearance and pinned mixed-CAD subset'
+    $cutaway=Invoke-ForgeCheck @('export','fixture.iforge','--preview',"@$Package/assets/studies/fixture-cutaway.json",'--out','cutaway.png','--out','cutaway.brep','--no-overwrite')
+    if (!$cutaway.exchange_checks[0].verified -or $cutaway.exchange_checks[0].solids -ne 3 -or (Get-FileHash 'cutaway.png').Hash -eq (Get-FileHash 'fixture.png').Hash) { throw 'Selective cutaway or independent exact export failed' }
+    Write-Host 'PASS selective section cap, persistent display settings and independent BREP'
     $studies = @(
         @{ page='enclosures/port-study'; name='port-fit'; ids='centered,shifted,relieved'; gaps=@(1,0.25,0.75) },
         @{ page='frc-robotics/gap-study'; name='roller-gap'; ids='nominal,tight,loose'; gaps=@(50,49,51) }

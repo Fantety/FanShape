@@ -142,7 +142,7 @@ struct Raw {
     )>,
     ptr: *mut c_void,
     session: Rc<Invoke>,
-    warnings: Vec<String>,
+    warnings: Vec<fanshape_kernel::WarningEvent>,
 }
 impl Drop for Raw {
     fn drop(&mut self) {
@@ -437,10 +437,15 @@ impl OcctKernel {
             if r.warning[0] != 0 {
                 // The bridge always terminates the fixed-size warning buffer.
                 let text = unsafe { CStr::from_ptr(r.warning.as_ptr()) }.to_string_lossy();
-                warnings.extend(text.lines().map(|msg| format!("{name}: {msg}")));
+                use std::sync::atomic::{AtomicU64, Ordering};
+                static NEXT: AtomicU64 = AtomicU64::new(1);
+                warnings.extend(text.lines().map(|msg| fanshape_kernel::WarningEvent {
+                    id: NEXT.fetch_add(1, Ordering::Relaxed),
+                    message: format!("{name}: {msg}"),
+                }));
             }
-            warnings.sort();
-            warnings.dedup();
+            warnings.sort_unstable_by_key(|w| w.id);
+            warnings.dedup_by_key(|w| w.id);
             Shape(
                 Rc::new(Raw {
                     measured: Default::default(),
@@ -492,7 +497,13 @@ impl OcctKernel {
     }
 }
 impl Shape {
+    pub(super) fn warning_events(&self) -> &[fanshape_kernel::WarningEvent] {
+        &self.0.warnings
+    }
     pub(super) fn warnings(&self) -> Vec<String> {
-        self.0.warnings.clone()
+        let mut messages: Vec<_> = self.0.warnings.iter().map(|w| w.message.clone()).collect();
+        messages.sort();
+        messages.dedup();
+        messages
     }
 }

@@ -324,3 +324,43 @@ fn patch_obstacle_and_adjust_bend_preserves_path_and_motion_evidence() {
         assert_eq!(a, b);
     }
 }
+
+#[test]
+fn tilted_sections_and_branch_booleans_distinguish_endpoint_projections_from_path_errors() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut m = TestSession::new(dir.path());
+    for route in ["path([(0,0,0),(10,0,10)])", "path(f,t=(0,10))"] {
+        let code = format!("let f(t)=(t,0,t);part arm=sweep(circle(2),{route})");
+        let built = m.call("eval", json!({"code":code}));
+        assert_eq!(built["valid"], true, "{built}");
+        let path = m.call(
+            "inspect",
+            json!({"part":"arm","query":{"kind":"path","samples":2}}),
+        );
+        let ends = &path["endpoints"];
+        near(
+            &ends["start"]["whole_solid_projection"]["along_normal"][0],
+            0.,
+        );
+        near(
+            &ends["end"]["whole_solid_projection"]["along_normal"][1],
+            0.,
+        );
+        near(
+            &ends["start"]["whole_solid_projection"]["world_relative_to_origin"][0][0],
+            -2f64.sqrt(),
+        );
+    }
+    let arms = "let leg=sweep(circle(1),path([(0,0,0),(8,0,5)]));part tripod=leg|add(leg|rotate(z,120))|add(leg|rotate(z,240))";
+    let result = m.call("eval", json!({"code":arms}));
+    assert_eq!(result["valid"], true, "{result}");
+    let bad = m.call(
+        "eval",
+        json!({"code":"part test=box(5,5,5)|cut(box(2,2,2,at=(10,0,0)))"}),
+    );
+    let reason = bad["error"]["reason"].as_str().unwrap();
+    assert!(
+        reason.contains("stock_bbox") && reason.contains("tool_bbox"),
+        "{bad}"
+    );
+}

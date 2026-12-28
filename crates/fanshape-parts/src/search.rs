@@ -239,8 +239,41 @@ impl Store {
             })
             .collect();
         let next = f.offset + rows.len();
+        let ready = sources.iter().filter(|s| s["status"] == "ready").count();
+        let (status, suggestion) = if self.libraries.is_empty() {
+            (
+                "unregistered",
+                "No libraries registered. Use an explicit file or ask before library add.",
+            )
+        } else if sources.is_empty() {
+            (
+                "disabled",
+                "No enabled libraries. Ask before enabling a library.",
+            )
+        } else if ready == 0 {
+            (
+                "unavailable",
+                "No ready sources. Check sources; cached matches are leads only.",
+            )
+        } else if ready < sources.len() {
+            (
+                "partial",
+                "Search coverage incomplete. Check each source before interpreting matches.",
+            )
+        } else if total == 0 {
+            (
+                "no_match",
+                "No match in the searched sources. Check terms or use the specified model.",
+            )
+        } else {
+            (
+                "matched",
+                "Use parts show and verify the selected model before reuse.",
+            )
+        };
         Ok(
-            json!({"sources":sources,"total":total,"results":rows,"next_offset":(next<total).then_some(next)}),
+            json!({"sources":sources,"total":total,"results":rows,"next_offset":(next<total).then_some(next),
+            "status":status, "search_available":ready>0,"coverage":{"registered":self.libraries.len(),"selected":sources.len(),"ready":ready},"suggestion":suggestion}),
         )
     }
 

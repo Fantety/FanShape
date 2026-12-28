@@ -7,6 +7,8 @@ pub(super) struct Export {
     #[serde(default)]
     no_overwrite: bool,
     #[serde(default)]
+    skip_verify: bool,
+    #[serde(default)]
     profile: bool,
     #[serde(default)]
     paths: Vec<PathBuf>,
@@ -97,6 +99,7 @@ pub(super) struct Options {
     pub size: usize,
     profile: bool,
     no_overwrite: bool,
+    pub(super) skip_verify: bool,
 }
 impl Options {
     pub fn set_selection(&mut self, names: Option<Vec<String>>) -> Result<()> {
@@ -146,6 +149,7 @@ impl Options {
             size,
             profile,
             no_overwrite,
+            skip_verify: false,
         })
     }
 }
@@ -157,6 +161,7 @@ fn export_error(e: impl ToString) -> Error {
 struct FileOutcome<'a> {
     path: &'a Path,
     result: Result<ExportReport>,
+    exchange: Option<Json>,
     elapsed_ms: Option<f64>,
 }
 #[derive(Default)]
@@ -187,12 +192,25 @@ impl Delivery<'_> {
         let mut failures = vec![];
         let mut timings = vec![];
         let mut quality = vec![];
+        let mut exchanges = vec![];
         for FileOutcome {
             path,
             result,
             elapsed_ms,
+            exchange,
         } in self.files
         {
+            if let Some(mut row) = exchange {
+                row["path"] = json!(path);
+                row["published"] = json!(result.is_ok());
+                if let Err(e) = &result
+                    && row.get("reason").is_none()
+                {
+                    row["reason"] = json!(e.reason);
+                    row["error"] = json!(e);
+                }
+                exchanges.push(row);
+            }
             if let Some(total) = elapsed_ms {
                 let mesh = result.as_ref().ok().and_then(|r| r.mesh_ms);
                 timings.push(
@@ -218,6 +236,9 @@ impl Delivery<'_> {
         if !quality.is_empty() {
             reply["mesh_quality"] = Json::Array(quality);
         }
+        if !exchanges.is_empty() {
+            reply["exchange_checks"] = Json::Array(exchanges);
+        }
         reply["exports"] = json!(exported);
         if !failures.is_empty() {
             reply["error"] = json!(export_error("one or more exports failed"));
@@ -226,6 +247,15 @@ impl Delivery<'_> {
     }
 }
 impl<B: Backend> Session<B> {
+    /// Digest of the rebased source bytes we published, not a subsequent
+    /// reopening of a potentially replaced file in the working directory.
+    pub fn saved_source_sha256(&self, path: &Path) -> Option<&str> {
+        let output = self.outputs.get(&target_key(path))?;
+        if output.revision != self.revision || ext(&output.path) != "iforge" {
+            return None;
+        }
+        output.digest.as_deref()
+    }
     pub(super) fn export(&mut self, args: Export) -> Result<Json> {
         if let Some(error) = self.revision_conflict(args.base_revision) {
             return Ok(error);
@@ -242,6 +272,7 @@ impl<B: Backend> Session<B> {
             args.profile,
             args.no_overwrite,
         )?;
+        options.skip_verify = args.skip_verify;
         options.set_selection(args.selection)?;
         validate_targets(&args.paths, None, args.bundle.as_deref())?;
         let mut reply = json!({});
@@ -283,11 +314,14 @@ impl<B: Backend> Session<B> {
         let mut files = Vec::with_capacity(paths.len());
         for path in paths {
             let timer = crate::Timer::start(options.profile);
-            let result = self.write(path, options);
+            let mut exchange = matches!(ext(path).as_str(), "step" | "stp" | "brep")
+                .then(|| json!({"status":"not_written", "verified":false}));
+            let result = self.write(path, options, exchange.as_mut());
             let elapsed_ms = options.profile.then(|| timer.ms());
             files.push(FileOutcome {
                 path,
                 result,
+                exchange,
                 elapsed_ms,
             });
         }
@@ -297,7 +331,12 @@ impl<B: Backend> Session<B> {
             files,
         }
     }
-    fn write(&mut self, path: &Path, a: &Options) -> Result<ExportReport> {
+    fn write(
+        &mut self,
+        path: &Path,
+        a: &Options,
+        exchange: Option<&mut Json>,
+    ) -> Result<ExportReport> {
         let cur = &self.current.as_ref().ok_or_else(no_design)?.snapshot;
         let extension = ext(path);
         if extension == "iforge" && !cur.input.rules.radii.is_empty() {
@@ -320,8 +359,11 @@ impl<B: Backend> Session<B> {
             .tempfile_in(parent)
             .map_err(export_error)?
             .into_temp_path();
+        let mut digest = None;
         let mesh = if extension == "iforge" {
-            fs::write(&tmp, cur.rebase(parent)?).map_err(export_error)?;
+            let text = cur.rebase(parent)?;
+            digest = Some(assets::digest(&text));
+            fs::write(&tmp, text).map_err(export_error)?;
             ExportReport {
                 mesh_ms: a.profile.then_some(0.),
                 quality: None,
@@ -347,10 +389,30 @@ impl<B: Backend> Session<B> {
             return Err(export_error("empty output"));
         }
         // Hash the exact staged bytes, never a second open of the published path.
-        let digest = match extension.as_str() {
-            "step" | "stp" | "brep" | "stl" => crate::external::delivery_digest(&tmp),
-            _ => None,
-        };
+        if matches!(extension.as_str(), "step" | "stp" | "brep" | "stl") {
+            digest = crate::external::delivery_digest(&tmp);
+        }
+        if let Some(row) = exchange {
+            if a.skip_verify {
+                *row = json!({"status":"skipped","verified":false,"reason":"debug only: verification explicitly disabled"});
+            } else {
+                // Same committed design and selection, but a fresh transfer of the staged bytes.
+                // Never substitute a cached reference, build receipt or mesh for file evidence.
+                let check = self.check_exchange(&tmp, a, digest.as_deref());
+                *row = match check {
+                    Ok(report) => report,
+                    Err(e) => {
+                        json!({"status":"unchecked","verified":false,"reason":e.reason,"error":e})
+                    }
+                };
+                if row["verified"] != true {
+                    return Err(export_error(format!(
+                        "exchange verification {}: {}",
+                        row["status"], row["reason"]
+                    )));
+                }
+            }
+        }
         publish_file(tmp, path, a.no_overwrite).map_err(export_error)?;
         self.outputs.insert(
             target_key(path),
@@ -361,5 +423,68 @@ impl<B: Backend> Session<B> {
             },
         );
         Ok(mesh)
+    }
+    fn check_exchange(&mut self, tmp: &Path, a: &Options, digest: Option<&str>) -> Result<Json> {
+        let digest = digest
+            .ok_or_else(|| export_error("cannot pin staged file within the readback budget"))?;
+        let query = crate::Query::Export(crate::ExportCheck {
+            compare: Some(crate::ExportComparison {
+                part: a.part.clone(),
+                selection: (!a.selection.is_empty()).then(|| a.selection.clone()),
+            }),
+            offset: None,
+            limit: None,
+            format: None,
+            material: false,
+            interfaces: None,
+        });
+        let mut report = self
+            .backend
+            .request(Request::External {
+                path: tmp.to_owned(),
+                sha256: Some(digest.into()),
+                member: None,
+                member_timeout_ms: None,
+                query: Some(query),
+            })?
+            .report()?;
+        if report["mode"] != "export_check"
+            || report["asset"]["sha256"] != digest
+            || !matches!(
+                report["status"].as_str(),
+                Some("verified" | "failed" | "warning" | "unchecked")
+            )
+            || (report["verified"] == true) != (report["status"] == "verified")
+            || (report["verified"] == true
+                && (report["verification_scope"] != "summary"
+                    || report["comparison"]["matches"] != true
+                    || report["solids"].as_u64().is_none_or(|n| n == 0)
+                    || report["solids"] != report["occurrences"]
+                    || report["solids"] != report["comparison"]["expected_solids"]
+                    || report.get("failures").is_some()
+                    || ["file_read", "transfer", "exact_geometry", "summary_match"]
+                        .iter()
+                        .any(|k| report["checks"][*k] != true)))
+        {
+            return Err(export_error("inconsistent exchange verification receipt"));
+        }
+        // Compact the success tables, never the failures, unmatched rows or warnings.
+        if let Some(Json::Array(rows)) = report.as_object_mut().unwrap().remove("members") {
+            let warnings: Vec<_> = rows
+                .into_iter()
+                .filter(|r| {
+                    r["validation"]["warnings"]
+                        .as_array()
+                        .is_some_and(|w| !w.is_empty())
+                })
+                .collect();
+            if !warnings.is_empty() {
+                report["member_warnings"] = Json::Array(warnings);
+            }
+        }
+        if let Some(c) = report.get_mut("comparison").and_then(Json::as_object_mut) {
+            c.remove("pairs");
+        }
+        Ok(report)
     }
 }

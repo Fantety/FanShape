@@ -30,6 +30,7 @@ impl<S> ValidatedSolid<S> {
         fanshape_inspect::check_measurement(&summary, &measurement)
             .map_err(|s| classified("E_MEASUREMENT", s))?;
         let report = ValidationReport {
+            warning_sources: vec![],
             fits: vec![],
             lighten: vec![],
             measurement,
@@ -110,8 +111,10 @@ impl<S> ValidatedSolid<S> {
         mut self,
         fits: Vec<fanshape_kernel::FitReport>,
         lighten: Vec<fanshape_kernel::LightenReport>,
+        sources: Vec<fanshape_kernel::FeatureWarning>,
     ) -> Self {
         let report = Rc::make_mut(&mut self.report);
+        report.warning_sources = sources;
         report.fits = fits;
         report.lighten = lighten;
         self

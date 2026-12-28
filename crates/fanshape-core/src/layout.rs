@@ -41,6 +41,8 @@ impl Pose {
 }
 #[derive(Serialize, Deserialize)]
 struct Item {
+    #[serde(default)]
+    definition: Option<String>,
     geometry: usize,
     pose: Pose,
 }
@@ -237,6 +239,7 @@ impl<K: Kernel> Engine<K> {
                 def.leaves.insert(
                     path.clone(),
                     Item {
+                        definition: Some(leaf.definition.clone()),
                         geometry,
                         pose: leaf.pose.into(),
                     },
@@ -447,13 +450,23 @@ impl Layout {
                 rgb: fanshape_render::color(i),
             })
             .collect::<Vec<_>>();
-        let preview = self.preview.unwrap_or_default();
-        preview.select(&mut items)?;
+        let mut preview = self.preview.unwrap_or_default();
+        let selection_warnings = preview.select(&mut items, assembly.as_ref(), |name| {
+            let (root, child) = name.split_once('/').unwrap_or((name, ""));
+            let def = assembly
+                .as_ref()
+                .map_or(root, |a| a.instances[root].definition.as_str());
+            index.definitions[def].leaves[child]
+                .definition
+                .clone()
+                .or_else(|| Some(def.to_string()))
+        })?;
         let mut loaded = BTreeMap::new();
         let mut meshes = vec![];
         let mut labels = vec![];
         let mut resident = 0usize;
         let mut quality = MeshQuality::new(COARSE);
+        quality.warnings.extend(selection_warnings);
         let pixel_mm = preview.pixel_mm(self.size, &self.view);
         let mut fine_loaded = 0usize;
         if !self.paths.is_empty() {

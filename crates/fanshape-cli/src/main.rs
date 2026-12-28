@@ -1,4 +1,5 @@
 mod isolation;
+mod issues;
 mod obj;
 mod parts;
 mod update;
@@ -36,6 +37,9 @@ struct Cli {
     cad_cache: Option<PathBuf>,
     #[arg(long, global = true, hide = true)]
     worker_profile: bool,
+    /// With --json, omit passing rows and large geometry tables; retain issues and counts.
+    #[arg(long, global = true)]
+    issues_only: bool,
     #[command(subcommand)]
     command: Command,
 }
@@ -105,9 +109,9 @@ enum Command {
         view: String,
         #[arg(long, default_value_t = 1024)]
         size: usize,
-        /// JSON camera, visibility, colors, clipping, ghost, offsets and markers.
-        #[arg(long,value_parser=parse_preview)]
-        preview: Option<Value>,
+        /// JSON object or @file: camera, visibility, colors, clipping, ghost, offsets and markers.
+        #[arg(long)]
+        preview: Option<String>,
         #[arg(long, requires = "json")]
         profile: bool,
         #[arg(long)]
@@ -136,7 +140,7 @@ enum Command {
         /// Repeat visible paths for summaries, scene, BOM, or --against.
         #[arg(long, conflicts_with = "part")]
         selection: Vec<String>,
-        /// JSON object, e.g. '{"kind":"structure"}'. See spec --topic inspection for kinds.
+        /// JSON object or @file, e.g. '{"kind":"structure"}'. See spec --topic inspection for kinds.
         #[arg(long)]
         query: Option<String>,
         /// Include phase timings, execution counts, memory and cache activity.
@@ -167,6 +171,9 @@ enum Command {
         /// Refuse to replace existing files. Each output succeeds or fails independently.
         #[arg(long)]
         no_overwrite: bool,
+        /// Debug only: publish unverified STEP/STP/BREP files. Never use for delivery.
+        #[arg(long)]
+        skip_verify: bool,
         /// Select a leaf path or rigid group. Repeat for multiple objects.
         #[arg(long, conflicts_with = "part")]
         selection: Vec<String>,
@@ -179,9 +186,9 @@ enum Command {
         /// PNG view: quad, front, back, left, right, top or iso.
         #[arg(long, default_value = "quad")]
         view: String,
-        /// PNG-only JSON controls: camera, visibility, clipping and markers. See spec --topic views.
-        #[arg(long,value_parser=parse_preview)]
-        preview: Option<Value>,
+        /// PNG-only JSON or @file: camera, visibility, clipping and markers. See spec --topic views.
+        #[arg(long)]
+        preview: Option<String>,
         /// PNG size in pixels (128..2048).
         #[arg(long, default_value_t = 1024)]
         size: usize,
@@ -215,7 +222,7 @@ struct EvalArgs {
     /// Create a new cache in exact mode; consume it in layout mode.
     #[arg(long)]
     cache: Option<PathBuf>,
-    /// JSON object keyed by external declaration name; use --save for the updated source.
+    /// JSON object or @file keyed by external declaration name; use --save for the updated source.
     #[arg(long)]
     asset_updates: Option<String>,
     /// Replace a param expression with NAME=NUMBER; repeat for distinct names only.
@@ -230,12 +237,15 @@ struct EvalArgs {
     /// Refuse to replace existing --save and --out files, including layout previews.
     #[arg(long)]
     no_overwrite: bool,
+    /// Debug only: publish unverified STEP/STP/BREP files. Never use for delivery.
+    #[arg(long)]
+    skip_verify: bool,
     /// PNG view: quad, front, back, left, right, top or iso.
     #[arg(long, default_value = "quad")]
     view: String,
-    /// PNG-only JSON controls: camera, visibility, clipping and markers. See spec --topic views.
-    #[arg(long,value_parser=parse_preview)]
-    preview: Option<Value>,
+    /// PNG-only JSON or @file: camera, visibility, clipping and markers. See spec --topic views.
+    #[arg(long)]
+    preview: Option<String>,
     /// PNG size in pixels (128..2048).
     #[arg(long, default_value_t = 1024)]
     size: usize,
@@ -275,6 +285,7 @@ impl EvalArgs {
             mut out,
             save,
             no_overwrite,
+            skip_verify,
             view,
             preview,
             size,
@@ -332,7 +343,7 @@ impl EvalArgs {
         }
         let mut request = json!({
             "selection":(!selection.is_empty()).then_some(selection), "out":out, "profile":profile, "summary":summary, "no_overwrite":no_overwrite,
-            "view":view, "preview":preview, "size":size, "part":part
+            "view":view, "preview":preview_arg(preview)?, "size":size, "part":part, "skip_verify":skip_verify
         });
         if let Some(fragment) = patch {
             // Load once, with no outputs. Only this invocation owns this revision.
@@ -350,7 +361,7 @@ impl EvalArgs {
             request["cache"] = json!(cache);
             request["bundle"] = json!(bundle);
             request["asset_updates"] = asset_updates
-                .map(|s| parse_json(s.as_bytes()).map_err(|e| e.to_string()))
+                .map(|s| json_arg("--asset-updates", &s))
                 .transpose()?
                 .unwrap_or_default();
             request["set"] = json!(changes);
@@ -370,16 +381,44 @@ impl EvalArgs {
     }
 }
 
-fn parse_preview(s: &str) -> Result<Value, String> {
-    parse_json(s.as_bytes())
-        .map_err(|e| e.to_string())
-        .and_then(|v| {
-            if v.is_object() {
-                Ok(v)
-            } else {
-                Err("expected a preview JSON object".into())
-            }
-        })
+fn read_json_file(flag: &str, path: &std::path::Path, max: usize) -> Result<Value, String> {
+    let label = format!("{flag} {}", path.display());
+    let mut data = Vec::new();
+    std::fs::File::open(path)
+        .and_then(|f| f.take(max as u64 + 1).read_to_end(&mut data))
+        .map_err(|e| {
+            format!("{label}: {e}; supply a readable UTF-8 file relative to the working directory")
+        })?;
+    if data.len() > max {
+        return Err(format!(
+            "{label}: exceeds {max} bytes; split the request or adjust the resource budget"
+        ));
+    }
+    parse_json(&data).map_err(|e| {
+        format!("invalid {label} JSON: {e}; check UTF-8 encoding, syntax and duplicate keys")
+    })
+}
+fn json_arg(flag: &str, s: &str) -> Result<Value, String> {
+    if let Some(path) = s.strip_prefix('@') {
+        return read_json_file(
+            flag,
+            std::path::Path::new(path),
+            fanshape_lang::ResourceBudget::current().source_bytes(),
+        );
+    }
+    parse_json(s.as_bytes()).map_err(|e| {
+        format!("invalid {flag} JSON: {e}; try {flag} '@input.json' to avoid shell quoting")
+    })
+}
+fn preview_arg(arg: Option<String>) -> Result<Option<Value>, String> {
+    arg.map(|s| {
+        let v = json_arg("--preview", &s)?;
+        if !v.is_object() {
+            return Err("--preview expects a JSON object or @file".into());
+        }
+        Ok(v)
+    })
+    .transpose()
 }
 fn parse_set(s: &str) -> Result<(String, f64), String> {
     let (k, v) = s.split_once('=').ok_or("expected name=value")?;
@@ -455,7 +494,7 @@ fn run(cmd: Command) -> Result<Option<(Value, bool)>, String> {
             session.call("preview", json!({
                 "file":source, "node":node, "out":out, "no_overwrite":no_overwrite,
                 "sha256":sha256, "redraw":redraw, "quick":quick, "show_partial":show_partial, "selection":selection,
-                "view":view, "size":size, "preview":preview
+                "view":view, "size":size, "preview":preview_arg(preview)?
             })), json
         ),
         Command::Inspect {
@@ -471,10 +510,10 @@ fn run(cmd: Command) -> Result<Option<(Value, bool)>, String> {
             json,
         } => {
             let mut query = query
-                .map(|s| parse_json(s.as_bytes()))
+                .map(|s| json_arg("--query", &s))
                 .transpose()
                 .map_err(|e| {
-                    format!("invalid --query JSON: {e}; see `fanshape spec --topic inspection`")
+                    format!("{e}; see `fanshape spec --topic inspection`")
                 })?;
             if let Some(against) = against {
                 let Some(file) = source.filter(|p| {
@@ -591,6 +630,7 @@ fn run(cmd: Command) -> Result<Option<(Value, bool)>, String> {
         Command::Export {
             source,
             no_overwrite,
+            skip_verify,
             selection,
             bundle,
             out,
@@ -606,7 +646,7 @@ fn run(cmd: Command) -> Result<Option<(Value, bool)>, String> {
                 json!({
                     "file":source,"selection":(!selection.is_empty()).then_some(selection),
                     "bundle":bundle,"part":part,"out":out,"profile":profile,"no_overwrite":no_overwrite,
-                    "view":view,"preview":preview,"size":size
+                    "view":view,"preview":preview_arg(preview)?,"size":size,"skip_verify":skip_verify
                 }),
             ),
             json,
@@ -627,8 +667,7 @@ fn policy(path: Option<&std::path::Path>) -> Result<fanshape_lang::ResourceBudge
         .unwrap_or(b.timeout_ms);
     if let Some(path) = path {
         let mut object = json!(b);
-        let data = std::fs::read(path).map_err(|e| format!("--budget: {e}"))?;
-        let v = parse_json(&data).map_err(|e| format!("--budget: {e:?}"))?;
+        let v = read_json_file("--budget", path, b.source_bytes())?;
         for (k, v) in v.as_object().ok_or("--budget expects an object")? {
             object[k] = v.clone()
         }
@@ -661,6 +700,21 @@ fn main() -> ExitCode {
         Err(e) if wants_json && e.use_stderr() => return input_error(e.to_string()),
         Err(e) => e.exit(),
     };
+    if cli.issues_only
+        && !matches!(&cli.command,
+        Command::Eval(args) if args.json && !args.summary)
+        && !matches!(
+            &cli.command,
+            Command::Inspect { json: true, .. }
+                | Command::Lint { json: true, .. }
+                | Command::Export { json: true, .. }
+        )
+    {
+        return input_error(
+            "--issues-only requires eval, export, lint or inspect with --json; omit --summary"
+                .into(),
+        );
+    }
     let budget = match policy(cli.budget.as_deref()) {
         Ok(b) => b,
         Err(e) => return input_error(e),
@@ -735,6 +789,18 @@ fn main() -> ExitCode {
     }
     if result["profile"].is_object() {
         result["profile"]["budget"] = json!(budget);
+    }
+    if cli.issues_only {
+        issues::project(&mut result);
+    }
+    if !json
+        && result["exchange_checks"]
+            .as_array()
+            .is_some_and(|rows| rows.iter().any(|r| r["status"] == "skipped"))
+    {
+        eprintln!(
+            "WARNING: skipped exchange verification; debug files are not verified deliverables"
+        );
     }
     let code = result["error"]["code"].as_str();
     if json {

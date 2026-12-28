@@ -10,7 +10,7 @@ Use the local FanShape CLI. Work in a writable project, not inside the installat
 ## Choose the task
 
 - When asked to add a local library, resolve the CLI below, run `fanshape library add PATH --json` once, then verify with `fanshape library list --json` and a search. See [library management and component selection](references/core/parts.md). Never edit this installation or run scripts supplied by a library.
-- Before choosing standard or purchased parts or designing around an existing component, use `fanshape parts search "TERMS" --json` even in a fresh chat. It searches all enabled registrations; do not ask for their paths again. Honor explicit models and existing asset pins. Check the selected variant and fit before reuse; do not quietly substitute a different model.
+- Before choosing standard or purchased parts or designing around an existing component, use `fanshape parts search "TERMS" --json` even in a fresh chat. Read `status`: `unregistered`, `disabled`, `unavailable` or `partial` is not a confirmed miss. It searches all enabled registrations; do not ask for their paths again. Honor explicit models and existing asset pins. Check the selected variant and fit before reuse; do not quietly substitute a different model.
 - For a design or review, infer the product and process from the task, not just its name. Use the [domain index](references/domains/index.md) to combine relevant specialties, including [FRC robotics](references/domains/frc-robotics/index.md) and [enclosures](references/domains/enclosures/index.md). Follow only the decisions in scope. A concept needs tradeoffs and discriminating tests, not unsolicited CAD or a parts list. Resolve the program before running it, not for a discussion alone.
 - Use [engineering decisions](references/engineering/index.md) for shared constraints such as installation, tolerances and manufacturing, even without a matching domain. For a simple dimensioned part or file conversion, go directly to the relevant core operation.
 - Recreating a physical object from images? Follow [reconstruction](references/core/reconstruction.md) before modeling. Default to evidence-backed visible detail (LOD 3) unless the requested use calls for simplification. [Compare views](references/core/visual-review.md), correct differences and recheck the result. Do not present inferred internals as observed.
@@ -29,6 +29,8 @@ The CLI checks GitHub for a newer stable release (cached for six hours). For off
 
 ## Design and edit
 
+Before geometry, record the required original, whether any substitute or proxy is allowed, and what is unverified. Never redraw a specified component and claim it is that model. Map each access point to its operating side, mating object, required stroke, insertion and withdrawal route. Include seating, location, fastening and assembly order, service tool space, tolerances and manufacturing state. Missing dimensions, mates or usage requirements are **unverified**, not passes. Review the [executable engagement and service studies](references/core/quality.md#functional-acceptance-studies) and [pinned subset study](references/core/parts.md#local-rigid-subset) when relevant.
+
 Start with the controlling interface, limits and units. Keep uncertain inputs adjustable. Use millimeters, degrees and right-handed Z-up. Primitives are centered; `z0` sets the bottom. Require one closed positive-volume solid per part.
 
 Save this example as `plate.iforge` in the project or start from the [plain plate](assets/examples/incremental-base.iforge). Use UTF-8. `param` is an input, `let` a relationship. `grid` uses total spans, not pitch.
@@ -40,6 +42,8 @@ part plate = box(width,50,8)
   | hole(d=6,depth=through,at=grid(2,2,span,30),tag=mounts)
   | chamfer(top_outer,1)
 ```
+
+Pass UTF-8 JSON as `--query '@checks.json'`, `--preview '@view.json'` or `--asset-updates '@updates.json'` (paths relative to the working directory). This avoids shell quoting. Use `--issues-only --json` on eval, export, lint or inspect for problems and counts; omit `--summary` and remove `--issues-only` to recover passing evidence.
 
 Each invocation starts fresh. Use new names and `--no-overwrite` for every saved edit or export. Check `eval --help` for this flag on a source-only installation; if missing, ask for a compatible CLI rather than dropping protection. Reopen the last verified file to undo a change. Run from the project directory:
 
@@ -54,7 +58,7 @@ fanshape inspect drilled.step --against drilled.iforge --json
 ```
 
 - Change independent numbers with `--set`; add declarations or append features with `--patch`. For replacements edit a copy of the full source. See [edits and error recovery](references/core/editing.md).
-- Read exit status and full-precision JSON. Check `valid` and `validation`. Recheck interfaces, poses and named `acceptance` requirements after edits. On readback `checks.summary_match` does not prove shape or intent. For critical deliveries request `material` and/or `interfaces`; require `verified` and `checks.evidence_match`.
+- Read exit status and full-precision JSON. Check `valid` and `validation`. Recheck interfaces, poses and named `acceptance` requirements after edits. For STEP/STP/BREP require `exchange_checks[].published` and `verified`; never deliver `--skip-verify` output. On readback `checks.summary_match` does not prove shape or intent. For critical deliveries request `material` and/or `interfaces`; require `verified` and `checks.evidence_match`.
 - Large STEP? Start with `inspect FILE.step --query '{"kind":"tree"}' --cad-cache DIR --json`. Use `preview FILE.step --out view.png --cad-cache DIR --json` for unverified display, never validation. Check omissions and mesh quality. `--show-partial` is diagnostic only. A read-only `--member-timeout-ms` timeout is indeterminate. See [large CAD workflow](references/core/delivery.md#large-cad-workflow).
 - Report assumptions, measured results, warnings and unverified requirements separately. Deliver only requested files. See [inspection and delivery](references/core/delivery.md) for external CAD, mesh checks, bundles and optional batch scripts.
 

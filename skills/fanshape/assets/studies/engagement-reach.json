@@ -1,0 +1,6 @@
+{
+  "kind": "reach",
+  "objects": [{"id":"key","part":"gauge"}, {"id":"gate","part":"panel"}],
+  "moving": ["key"], "clearance": 0.4,
+  "trajectory": {"type":"translate","delta":[0,10,0],"steps":11}
+}

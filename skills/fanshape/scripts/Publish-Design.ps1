@@ -8,7 +8,6 @@ param(
     [double[]]$EnvelopeMm
 )
 $ErrorActionPreference = 'Stop'
-$windows = [IO.Path]::DirectorySeparatorChar -eq '\'
 $Cli = & "$PSScriptRoot/Resolve-FanShape.ps1" -Cli $Cli
 if ($PSBoundParameters.ContainsKey('EnvelopeMm') -and ($EnvelopeMm.Count -ne 3 -or
     @($EnvelopeMm | Where-Object { $_ -le 0 -or [double]::IsNaN($_) -or [double]::IsInfinity($_) }).Count)) {
@@ -24,20 +23,20 @@ function Invoke-Design([string[]]$Arguments) {
     if ($LASTEXITCODE) { throw "FanShape failed: $result" }
     $result | ConvertFrom-Json
 }
-$check = '{"kind":"export"}'
-if ($windows -and ($PSVersionTable.PSVersion -lt [version]'7.3' -or $PSNativeCommandArgumentPassing -eq 'Legacy')) {
-    $check = $check.Replace('"','\"')
-}
 # Never replace a previous run, even if two inputs share their filename.
 $outputDir = (New-Item -ItemType Directory -Path $Destination).FullName
+$queryFile = Join-Path $outputDir 'mesh-check.json'
+[IO.File]::WriteAllText($queryFile, '{"kind":"export"}')
+$check = "@$queryFile"
 $i = 0
 foreach ($file in $inputs) {
     $i++
     $folder = (New-Item -ItemType Directory -Path (Join-Path $outputDir ('design-{0:d3}' -f $i))).FullName
     $base = Join-Path $folder 'model'
     $build = Invoke-Design @('eval',$file,'--summary','--no-overwrite','--save',"$base.iforge",'--out',"$base.step",'--out',"$base.stl",'--out',"$base.png",'--out',"$base.fscene")
-    if (!$build.valid -or $build.exports.Count -ne 5) { throw 'Incomplete output set' }
+    if (!$build.valid -or $build.exports.Count -ne 5 -or !$build.exchange_checks[0].published -or !$build.exchange_checks[0].verified) { throw 'Incomplete output set' }
     $step = Invoke-Design @('inspect',"$base.step",'--against',"$base.iforge")
+    if (!$step.verified -or !$step.checks.summary_match) { throw 'Saved source does not verify against STEP' }
     $stl = Invoke-Design @('inspect',"$base.stl",'--query',$check)
     $fit = 'unchecked'
     if ($EnvelopeMm -and $step.verified -and $step.summary.size.Count -eq 3) {

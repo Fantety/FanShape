@@ -149,7 +149,25 @@ pub struct LightenReport {
     pub reduction_percent: f64,
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct FeatureWarning {
+    pub definition: String,
+    pub operation: String,
+    pub line: usize,
+    /// One-based postorder within the definition, including tool features.
+    pub feature_index: usize,
+    pub kernel_message: String,
+}
+/// Opaque kernel event identity (not serialized). Multiple calls with identical
+/// text are distinct events; shapes may carry an event through several inputs.
+#[derive(Clone, Debug)]
+pub struct WarningEvent {
+    pub id: u64,
+    pub message: String,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct ValidationReport {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warning_sources: Vec<FeatureWarning>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub lighten: Vec<LightenReport>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -536,6 +554,9 @@ pub trait Kernel {
         _settings: [MeshSettings; 2],
     ) -> Option<[MeshSample; 2]> {
         None
+    }
+    fn warning_events<'a>(&self, _s: &'a Self::Shape) -> &'a [WarningEvent] {
+        &[]
     }
     fn warnings(&self, _s: &Self::Shape) -> Vec<String> {
         Vec::new()

@@ -519,7 +519,11 @@ pub(crate) fn preview<K: Kernel>(k: &K, args: CadPreview) -> Result<Json> {
     if !selected.is_empty() && visible.len() != selected.len() {
         return Err(invalid("unknown selection; use member_N from reference"));
     }
-    preview.select(&mut visible)?;
+    let selection_warnings = preview.select(&mut visible, None, |name| {
+        let i = name.strip_prefix("member_")?.parse::<usize>().ok()?;
+        let id = cat.file.entries.get(i - 1)?.definition;
+        (id != 0).then(|| format!("definition_{id}"))
+    })?;
     let mut instances = Vec::new();
     let mut work = BTreeMap::<u32, Pending>::new();
     let mut failures = Vec::new();
@@ -532,6 +536,12 @@ pub(crate) fn preview<K: Kernel>(k: &K, args: CadPreview) -> Result<Json> {
                 continue;
             }
         };
+        if preview.capping(obj.name) && entry.kind != "solid" {
+            return Err(invalid(format!(
+                "clip.cap requires a solid display mesh: {}",
+                obj.name
+            )));
+        }
         if !entry.within_budget || !matches!(entry.kind.as_str(), "solid" | "shell" | "face") {
             let reason = if !entry.within_budget {
                 "topology budget exceeded"
@@ -559,6 +569,7 @@ pub(crate) fn preview<K: Kernel>(k: &K, args: CadPreview) -> Result<Json> {
     let mut first_pass = BTreeMap::new();
     warm_missing(k, &cat, &mut work, &policy, &mut first_pass)?;
     let mut quality = MeshQuality::new(policy.target.pass(0, 1).deflection);
+    quality.warnings.extend(selection_warnings);
     let mut resident = 0;
     let jobs = performance::jobs();
     for pass in 0..policy.target.pass_count().min(2) {
@@ -753,6 +764,12 @@ pub(crate) fn preview<K: Kernel>(k: &K, args: CadPreview) -> Result<Json> {
             continue;
         };
         if task.partial {
+            if preview.capping(&inst.name) {
+                return Err(invalid(format!(
+                    "clip.cap cannot seal partial mesh {}",
+                    inst.name
+                )));
+            }
             partial += 1;
             preview.mark_incomplete(&inst.name);
         } else {

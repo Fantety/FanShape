@@ -1228,3 +1228,57 @@ fn large_aggregate_keeps_the_serial_gate_and_member_order() {
     assert_eq!(rejected["error"], check("1", false)["error"]);
     assert!(rejected["profile"]["phases"]["deep_checks"].is_null());
 }
+
+#[test]
+fn rejected_topology_is_an_index_result_not_a_missing_geometry_block() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let k = OcctKernel::new().unwrap();
+    let path = root.join("heavy.brep");
+    let good = k.make(&Op::Box([1.; 3]), &[], 0).unwrap();
+    k.write(&good, &path, Format::Brep).unwrap();
+    let body = fs::read_to_string(&path).unwrap();
+    fs::write(
+        &path,
+        body.replace("+2 0 *", &format!("{}*", "+2 0 ".repeat(1050))),
+    )
+    .unwrap();
+    let page = || {
+        run(
+            root,
+            &[
+                "inspect",
+                "heavy.brep",
+                "--cad-cache",
+                "cache",
+                "--query",
+                r#"{"kind":"reference","verify":false}"#,
+            ],
+            true,
+        )
+    };
+    let cold = page();
+    let hot = page();
+    assert_eq!(cold["profile"]["phases"]["conversions"], 1.);
+    assert_eq!(hot["members"], cold["members"]);
+    assert_eq!(hot["members"][0]["error"]["code"], "E_BUDGET");
+    assert!(hot["members"][0]["bbox"].is_null());
+    assert!(hot["profile"]["phases"]["conversions"].is_null());
+    let fail = super::agent::run(
+        root,
+        &[
+            "parts",
+            "subset",
+            "heavy.brep",
+            "--sha256",
+            hot["asset"]["sha256"].as_str().unwrap(),
+            "--members",
+            "[1]",
+            "--out",
+            "no.iforge",
+        ],
+        3,
+    );
+    assert_eq!(fail["error"]["code"], "E_BUDGET");
+    assert!(!root.join("no.iforge").exists());
+}

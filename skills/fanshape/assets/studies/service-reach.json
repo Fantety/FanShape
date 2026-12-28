@@ -1,0 +1,6 @@
+{
+  "kind":"reach",
+  "objects":[{"id":"unit","part":"cartridge"},{"id":"tool","part":"driver"},{"id":"rail","part":"brace"}],
+  "moving":["unit","tool"], "clearance":0.5,
+  "trajectory":{"type":"translate","delta":[0,20,0],"steps":11}
+}

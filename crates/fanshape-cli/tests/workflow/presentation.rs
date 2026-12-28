@@ -198,3 +198,81 @@ fn obj_rejects_late_errors_without_publishing_partial_files() {
     assert!(!run().status.success());
     assert_eq!(obj, fs::read_to_string(dest.join("scene.obj")).unwrap());
 }
+
+#[test]
+fn selectors_expand_solved_arrays_not_prefixes_and_match_layout() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut m = TestSession::new(dir.path());
+    let design = "part washer=box(8,8,4)|hole(d=3);instance row=place_array(washer,grid(2,1,14,0),fixed=true);instance row_other=place(washer,at=(19,0,0))";
+    let built = m.call(
+        "eval",
+        json!({"code":design,"out":["row.iforge"],"cache":"lod"}),
+    );
+    assert_eq!(built["valid"], true, "{built}");
+    let grouped = json!({"colors":{"def:washer":[85,95,110],"row":[220,85,10],"row_1_1":[2,85,105]},"offsets":{"washer":[0,2,0],"row":[0,4,0],"row_1_1":[0,8,0]},"ghost":["row"],"clip":{"objects":["row"],"normal":[0,0,1],"offset":0,"cap":true,"hatch":true}});
+    let leaves = json!({"colors":{"row_other":[85,95,110],"row_2_1":[220,85,10],"row_1_1":[2,85,105]},"offsets":{"row_other":[0,2,0],"row_2_1":[0,4,0],"row_1_1":[0,8,0]},"ghost":["row_1_1","row_2_1"],"clip":{"objects":["row_1_1","row_2_1"],"normal":[0,0,1],"offset":0,"cap":true,"hatch":true}});
+    let read = |name: &str| fs::read(dir.path().join(name)).unwrap();
+    for mode in ["exact", "layout"] {
+        for (name, style) in [("auto.png", &grouped), ("expanded.png", &leaves)] {
+            let r = if mode == "exact" {
+                m.call("export", json!({"paths":[name],"size":240,"preview":style}))
+            } else {
+                m.call("eval",json!({"file":"row.iforge","mode":mode,"cache":"lod","size":240,"out":[name],"preview":style}))
+            };
+            assert!(r.get("error").is_none(), "{r}");
+        }
+        assert_eq!(read("auto.png"), read("expanded.png"));
+    }
+    let hide=m.call("export",json!({"paths":["rest.png"],"size":200,"preview":{"hide":["row"],"ignore_unknown":true,"ghost":["deleted"]}}));
+    assert!(
+        hide["mesh_quality"][0]["warnings"][0]
+            .as_str()
+            .unwrap()
+            .contains("deleted")
+    );
+    let isolate = m.call(
+        "export",
+        json!({"paths":["single.png"],"size":200,"preview":{"isolate":["row_other"]}}),
+    );
+    assert_eq!(isolate["mesh_quality"][0]["unique_meshes"], 1);
+    assert_eq!(read("rest.png"), read("single.png"));
+    let missing = m.call(
+        "export",
+        json!({"paths":["empty.png"],"preview":{"isolate":["deleted"],"ignore_unknown":true}}),
+    );
+    assert_eq!(missing["error"]["code"], "E_EXPORT");
+}
+
+#[test]
+fn capped_fixture_is_only_a_png_and_keeps_internal_pins_whole() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut m = TestSession::new(dir.path());
+    let mut style: Json = serde_json::from_str(include_str!(
+        "../../../../skills/fanshape/assets/studies/fixture-cutaway.json"
+    ))
+    .unwrap();
+    let before = m.call(
+        "eval",
+        json!({"code":FIXTURE,"out":["before.stl","before.fscene"]}),
+    );
+    let result=m.call("export",json!({"paths":["partial.png","full.stl","full.fscene","full.stp"],"preview":style,"size":256}));
+    assert_eq!(result["exports"].as_array().unwrap().len(), 4, "{result}");
+    assert_eq!(result["exchange_checks"][0]["verified"], true);
+    assert_eq!(m.call("inspect", json!({}))["parts"], before["parts"]);
+    let bytes = |file: &str| fs::read(dir.path().join(file)).unwrap();
+    assert_eq!(bytes("before.stl"), bytes("full.stl"));
+    assert_eq!(bytes("before.fscene"), bytes("full.fscene"));
+    style["clip"].as_object_mut().unwrap().remove("objects");
+    let r = m.call(
+        "export",
+        json!({"paths":["all.png"],"preview":style,"size":256}),
+    );
+    assert!(r.get("error").is_none(), "{r}");
+    assert_ne!(bytes("partial.png"), bytes("all.png"));
+    style["clip"]["hatch"] = json!(false);
+    m.call(
+        "export",
+        json!({"paths":["plain.png"],"preview":style,"size":256}),
+    );
+    assert_ne!(bytes("plain.png"), bytes("all.png"));
+}

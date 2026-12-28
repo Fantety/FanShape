@@ -135,6 +135,9 @@ impl<'a> ChangeSet<'a> {
         }
         // Truncation and reuse never silence warnings.
         for (name, validation) in &report.validation {
+            if !validation.warning_sources.is_empty() && r["validation"].get(name).is_none() {
+                r["warning_sources"][name] = json!(validation.warning_sources);
+            }
             if !validation.warnings.is_empty() && r["validation"].get(name).is_none() {
                 r["warnings"][name] = json!(validation.warnings);
             }

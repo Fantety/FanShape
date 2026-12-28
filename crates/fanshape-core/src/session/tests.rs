@@ -26,6 +26,7 @@ fn receipt(t: f64) -> BuildReport {
         edges: 12,
     };
     let validation = ValidationReport {
+        warning_sources: vec![],
         fits: vec![],
         lighten: vec![],
         measurement: MeasurementReport {
@@ -341,4 +342,102 @@ fn trial_evidence_is_requested_explicitly_and_never_becomes_replay_state() {
     }
     assert!(engine.parts.contains_key("active"));
     assert!(!engine.parts.contains_key("candidate"));
+}
+
+#[test]
+fn invalid_staged_exchange_never_replaces_a_file_or_rolls_back_an_edit() {
+    use crate::Engine;
+    use fanshape_occt::OcctKernel;
+    struct Damage(Engine<OcctKernel>);
+    impl Backend for Damage {
+        fn request(&mut self, request: Request) -> Result<Response> {
+            if let Request::Export { path, .. } = &request
+                && ext(path) == "step"
+            {
+                fs::write(path, b"truncated").unwrap();
+                return Ok(Response::Exported(ExportReport {
+                    mesh_ms: None,
+                    quality: None,
+                }));
+            }
+            self.0.request(request)
+        }
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let mut s = Session::new(Damage(Engine::new(OcctKernel::new().unwrap())));
+    let old = root.join("old.step");
+    let saved = root.join("new.iforge");
+    let good = root.join("ok.brep");
+    fs::write(&old, "original").unwrap();
+    let r = s.call(
+        "eval",
+        json!({"code":"part p=box(4,5,6)","out":[old,saved,good]}),
+    );
+    assert_eq!(r["error"]["code"], "E_EXPORT");
+    assert_eq!(r["revision"], 1);
+    assert_eq!(r["state_changed"], true);
+    assert_eq!(fs::read_to_string(old).unwrap(), "original");
+    assert_eq!(r["exports"], json!([saved, good]));
+    assert_eq!(r["exchange_checks"][0]["published"], false);
+    assert_eq!(r["exchange_checks"][0]["status"], "failed");
+    assert_eq!(r["exchange_checks"][1]["verified"], true);
+    assert_eq!(fs::read_dir(root).unwrap().count(), 3);
+}
+
+#[test]
+fn mismatched_invalid_and_over_budget_readbacks_all_fail_closed() {
+    use crate::Engine;
+    use fanshape_kernel::{Format, Kernel, Op};
+    use fanshape_occt::OcctKernel;
+    struct Substitute(Engine<OcctKernel>, String);
+    impl Backend for Substitute {
+        fn request(&mut self, r: Request) -> Result<Response> {
+            if let Request::Export { path, .. } = &r {
+                fs::write(path, &self.1).unwrap();
+                return Ok(Response::Exported(ExportReport {
+                    mesh_ms: None,
+                    quality: None,
+                }));
+            }
+            self.0.request(r)
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("previous.brep");
+    let k = OcctKernel::new().unwrap();
+    let shape = k.make(&Op::Box([5., 5., 5.]), &[], 0).unwrap();
+    k.write(&shape, &path, Format::Brep).unwrap();
+    let body = fs::read_to_string(&path).unwrap();
+    fs::write(&path, b"old").unwrap();
+    for (replacement, status, code) in [
+        (body.clone(), "failed", None),
+        (
+            body.replace("+1 0", "-1 0"),
+            "failed",
+            Some("E_MEASUREMENT"),
+        ),
+        (
+            body.replace("+2 0 *", &format!("{}*", "+2 0 ".repeat(1050))),
+            "unchecked",
+            Some("E_BUDGET"),
+        ),
+    ] {
+        let mut s = Session::new(Substitute(
+            Engine::new(OcctKernel::new().unwrap()),
+            replacement,
+        ));
+        let r = s.call("eval", json!({"code":"part p=box(1,2,3)","out":[path]}));
+        assert_eq!(r["error"]["code"], "E_EXPORT", "{r}");
+        let row = &r["exchange_checks"][0];
+        assert_eq!(row["published"], false);
+        assert_eq!(row["status"], status, "{row}");
+        if let Some(code) = code {
+            assert_eq!(row["failures"][0]["member"], 1, "{row}");
+            assert_eq!(row["failures"][0]["error"]["code"], code, "{row}");
+        } else {
+            assert_eq!(row["checks"]["summary_match"], false);
+        }
+        assert_eq!(fs::read(&path).unwrap(), b"old");
+    }
 }

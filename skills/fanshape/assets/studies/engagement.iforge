@@ -1,0 +1,6 @@
+# Idealized stepped insertion gauge, panel and end stop, in mm. Travel is +Y.
+param opening = 6
+param stroke = 0
+part panel = box(32,2,18) | cut(box(opening,4,8))
+part gauge = box(4,7,4,at=(0,stroke-5.5,0)) | add(box(10,5,6,at=(0,stroke-11,0)))
+part seat = box(14,2,10,at=(0,9,0))

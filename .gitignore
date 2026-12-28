@@ -46,4 +46,6 @@
 *.step
 *.stp
 *.brep
+# Deliberately non-solid, synthetic CAD input fixture (not a design export).
+!skills/fanshape/assets/studies/mixed-reference.brep
 *.stl

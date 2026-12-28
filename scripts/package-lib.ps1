@@ -13,7 +13,7 @@ function Get-SkillTemplate($Directory) {
     foreach ($folder in 'agents','assets','references','scripts') {
         if (Test-Path -LiteralPath "$Directory/$folder" -PathType Container) {
             Get-ChildItem -LiteralPath "$Directory/$folder" -Recurse -File |
-                Where-Object Name -Match '\.(md|ya?ml|json|ps1|py|iforge|png|svg)$'
+                Where-Object { $_.Name -match '\.(md|ya?ml|json|ps1|py|iforge|png|svg)$' -or $_.Name -ceq 'mixed-reference.brep' }
         }
     }
 }

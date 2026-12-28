@@ -303,7 +303,7 @@ impl Snapshot {
     }
 }
 use sha2::{Digest, Sha256};
-fn digest(text: &str) -> String {
+pub(super) fn digest(text: &str) -> String {
     format!("{:x}", Sha256::digest(text.as_bytes()))
 }
 fn package_source(

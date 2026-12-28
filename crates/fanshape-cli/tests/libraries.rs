@@ -284,3 +284,27 @@ fn concurrent_additions_are_not_lost_and_unsafe_paths_are_rejected() {
         assert_eq!(check["check"]["issues"]["unavailable"], 1);
     }
 }
+
+#[test]
+fn no_sources_is_not_a_search_miss() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let home = root.join("h");
+    let call = |a: &[&str]| run(&home, root, a, true);
+    let state = || call(&["parts", "search", "none"])["status"].clone();
+    assert_eq!(state(), "unregistered");
+    assert_eq!(call(&["doctor"])["parts"]["status"], "unregistered");
+    for name in ["first", "second"] {
+        fs::create_dir(root.join(name)).unwrap();
+        fs::write(root.join(name).join("a.stp"), "example").unwrap();
+        call(&["library", "add", name, "--id", name]);
+    }
+    assert_eq!(state(), "no_match");
+    fs::rename(root.join("first"), root.join("offline")).unwrap();
+    assert_eq!(state(), "partial");
+    call(&["library", "disable", "second"]);
+    assert_eq!(state(), "unavailable");
+    call(&["library", "disable", "first"]);
+    assert_eq!(state(), "disabled");
+    assert_eq!(call(&["doctor"])["parts"]["status"], "disabled");
+}

@@ -29,6 +29,7 @@ struct Draft<'a, S> {
     call: &'a fanshape_lang::Call,
     shape: S,
     count: usize,
+    sources: Vec<fanshape_kernel::FeatureWarning>,
     fits: Vec<fanshape_kernel::FitReport>,
     lighten: Vec<fanshape_kernel::LightenReport>,
     bindings: Vec<fanshape_kernel::geometry::Frame>,
@@ -59,7 +60,7 @@ fn validate<K: Kernel>(
     for (d, measured) in queue.drain(..).zip(results) {
         let solid = ValidatedSolid::checked(k, d.shape, d.count, measured)
             .map_err(|e| e.at(d.call.line, d.name))?
-            .with_features(d.fits, d.lighten);
+            .with_features(d.fits, d.lighten, d.sources);
         if let (Some(t), Some(mut row)) = (timing.as_mut(), d.profile) {
             row.validation_ms = share;
             row.elapsed_ms += share;
@@ -257,7 +258,12 @@ impl<S: Clone> Candidate<S> {
                 let previous = engine
                     .definitions
                     .get(name)
-                    .filter(|p| p.bindings == binding_key);
+                    // Line numbers are not geometry keys. Re-evaluate warned
+                    // definitions so moved source lines cannot inherit stale sites.
+                    .filter(|p| {
+                        p.bindings == binding_key
+                            && p.local.solid.report().warning_sources.is_empty()
+                    });
                 let mut row = timing.as_ref().map(|t| {
                     let mut row = profile::Definition {
                         reason: match (engine.definitions.contains_key(name), previous.is_some()) {
@@ -307,6 +313,10 @@ impl<S: Clone> Candidate<S> {
                     })?;
                     let geometry_ms = geometry.ms();
                     let count = b.cache.count;
+                    let mut sources = b.cache.sources;
+                    for w in &mut sources {
+                        w.definition.clone_from(name);
+                    }
                     let fits = b.cache.fits.into_inner();
                     let lighten = b.cache.lighten;
                     let hits = b.cache.reused;
@@ -331,6 +341,7 @@ impl<S: Clone> Candidate<S> {
                         call: expr.call()?,
                         shape,
                         count,
+                        sources,
                         fits,
                         lighten,
                         bindings: binding_key,

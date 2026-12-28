@@ -225,8 +225,21 @@ impl<'a, K: Kernel> Loader<'a, K> {
             for i in range {
                 let timer = Timer::start(true);
                 let fresh = !cat.is_verified(i);
-                let meta = cat.get(k.as_ref(), i)?;
-                let solid = cat.verify_member(k.as_ref(), i, &meta)?;
+                let context = |mut e: Error, name: Option<&str>, path: Option<&[u32]>| {
+                    let q = json!({"kind":"reference","member":i});
+                    e.reason = format!(
+                        "member {i} (name={}, path={}): {}",
+                        json!(name),
+                        json!(path),
+                        e.reason
+                    )
+                    .into();
+                    e.with_suggestion(&format!("Inspect the pinned file {} with --sha256 {hash} --query '{q}' --cad-cache DIR --json; use batch for multiple members, tree/node for STEP browsing. Select only verified global members with parts subset.",json!(a.path)))
+                };
+                let meta = cat.get(k.as_ref(), i).map_err(|e| context(e, None, None))?;
+                let solid = cat
+                    .verify_member(k.as_ref(), i, &meta)
+                    .map_err(|e| context(e, meta.name.as_deref(), Some(&meta.path)))?;
                 if fresh {
                     self.members += 1;
                     self.validation_ms += timer.ms();

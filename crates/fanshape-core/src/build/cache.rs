@@ -23,6 +23,8 @@ pub(crate) struct FeatureCache<'a, S> {
     pub reused: usize,
     pub fits: std::cell::RefCell<Vec<k::FitReport>>,
     pub count: usize,
+    pub sources: Vec<k::FeatureWarning>,
+    seen_warnings: std::collections::BTreeSet<u64>,
     pub lighten: Vec<k::LightenReport>,
     // Actual support-based translations in execution order, including reused
     // operations. Never infer these shifts from the final, possibly rotated box.
@@ -30,6 +32,21 @@ pub(crate) struct FeatureCache<'a, S> {
     pub(super) pending_alignment: Option<Point3>,
 }
 impl<'a, S> FeatureCache<'a, S> {
+    fn record_warnings(&mut self, op: &str, line: usize, events: &[k::WarningEvent]) {
+        // Children finish first. Inherited identities have already been
+        // recorded, even when a later operation emits exactly the same text.
+        for event in events {
+            if self.seen_warnings.insert(event.id) {
+                self.sources.push(k::FeatureWarning {
+                    definition: String::new(),
+                    operation: op.into(),
+                    line,
+                    feature_index: self.count,
+                    kernel_message: event.message.clone(),
+                });
+            }
+        }
+    }
     pub fn new(old: &'a [Node<S>]) -> Self {
         Self {
             old,
@@ -38,6 +55,8 @@ impl<'a, S> FeatureCache<'a, S> {
             reused: 0,
             fits: Default::default(),
             count: 0,
+            sources: vec![],
+            seen_warnings: Default::default(),
             lighten: vec![],
             alignments: vec![],
             pending_alignment: None,
@@ -105,6 +124,8 @@ impl<K: Kernel> Builder<'_, K> {
         let alignment = self.cache.pending_alignment.take();
         self.cache.alignments.extend(alignment);
         self.cache.count += 1;
+        self.cache
+            .record_warnings(&c.name, c.line, self.kernel.warning_events(&result));
         if self.cache.count > 4096 {
             return Err(Error::new("E_BUDGET", "geometry operation limit"));
         }
@@ -126,5 +147,31 @@ impl<K: Kernel> Builder<'_, K> {
             });
         }
         Ok(result)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn same_boolean_message_is_attributed_to_each_emitting_feature_only() {
+        let mut c = FeatureCache::<()>::new(&[]);
+        let events = [12, 15].map(|id| k::WarningEvent {
+            id,
+            message: "cut: test warning".into(),
+        });
+        c.count = 3;
+        c.record_warnings("cut", 2, &events[..1]);
+        c.count = 5;
+        c.record_warnings("cut", 3, &events);
+        c.count = 6;
+        c.record_warnings("move", 4, &events);
+        assert_eq!(
+            c.sources
+                .iter()
+                .map(|w| (w.feature_index, w.line, w.operation.as_str()))
+                .collect::<Vec<_>>(),
+            [(3, 2, "cut"), (5, 3, "cut")]
+        );
     }
 }

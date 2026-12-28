@@ -8,7 +8,8 @@ use serde_json::{Map, Value};
 use std::fmt;
 
 pub fn parse_json(input: &[u8]) -> serde_json::Result<Value> {
-    serde_json::from_slice::<Unique>(input).map(|value| value.0)
+    serde_json::from_slice::<Unique>(input.strip_prefix(b"\xef\xbb\xbf").unwrap_or(input))
+        .map(|value| value.0)
 }
 
 struct Unique(Value);

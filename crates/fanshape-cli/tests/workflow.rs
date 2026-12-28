@@ -16,6 +16,8 @@ fn cli_command() -> Command {
     cmd.env("FANSHAPE_NO_UPDATE_CHECK", "1");
     cmd
 }
+#[path = "workflow/agent.rs"]
+mod agent;
 #[path = "workflow/assets.rs"]
 mod assets;
 #[path = "workflow/cad_pipeline.rs"]

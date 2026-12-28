@@ -24,6 +24,8 @@ pub(super) struct Eval {
     out: Vec<PathBuf>,
     #[serde(default)]
     no_overwrite: bool,
+    #[serde(default)]
+    skip_verify: bool,
     part: Option<String>,
     selection: Option<Vec<String>>,
     bundle: Option<PathBuf>,
@@ -89,6 +91,7 @@ impl<B: Backend> Session<B> {
             args.profile,
             args.no_overwrite,
         )?;
+        options.skip_verify = args.skip_verify;
         options.set_selection(args.selection)?;
         export::validate_targets(&args.out, args.cache.as_deref(), args.bundle.as_deref())?;
         if args.base_dir.is_some() && args.code.is_none() {

@@ -456,6 +456,9 @@ impl Kernel for OcctKernel {
             |s| self.mesh_sample(s, settings),
         )
     }
+    fn warning_events<'a>(&self, s: &'a Shape) -> &'a [fanshape_kernel::WarningEvent] {
+        s.warning_events()
+    }
     fn warnings(&self, s: &Shape) -> Vec<String> {
         s.warnings()
     }

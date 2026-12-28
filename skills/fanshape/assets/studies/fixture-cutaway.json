@@ -1,0 +1,7 @@
+{
+  "direction": [1, -1.6, 1.3], "center": [0, 0, -2], "span": 106,
+  "labels": false, "background": [248, 248, 242],
+  "colors": {"plate":[84,119,142], "def:dowel":[130,160,175], "pin_b":[212,111,50]},
+  "clip": {"objects":["plate"], "normal":[0,0,1], "offset":-4,
+           "cap":true, "fill":[230,191,117], "hatch":true}
+}

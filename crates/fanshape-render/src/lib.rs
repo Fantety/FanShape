@@ -110,6 +110,12 @@ pub struct Display<'a> {
     pub camera: Option<(P, P)>,
     pub framing: Option<(P, f64)>,
     pub clip: Option<(P, f64)>,
+    /// Empty for legacy global clipping. Caps and unrelated objects bypass it.
+    pub clip_mask: Vec<bool>,
+    pub cap_start: Option<usize>,
+    pub hatch: bool,
+    pub background: Option<[u8; 3]>,
+    pub hide_labels: bool,
     pub markers: &'a [P],
     pub ghost: Vec<bool>,
 }
@@ -476,6 +482,7 @@ fn draw_view(
                 let tri = &tri.map(|p| world(owner, p));
                 let clip = display
                     .clip
+                    .filter(|_| display.clip_mask.get(owner) != Some(&false))
                     .map(|(normal, d)| tri.map(|p| dot(normal, p) - d));
                 if clip.is_some_and(|dist| dist.iter().all(|v| *v > 0.)) {
                     continue;
@@ -664,7 +671,7 @@ fn draw_view(
     let shade = |buf: &[Sample], i: usize| {
         let p = buf[i];
         if !p.z.is_finite() {
-            return PAPER;
+            return display.background.unwrap_or(PAPER);
         }
         let [x, y, z] = p.n;
         if i.is_multiple_of(w)
@@ -682,6 +689,17 @@ fn draw_view(
         {
             return [30, 52, 71];
         }
+        if display
+            .cap_start
+            .is_some_and(|first| p.owner as usize >= first)
+        {
+            let fill = layers[p.owner as usize].1;
+            return if display.hatch && (i % w + i / w) % 18 < 3 {
+                fill.map(|c| c / 3)
+            } else {
+                fill
+            };
+        }
         let light = 0.51 + 0.46 * (-0.37 * x - 0.6 * y + 0.69 * z).max(0.) + 0.08 * y.abs();
         layers[p.owner as usize].1.map(|v| (v as f32 * light) as u8)
     };
@@ -697,7 +715,7 @@ fn draw_view(
         }
         base
     };
-    let mut img = vec![PAPER; size * size];
+    let mut img = vec![display.background.unwrap_or(PAPER); size * size];
     for y in 0..size {
         for x in 0..size {
             let i = (y * w + x) * 2;
@@ -728,6 +746,9 @@ fn draw_view(
                 }
             }
         }
+    }
+    if display.hide_labels {
+        return Ok(img);
     }
     // Small built-in 5x7 lettering, no system fonts required.
     let k = (size / 300).clamp(1, 5);
@@ -801,7 +822,7 @@ pub fn png_display_bounded(
     {
         return Err(io::Error::other("size must be 128..2048 and mesh nonempty"));
     }
-    let mut img = vec![[198, 211, 221]; size * size];
+    let mut img = vec![display.background.unwrap_or([198, 211, 221]); size * size];
     let quad = mode == "quad";
     let side = if quad { (size - 1) / 2 } else { size };
     let tree_bytes = if display.framing.is_some() || display.clip.is_some() {
@@ -852,7 +873,9 @@ pub fn png_display_bounded(
             }
             // A standalone planar shell can be exactly edge-on. Keep its
             // genuinely empty cell blank, but never publish an all-empty image.
-            Err(e) if quad && e.kind() == io::ErrorKind::UnexpectedEof => vec![PAPER; side * side],
+            Err(e) if quad && e.kind() == io::ErrorKind::UnexpectedEof => {
+                vec![display.background.unwrap_or(PAPER); side * side]
+            }
             Err(e) => return Err(e),
         };
         for y in 0..side {

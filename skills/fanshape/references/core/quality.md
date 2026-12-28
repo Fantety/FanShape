@@ -28,3 +28,23 @@ Use `acceptance` for one-shot checks on visible solid names at one pose. The lif
 For coupled inputs, try at least one representative non-default value on a new copy. For specified ranges cover the boundaries and relevant intermediate states. Follow `dependencies`, confirm what moved **and what stayed fixed**, then rerun the affected checks. A successful rebuild alone is not a pass. Return to the intended source, never the trial, for [delivery](delivery.md).
 
 Report **pass**, **violation** or **unverified** per requirement with file, objects, state and evidence. A measured contradiction is a violation. `unchecked`, `uncertain`, null decisions, missing targets/evidence and unresolved locations are not passes. Zero distance alone can hide penetration. Report only pairs and states covered; a clean lint result does not extend that coverage. Correct violations and retest, or explicitly identify outstanding issues.
+
+## Functional acceptance studies
+
+Copy the [stepped gauge](../../assets/studies/engagement.iforge), [travel](../../assets/studies/engagement-reach.json), [endpoint candidates](../../assets/studies/engagement-trial.json), [service lanes](../../assets/studies/service.iforge) and [withdrawal samples](../../assets/studies/service-reach.json) together into a writable directory. These are explicit demonstration gauges, not sourced mating hardware.
+
+```powershell
+& $cli inspect engagement.iforge --query '@engagement-trial.json' --issues-only --json
+& $cli inspect engagement.iforge --query '@engagement-reach.json' --json
+& $cli eval engagement.iforge --set opening=12 --save relieved.iforge --no-overwrite --json
+& $cli inspect relieved.iforge --query '@engagement-reach.json' --json
+& $cli inspect service.iforge --query '@service-reach.json' --json
+& $cli eval service.iforge --set height=8 --save lifted.iforge --no-overwrite --json
+& $cli inspect lifted.iforge --query '@service-reach.json' --json
+```
+
+The 4 mm tip enters a 6 mm opening but the 10 mm shoulder cannot follow. At 5 mm travel the static gap passes but the tip does not seat; at 10 mm the tip seats but the shoulder hits the panel. Require both contact at the intended stop and 0.4 mm panel clearance, then check travel from zero. At 12 mm opening both endpoint checks pass. Confirm the intended contact region separately with `section` or landmarks; contact alone is not a depth measurement.
+
+Both service lanes are clear at their start and finish. The intermediate brace blocks both the driver and cartridge. Raising it by 8 mm clears these samples. Check withdrawal as well as insertion, and verify any tool rotation or changing order separately. `reach` does not check pairs within the moving set. A measured violation is a failure; missing or uncertain evidence is unresolved. Even with no sampled issues `continuous_verified` is false.
+
+For an unexpected sweep, compare `path.endpoints` (the `endpoints` field of a path report) and the full solid's projections in each endpoint frame with world-axis bounds. The section can extend beyond the centerline along world axes. These projections are not isolated end faces. Read `validation.<instance>.warning_sources` for the definition, operation, line, one-based postorder feature index and kernel text. Inherited events are not re-attributed to downstream features. Test suspected tangencies and narrow overlaps with operand sections, not diagnostic guesses.

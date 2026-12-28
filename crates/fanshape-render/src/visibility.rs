@@ -110,7 +110,11 @@ impl Index {
     }
     pub fn candidates(&self, display: &Display<'_>, right: P, down: P) -> Vec<bool> {
         let visible = |b: Bounds| {
-            if display.clip.is_some_and(|(n, d)| b.interval(n)[0] > d) {
+            // A tree node can contain both clipped and intact objects.
+            // Never reject it on the plane alone in selective mode.
+            if display.clip_mask.is_empty()
+                && display.clip.is_some_and(|(n, d)| b.interval(n)[0] > d)
+            {
                 return false;
             }
             if let Some((center, span)) = display.framing {

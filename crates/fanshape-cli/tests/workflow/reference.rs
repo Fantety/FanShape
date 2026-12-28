@@ -45,6 +45,47 @@ fn mixed_occurrences_keep_errors_local_and_cannot_escape_into_the_design() {
         assert_eq!(rows[i]["status"], "verified");
     }
     let sha = &r["asset"]["sha256"];
+    let hash = sha.as_str().unwrap();
+    fs::write(root.join("ids.json"), "\u{feff}[4,3]").unwrap();
+    let subset = |members: &str, hash: &str, out: &str, exit| {
+        super::agent::run(
+            root,
+            &[
+                "parts",
+                "subset",
+                "mixed.brep",
+                "--sha256",
+                hash,
+                "--members",
+                members,
+                "--out",
+                out,
+            ],
+            exit,
+        )
+    };
+    let partial = subset("@ids.json", hash, "module.iforge", 0);
+    assert_eq!(partial["aggregate_verified"], false);
+    assert_eq!(partial["members"], json!([3, 4]));
+    assert_eq!(partial["excluded_ranges"], json!([[1, 2]]));
+    let pinned = format!(
+        "{};instance imported=place(module)",
+        partial["forge_script"].as_str().unwrap()
+    );
+    let rebuilt = super::agent::run(
+        root,
+        &["eval", "--code", &pinned, "--bundle", "portable"],
+        0,
+    );
+    assert_eq!(rebuilt["parts"].as_object().unwrap().len(), 2);
+    let e = subset("[1,3]", hash, "bad.iforge", 3);
+    assert!(
+        e["error"]["reason"].as_str().unwrap().contains("member 1"),
+        "{e}"
+    );
+    subset("[3]", &"0".repeat(64), "bad.iforge", 3);
+    subset("[3,3]", hash, "bad.iforge", 2);
+    assert!(!root.join("bad.iforge").exists());
     let selected=m.call("inspect",json!({"file":"mixed.brep","sha256":sha,"query":{"kind":"reference","member":4,"detail":{"kind":"section"}}}));
     assert_eq!(
         selected["members"][0]["detail"]["length"], 28.,
@@ -111,6 +152,24 @@ fn paged_reference_has_independent_resource_limits() {
     );
     let page=m.call("inspect",json!({"file":"large.brep","query":{"kind":"reference","verify":false,"offset":254,"limit":2}}));
     assert_eq!(page["total"], 257, "{page}");
+    super::agent::run(
+        root,
+        &[
+            "parts",
+            "subset",
+            "large.brep",
+            "--sha256",
+            page["asset"]["sha256"].as_str().unwrap(),
+            "--members",
+            "[1,257]",
+            "--out",
+            "pair.iforge",
+        ],
+        0,
+    );
+    let subset = super::agent::run(root, &["eval", "pair.iforge"], 0);
+    let xs = |i: &str| subset["parts"][i]["centroid"][0].as_f64().unwrap();
+    assert!((xs("item_257") - xs("item_1") - 512.).abs() < 1e-6);
     assert_eq!(page["next_offset"], 256);
     assert_eq!(page["members"][1]["status"], "unchecked");
     assert!(page["members"][1].get("validation").is_none());

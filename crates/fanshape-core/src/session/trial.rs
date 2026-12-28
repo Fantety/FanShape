@@ -114,6 +114,9 @@ fn evaluate(
                 );
             }
         }
+        if !build.validation[name].warning_sources.is_empty() {
+            row["warning_sources"][name] = json!(build.validation[name].warning_sources);
+        }
         if !build.validation[name].warnings.is_empty() {
             row["warnings"][name] = json!(build.validation[name].warnings);
         }

@@ -1,0 +1,12 @@
+{
+  "kind": "trial",
+  "candidates": [
+    {"id":"short","set":{"stroke":5}},
+    {"id":"blocked","set":{"stroke":10}},
+    {"id":"seated","set":{"stroke":10,"opening":12}}
+  ],
+  "checks": [
+    {"id":"panel_gap","type":"clearance","a":"panel","b":"gauge","minimum":0.4},
+    {"id":"full_insertion","type":"contact","a":"seat","b":"gauge"}
+  ]
+}

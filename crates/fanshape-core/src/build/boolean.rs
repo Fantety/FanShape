@@ -52,20 +52,34 @@ impl<K: Kernel> Builder<'_, K> {
         b: Boolean,
         tag: u32,
     ) -> Result<(K::Shape, k::ShapeSummary, k::ShapeSummary)> {
-        let fail = |s| classified("E_BOOLEAN_FAILED", s);
+        let evidence = |mut e: Error| {
+            if e.code != "E_BUDGET" {
+                let bounds = |operand| serde_json::json!(self.kernel.exact_bounds(operand).ok());
+                e.reason = format!(
+                    "{}; {b:?} operands (mm): stock_bbox={}, tool_bbox={}",
+                    e.reason,
+                    bounds(s),
+                    bounds(t)
+                )
+                .into();
+                e.suggestion = "Inspect both operands and a section through their interface. Check for tangency, coincident faces or small overlap; these are hypotheses, not established causes.".into();
+            }
+            e
+        };
+        let fail = |s| evidence(classified("E_BOOLEAN_FAILED", s));
         self.charge(2)?;
         let result = self
             .kernel
             .make(&Op::Boolean(b), &[s, t], tag)
             .map_err(fail)?;
-        let (before, mb) = self.measured(s)?;
-        let (after, ma) = self.measured(&result)?;
+        let (before, mb) = self.measured(s).map_err(evidence)?;
+        let (after, ma) = self.measured(&result).map_err(evidence)?;
         inspect::changed(before.volume, after.volume, b).map_err(fail)?;
         if (after.volume - before.volume).abs() <= mb.volume_error + ma.volume_error {
-            return Err(Error::new(
+            return Err(evidence(Error::new(
                 "E_MEASUREMENT",
                 "boolean volume change is below measurement uncertainty",
-            ));
+            )));
         }
         Ok((result, before, after))
     }

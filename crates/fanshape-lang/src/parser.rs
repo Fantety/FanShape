@@ -37,7 +37,8 @@ struct Parser<'a> {
     datum_depth: usize,
 }
 fn lex(s: &str) -> Result<Vec<Token<'_>>> {
-    let mut i = 0;
+    // Keep byte offsets in the original source for edits, pins and diagnostics.
+    let mut i = if s.starts_with('\u{feff}') { 3 } else { 0 };
     let mut line = 1;
     let mut out = vec![];
     let b = s.as_bytes();

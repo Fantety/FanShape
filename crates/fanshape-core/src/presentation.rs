@@ -1,5 +1,6 @@
 //! Display overrides apply to independent PNG meshes only. The renderer handoff
 //! uses unmodified world triangles, including when both are written together.
+mod section;
 use crate::mesh::{MeshTarget, PlacedMesh};
 use crate::{Engine, Kernel, MESH_TOL, MeshQuality, Timer};
 use fanshape_kernel::{
@@ -31,6 +32,9 @@ pub struct Preview {
     colors: BTreeMap<String, [u8; 3]>,
     offsets: BTreeMap<String, P>,
     clip: Option<Plane>,
+    labels: Option<bool>,
+    background: Option<[u8; 3]>,
+    ignore_unknown: bool,
     markers: Vec<P>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -38,6 +42,21 @@ pub struct Preview {
 struct Plane {
     normal: P,
     offset: f64,
+    #[serde(default)]
+    objects: Option<BTreeSet<String>>,
+    #[serde(default)]
+    cap: bool,
+    #[serde(default)]
+    fill: Option<[u8; 3]>,
+    #[serde(default)]
+    hatch: bool,
+}
+impl Plane {
+    fn applies(&self, name: &str) -> bool {
+        self.objects
+            .as_ref()
+            .is_none_or(|names| names.contains(name))
+    }
 }
 impl Preview {
     pub(crate) fn mark_incomplete(&mut self, name: &str) {
@@ -93,6 +112,16 @@ impl Preview {
         {
             return Err(invalid("invalid preview clip normal or offset"));
         }
+        if let Some(c) = &self.clip {
+            if c.objects.as_ref().is_some_and(BTreeSet::is_empty) {
+                return Err(invalid(
+                    "clip.objects cannot be empty; omit for all objects",
+                ));
+            }
+            if !c.cap && (c.fill.is_some() || c.hatch) {
+                return Err(invalid("clip.fill and clip.hatch require clip.cap=true"));
+            }
+        }
         if self.markers.len() > 64
             || self
                 .markers
@@ -116,32 +145,110 @@ impl Preview {
         };
         self.span.map(|span| span / pixels as f64)
     }
-    pub(crate) fn visible(&self, name: &str) -> bool {
-        !self.hide.iter().any(|n| crate::assets::matches(name, n))
-            && (self.isolate.is_empty()
-                || self.isolate.iter().any(|n| crate::assets::matches(name, n)))
+    pub(crate) fn capping(&self, name: &str) -> bool {
+        self.clip.as_ref().is_some_and(|c| c.cap && c.applies(name))
     }
-    pub(crate) fn select<S>(&self, items: &mut Vec<StyledShape<'_, S>>) -> Result<()> {
-        let names = items.iter().map(|i| i.name).collect::<BTreeSet<_>>();
-        for name in self
+    /// Resolve against the actual selected leaves, not a generated-name prefix.
+    /// Only the PNG copy is expanded. Keep array membership from the solver.
+    pub(crate) fn select<S>(
+        &mut self,
+        items: &mut Vec<StyledShape<'_, S>>,
+        assembly: Option<&crate::assembly::Assembly>,
+        definition: impl Fn(&str) -> Option<String>,
+    ) -> Result<Vec<String>> {
+        let clip_objects = self.clip.as_ref().and_then(|c| c.objects.as_ref());
+        let mut missing = self
             .hide
             .iter()
             .chain(&self.isolate)
             .chain(&self.ghost)
             .chain(self.colors.keys())
             .chain(self.offsets.keys())
-        {
-            if !names.iter().any(|n| crate::assets::matches(n, name)) {
-                return Err(invalid(format!(
-                    "unknown preview object in selection: {name}"
-                )));
-            }
+            .chain(clip_objects.into_iter().flatten())
+            .map(String::as_str)
+            .collect::<BTreeSet<_>>();
+        if missing.is_empty() {
+            return Ok(vec![]);
         }
-        items.retain(|p| self.visible(p.name));
+        // An explicit occurrence/group spelling must never inadvertently select
+        // a same-named child definition of another imported subproject.
+        let paths = crate::assets::selected_paths(items.iter().map(|i| i.name));
+        let arrays = assembly
+            .into_iter()
+            .flat_map(|a| &a.arrays)
+            .flat_map(|(root, members)| members.iter().map(move |n| (n.as_str(), root.as_str())))
+            .collect::<BTreeMap<_, _>>();
+        let mut colors = BTreeMap::new();
+        let mut offsets = BTreeMap::new();
+        let mut ghosts = BTreeSet::new();
+        let mut clipped = BTreeSet::new();
+        items.retain(|item| {
+            let name = item.name;
+            let root = name.split('/').next().unwrap();
+            let mut visible = self.isolate.is_empty();
+            let mut hidden = false;
+            let mut apply = |key: &str| {
+                missing.remove(key);
+                visible |= self.isolate.contains(key);
+                hidden |= self.hide.contains(key);
+                if self.ghost.contains(key) {
+                    ghosts.insert(name.to_owned());
+                }
+                if let Some(&v) = self.colors.get(key) {
+                    colors.insert(name.to_owned(), v);
+                }
+                if let Some(&v) = self.offsets.get(key) {
+                    offsets.insert(name.to_owned(), v);
+                }
+                if clip_objects.is_some_and(|s| s.contains(key)) {
+                    clipped.insert(name.to_owned());
+                }
+            };
+            // Last match wins: definition, array, outer to inner group, leaf.
+            let mut def = |id: &str| {
+                if !paths.contains(id) && !assembly.is_some_and(|a| a.arrays.contains_key(id)) {
+                    apply(id);
+                }
+                apply(&format!("def:{id}"));
+            };
+            if let Some(instance) = assembly.and_then(|a| a.instances.get(root)) {
+                def(&instance.definition);
+            }
+            if let Some(id) = definition(name) {
+                def(&id);
+            }
+            if let Some(array) = arrays.get(root) {
+                apply(array);
+            }
+            for (i, _) in name.match_indices('/') {
+                apply(&name[..i]);
+            }
+            apply(name);
+            visible && !hidden
+        });
+        if !self.ignore_unknown
+            && let Some(name) = missing.first()
+        {
+            return Err(invalid(format!(
+                "unknown preview object in selection: {name}"
+            )));
+        }
         if items.is_empty() {
             return Err(invalid("preview hides every selected object"));
         }
-        Ok(())
+        let warnings = missing
+            .into_iter()
+            .map(|name| format!("ignored unknown preview object: {name}"))
+            .collect();
+        if let Some(c) = &mut self.clip
+            && c.objects.is_some()
+        {
+            c.objects = Some(clipped);
+        }
+        self.colors = colors;
+        self.ghost = ghosts;
+        self.offsets = offsets;
+        Ok(warnings)
     }
 }
 fn error(e: impl ToString) -> Error {
@@ -162,9 +269,13 @@ impl<K: Kernel> Engine<K> {
         if preview.explode.is_some_and(|v| !(0.0..=1e9).contains(&v)) {
             return Err(invalid("explode must be a nonnegative distance in mm"));
         }
-        preview.select(&mut items)?;
+        let mut preview = preview.clone();
+        let warnings = preview.select(&mut items, self.assembly.as_ref(), |name| {
+            self.leaves.get(name).map(|v| v.definition.clone())
+        })?;
         let timer = Timer::start(mesh_ms.is_some());
-        let (mut meshes, quality) = self.meshes(&items, MeshTarget::Png)?;
+        let (mut meshes, mut quality) = self.meshes(&items, MeshTarget::Png)?;
+        quality.warnings.extend(warnings);
         if let Some(ms) = mesh_ms {
             *ms = timer.ms();
         }
@@ -197,23 +308,20 @@ impl Preview {
         size: usize,
     ) -> Result<()> {
         let preview = self;
-        let layers = meshes
+        let budget = fanshape_lang::ResourceBudget::current();
+        let mut layers = meshes
             .iter()
             .zip(items)
             .map(|(mesh, p)| {
                 (
                     mesh.local.triangles.as_slice(),
-                    preview
-                        .colors
-                        .iter()
-                        .filter(|(n, _)| crate::assets::matches(p.0, n))
-                        .max_by_key(|(n, _)| n.len())
-                        .map(|(_, c)| *c)
-                        .unwrap_or(p.1),
+                    preview.colors.get(p.0).copied().unwrap_or(p.1),
                 )
             })
             .collect::<Vec<_>>();
-        let display = Display {
+        let mut display = Display {
+            background: preview.background,
+            hide_labels: preview.labels == Some(false),
             poses: meshes.iter().map(|m| m.pose).collect(),
             normals: meshes.iter().map(|m| m.local.normals.as_slice()).collect(),
             camera: preview.camera()?,
@@ -223,12 +331,50 @@ impl Preview {
                 .as_ref()
                 .and_then(|plane| unit(plane.normal).map(|n| (n, plane.offset))),
             markers: &preview.markers,
-            ghost: items
-                .iter()
-                .map(|p| preview.ghost.iter().any(|n| crate::assets::matches(p.0, n)))
-                .collect(),
+            ghost: items.iter().map(|p| preview.ghost.contains(p.0)).collect(),
+            ..Default::default()
         };
-        let budget = fanshape_lang::ResourceBudget::current();
+        let mut caps = Vec::new();
+        if let Some(plane) = &self.clip {
+            if plane.objects.is_some() || plane.cap {
+                display.clip_mask = items.iter().map(|p| plane.applies(p.0)).collect();
+            }
+            if plane.cap {
+                let (n, d) = display.clip.ok_or_else(|| invalid("invalid cap plane"))?;
+                let mut left = budget.bytes() / 16 / std::mem::size_of::<Triangle>();
+                for (i, mesh) in meshes.iter().enumerate() {
+                    if !display.clip_mask[i] {
+                        continue;
+                    }
+                    let cap = section::cap(
+                        mesh.local
+                            .triangles
+                            .iter()
+                            .map(|t| t.map(|p| mesh.pose.transform(p))),
+                        n,
+                        d,
+                        &mut left,
+                    )
+                    .map_err(|e| {
+                        error(format!(
+                            "clip.cap for {}: {e}; adjust the plane or omit the cap",
+                            items[i].0
+                        ))
+                    })?;
+                    if !cap.is_empty() {
+                        caps.push((cap, i));
+                    }
+                }
+                display.cap_start = Some(layers.len());
+                display.hatch = plane.hatch;
+                for (triangles, i) in &caps {
+                    // World-space layers without a placement or interpolated normals.
+                    layers.push((triangles, plane.fill.unwrap_or(layers[*i].1)));
+                    display.ghost.push(display.ghost[*i]);
+                    display.clip_mask.push(false);
+                }
+            }
+        }
         let side = if view == "quad" && !self.custom_camera() {
             size.div_ceil(2)
         } else {

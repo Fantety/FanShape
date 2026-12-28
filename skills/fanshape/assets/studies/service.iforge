@@ -1,0 +1,6 @@
+# A tool envelope and removable cartridge follow parallel service lanes along Y.
+# Check each against the brace; no interaction inside the moving set is claimed.
+param height = 0
+part brace = box(28,2,4,at=(0,10,height))
+part cartridge = box(6,6,6,at=(-6,0,0))
+part driver = box(4,8,4,at=(6,0,0)) | add(box(6,3,6,at=(6,4,0)))

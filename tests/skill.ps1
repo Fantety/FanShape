@@ -35,6 +35,9 @@ foreach ($file in 'SKILL.md','agents/openai.yaml','references/core/editing.md','
     'references/engineering/index.md','references/engineering/manufacturing/index.md','references/domains/index.md',
     'references/domains/frc-robotics/index.md','references/domains/enclosures/index.md',
     'assets/studies/port-fit.iforge','assets/studies/roller-gap.iforge',
+    'assets/studies/engagement.iforge','assets/studies/engagement-reach.json','assets/studies/engagement-trial.json',
+    'assets/studies/service.iforge','assets/studies/service-reach.json','assets/studies/members.json',
+    'assets/studies/reference.json','assets/studies/mixed-reference.brep','assets/studies/fixture-cutaway.json',
     'scripts/Publish-Design.ps1','scripts/Resolve-FanShape.ps1','scripts/Convert-SceneToObj.ps1','assets/examples/incremental-base.iforge',
     'assets/examples/relative_datums.iforge','assets/examples/bound_interfaces.iforge','assets/examples/fixture.iforge','assets/examples/function-spring.iforge',
     'assets/examples/lighten-plate.iforge') {
@@ -107,7 +110,7 @@ foreach ($entry in $catalog,'references/engineering/index.md') {
     if ($entry -cnotin $outgoing['SKILL.md']) { throw "Missing skill entry point: $entry" }
 }
 foreach ($path in $paths) {
-    if ($path -match '^(references/.+\.(md|svg)|assets/studies/.+\.iforge)$' -and !$seen[$path]) {
+    if ($path -match '^(references/.+\.(md|svg)|assets/studies/.+\.(iforge|brep|json))$' -and !$seen[$path]) {
         throw "Unreachable skill resource: $path"
     }
     if ($path -match '^references/domains/([^/]+)/') {

@@ -73,6 +73,19 @@ impl Library {
 
 #[derive(Subcommand, Debug)]
 pub enum Parts {
+    /// Create a new pinned .iforge rigid subset of a local STEP/STP/BREP, without a registry.
+    Subset {
+        file: PathBuf,
+        /// Digest from the global reference listing. Node ordinals are not valid here.
+        #[arg(long)]
+        sha256: String,
+        /// JSON array of distinct global occurrence numbers or @members.json.
+        #[arg(long)]
+        members: String,
+        /// A new .iforge path; never overwrite a previous version.
+        #[arg(long)]
+        out: PathBuf,
+    },
     /// Search enabled libraries. Terms are ANDed; --pn and --vendor are exact.
     Search {
         #[arg(default_value = "")]
@@ -116,8 +129,13 @@ pub enum Parts {
 
 impl Parts {
     pub fn run(self, session: &mut Session<Isolated>) -> Result<Value> {
-        let store = Store::open()?;
         match self {
+            Self::Subset {
+                file,
+                sha256,
+                members,
+                out,
+            } => subset(session, file, sha256, members, out),
             Self::Search {
                 query,
                 library,
@@ -128,7 +146,7 @@ impl Parts {
                 format,
                 offset,
                 limit,
-            } => store.search(&Filter {
+            } => Store::open()?.search(&Filter {
                 query,
                 library,
                 pn,
@@ -139,7 +157,7 @@ impl Parts {
                 offset,
                 limit,
             }),
-            Self::Show { id } => store.show(&id),
+            Self::Show { id } => Store::open()?.show(&id),
             Self::Prepare {
                 id,
                 variant,
@@ -147,7 +165,7 @@ impl Parts {
                 assembly,
                 sha256,
             } => {
-                let (part, file) = store.resolve(&id, variant.as_deref())?;
+                let (part, file) = Store::open()?.resolve(&id, variant.as_deref())?;
                 let query = if let Some(member) = member {
                     json!({"kind":"reference","member":member})
                 } else {
@@ -205,6 +223,99 @@ impl Parts {
             }
         }
     }
+}
+
+fn subset(
+    session: &mut Session<Isolated>,
+    file: PathBuf,
+    sha256: String,
+    members: String,
+    out: PathBuf,
+) -> Result<Value> {
+    use std::{collections::BTreeSet, fmt::Write};
+    let format = file
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if !matches!(format.as_str(), "step" | "stp" | "brep")
+        || !out
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("iforge"))
+    {
+        return Err("parts subset requires STEP/STP/BREP input and a new .iforge output".into());
+    }
+    if sha256.len() != 64 || !sha256.bytes().all(|c| c.is_ascii_hexdigit()) {
+        return Err("pin --sha256 to the 64 hex digits returned by global reference".into());
+    }
+    let sha256 = sha256.to_ascii_lowercase();
+    let ids: Vec<u32> = serde_json::from_value(super::json_arg("--members", &members)?)
+        .map_err(|_| "--members expects a JSON array of positive global occurrence numbers")?;
+    let selected = ids.iter().copied().collect::<BTreeSet<_>>();
+    if selected.is_empty() || selected.contains(&0) || selected.len() != ids.len() {
+        return Err("--members must be nonempty, distinct and 1-based".into());
+    }
+    let mut source =
+        String::from("# Explicit subset of global CAD occurrences, not a verified aggregate.\n");
+    let path = json!(file.to_str().ok_or("non UTF-8 CAD path")?);
+    for i in &selected {
+        // The original occurrence already includes its cumulative world transform.
+        writeln!(
+            source,
+            "external origin_{i} = asset({path}, member={i}, sha256=\"{sha256}\")"
+        )?;
+        writeln!(
+            source,
+            "instance item_{i} = place(origin_{i})\nmate fix_{i} = ground(item_{i})"
+        )?;
+        fanshape_lang::ResourceBudget::current()
+            .check_source(source.len())
+            .map_err(|e| e.reason.to_string())?;
+    }
+    // One exact build loads a single immutable catalog for all pins. No preliminary
+    // reference page or second conversion; ordinary source-save rebases paths.
+    let mut result = session.call(
+        "eval",
+        json!({"code":source,"out":[out],"no_overwrite":true}),
+    );
+    if result.get("error").is_some() {
+        result["aggregate_verified"] = json!(false);
+        result["subset_verified"] = json!(false);
+        result["selection"] = json!(selected);
+        return Ok(result);
+    }
+    let first = &result["assets"][format!("origin_{}", ids[0])];
+    let total = first["members"]
+        .as_u64()
+        .ok_or("missing source occurrence count")?;
+    // Represent exclusions as closed intervals; never expand a huge complement.
+    let mut excluded = Vec::new();
+    let mut start = 1u64;
+    for end in selected.iter().map(|i| u64::from(*i)).chain([total + 1]) {
+        if end > start {
+            excluded.push([start, end - 1]);
+        }
+        start = end + 1;
+    }
+    let digest = session
+        .saved_source_sha256(&out)
+        .ok_or("missing published source digest")?;
+    let mut warnings = json!({});
+    for (name, validation) in result["validation"].as_object().into_iter().flatten() {
+        if validation["warnings"]
+            .as_array()
+            .is_some_and(|a| !a.is_empty())
+        {
+            warnings[name] = validation["warnings"].clone();
+        }
+    }
+    Ok(
+        json!({"mode":"subset","scope":"global_occurrences","aggregate_verified":false,
+        "asset":{"file":file,"sha256":sha256,"roots":first["roots"],"transferred":first["transferred"]},
+        "total":total,"selected":selected.len(),"members":selected,"excluded_ranges":excluded,
+        "subset_verified":true,"warnings":warnings,"exports":[out],"sha256":digest,
+        "forge_script":format!("external module = asset({}, assembly=true, sha256=\"{digest}\")",json!(out))}),
+    )
 }
 
 pub fn summary() -> Value {
