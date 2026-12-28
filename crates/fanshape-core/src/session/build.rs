@@ -27,6 +27,7 @@ pub enum TrialEvidence {
     Validation,
     AssetDiff,
     Pairs(Arc<[[String; 2]]>),
+    Study(Arc<StudyRequest>),
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum BuildMode {
@@ -162,8 +163,22 @@ impl BuildRequest {
             (BuildMode::Commit { placements }, Response::Built(r)) => (r, *placements, None),
             (
                 BuildMode::Trial(TrialEvidence::Pairs(expected)),
-                Response::Measured { build, pairs },
+                Response::Measured {
+                    build,
+                    pairs,
+                    study: None,
+                },
             ) if pairs.matches(expected, &build.parts) => (build, false, None),
+            (
+                BuildMode::Trial(TrialEvidence::Study(q)),
+                Response::Measured {
+                    build,
+                    pairs,
+                    study: Some(readings),
+                },
+            ) if pairs.matches(&q.pairs, &build.parts) && q.matches(readings, build) => {
+                (build, false, None)
+            }
             (
                 BuildMode::Trial(TrialEvidence::Validation),
                 Response::Trial {
@@ -211,6 +226,15 @@ impl BuildRequest {
                         return Ok(Response::Measured {
                             build,
                             pairs: candidate.measure_pairs(&pairs),
+                            study: None,
+                        });
+                    }
+                    TrialEvidence::Study(q) => {
+                        let study = Some(Box::new(q.capture(engine, &candidate, &build)));
+                        return Ok(Response::Measured {
+                            build,
+                            pairs: candidate.measure_pairs(&q.pairs),
+                            study,
                         });
                     }
                     TrialEvidence::Validation => None,

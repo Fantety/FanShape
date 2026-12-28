@@ -410,6 +410,19 @@ impl Assembly {
         }
         Ok((components, evidence, reused))
     }
+    pub(crate) fn coverage(&self) -> Json {
+        let grounded = self.instances.values().filter(|i| i.grounded).count();
+        let isolated = self
+            .components
+            .iter()
+            .filter(|c| c.members.len() == 1 && self.instances[&c.members[0]].grounded)
+            .count();
+        json!({"scope":"all_top_level_instances", "instances": self.instances.len(),
+            "grounded_instances":grounded,"independently_grounded_instances":isolated,
+            "joint_count":self.constraints.iter().filter(|c|c.joint.is_some()).count(),
+            "constraint_components":self.components.len(),
+            "largest_linked_component":self.components.iter().map(|c|c.members.len()).max().unwrap_or(0)})
+    }
     pub fn summary(&self, definitions: Vec<String>, changed_instances: Vec<String>) -> Summary {
         Summary {
             definitions,
@@ -469,6 +482,6 @@ impl Assembly {
             .filter(|(_, m)| m.rank_gain == 0)
             .map(|(n, _)| n)
             .collect::<Vec<_>>();
-        json!({"instances":instances,"mates":mates,"components":components,"dof":dof,"drift_dof":drift,"redundant":redundant})
+        json!({"coverage":self.coverage(),"instances":instances,"mates":mates,"components":components,"dof":dof,"drift_dof":drift,"redundant":redundant})
     }
 }

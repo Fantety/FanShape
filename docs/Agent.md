@@ -159,6 +159,14 @@ fanshape inspect fixture.iforge --query '{"kind":"trial","candidates":[{"id":"re
 - 成功构建的 `valid:true` 不等于验收通过。读取每项的 `results`、`unchecked`、可能的 `warnings` 和 `datum_warnings`；仅 `status:pass` 表示全部命名要求通过。`geometry.solids` 是可见实体数；`changed_summaries` 是相对基线摘要不同的数量，`samples` 最多列出其中 8 项的尺寸、体积与质心。摘要相同不证明形状或接口相同。
 - 选定后核对原文件未变，再用 `--set`、`--save` 另存并重新验收。若源或依赖已更新，重新试算，不沿用旧结论。
 
+## 多工况功能验收
+
+`acceptance`、`trial`、`study` 的 `checks` 还接受 `distance_range`（实体最小间距上下界，穿透违反，分离值落入边界容差带未决），以及带 `range` 的局部标架测量 `point_distance`、`axis_offset`、`projected_displacement`、`axis_angle`、`signed_angle`。`axis_offset` 是 B 的局部点 `pb` 到 A 的局部轴 `pa,da` 的横向距离；配合轴角及轴向插入量验收。标架需要装配实例或刚性组叶路径，不能用未装配定义代替。上下限含端点，单位毫米或度。无干涉不保证连接，标记点也不能代替真实接口。
+
+复制[伸缩组件](../skills/fanshape/assets/studies/telescoping.iforge)和[正负工况](../skills/fanshape/assets/studies/telescoping-study.json)，执行 `fanshape inspect telescoping.iforge --query '@telescoping-study.json' --json`。前两项通过，脱开和改变杆长各违反一次工况。`cases` 为 1..16 个带非空 `set` 的独立冷构建。`rigid` 对比基准与工况下可见叶的局部构造、基准绑定或锁定外部身份，允许整体位姿改变，不是形状等价判定。`interference:true` 对 2..128 个可见实体排除包围盒严格分离对，逐一检测其余至多 256 对，允许接触；超限未决。`measurements` 仅作无范围观测，缺值不能报告通过。`rigid` 与观测各最多 64 项；每工况至少一个实际要求，最多 128 项，要求加观测合计最多 512，`checks` 沿用 trial 对数预算。`compiled_source_sha256` 仅标识编译使用的源文本，不替代外部依赖锁。`complete` 表示证据有无缺失而非通过。只以完整回执生成数据表，不将离散通过外推为连续无碰撞。
+
+`assembly.coverage` 反映全部顶层实例的固定、独立固定、运动副和分量数，不受当前分页影响。`motion.coverage` 区分驱动所在分量及成功样本中相对保存姿态确实移动的实例，最多列举 32 个移动名称。公共基座可连接不同驱动，不等于其下所有零件联动。
+
 ## 只读运动采样
 
 先查 `fanshape spec --topic motion` 取得[运动副语法](ForgeScript.md#运动副与限位)。`assembly` 的 `mates.名称.joint.coordinates` 提供 `value`、`unit`、`target`、`limit`；选择**运动副名称**和坐标名作为驱动，使用**实例名称**指定要检查的零件对。示例：
@@ -773,3 +781,11 @@ fanshape inspect examples/bound_interfaces.iforge --query '{"kind":"dependencies
 告警按 `validation.<实例>.warning_sources` 定位定义、操作、源行、从 1 开始的后序特征号（含工具）和内核文本，旧 `warnings` 仍可用。布尔失败附可得的操作数包围盒，不把相切等猜测当作证据。`path.endpoints.start/end` 提供截面方向，实体查询的 `whole_solid_projection` 是整个实体在端点标架、法线、以端点为原点的世界轴上的投影，不是端面测量。倾斜截面越过中心线的世界轴边界并不意味着扫掠错误。
 
 先约定原件和可替代范围、内外操作面、支承定位和紧固顺序、行程、啮合、退路、维护工具、公差和制造状态。缺少真实配合件或关键尺寸标为未验证，不以自绘件冒充指定原件。见[完整啮合与拆卸研究](../skills/fanshape/references/core/quality.md#functional-acceptance-studies)；静态终点与过程分测，离散采样不能证明连续无干涉。
+
+### 增强材料差的保守证据
+
+`material:true` 的原始公共体遇到定向告警时，可从两个独立副本扣除退化边邻域（最多 32 处，边长 0.04 mm 的不相交立方体），再严格求交。`conservative_subset` 用原件体积减去子集公共体积，扣除部分也计入差额；只有原来的双向体积界限都满足才确认，不能据此判原件不匹配。保留 `primary_error` 和子集证据；`subset_attempts`、`subset_confirmed` 按候选边计。未决仍未决，不修改文件、精度或几何。
+
+### 受限 Windows 终端中的启动诊断
+
+对使用只写工作区策略的终端，先按安装包 `manifest.json` 取得受信任的 `$cli`，直接执行 `& $cli --version` 与 `& $cli doctor --no-update-check --json`，核对版本、`ok` 和 `isolated`。如终端在捕获输出时报 `pipe\LOCAL\dotnet_...` 拒绝访问，不要用变量接收原生命令输出、管道或重定向；直接查看 `--issues-only --json`，文件输入走 `@`、输出走 `--out` 和 `--save`。这与 CLI 自身返回 `E_KERNEL` 不同。Windows 几何进程通信使用预连接匿名管道，不更改 ACL，不关闭隔离或内存限制。直接探测仍失败时停止并保留错误。

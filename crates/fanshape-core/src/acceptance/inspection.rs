@@ -4,7 +4,7 @@ use crate::{
     Engine,
     proximity::{self, Measurement, State},
 };
-use fanshape_kernel::{Kernel, TOL};
+use fanshape_kernel::{Kernel, TOL, geometry::Frame};
 use fanshape_lang::{Error, Result, invalid};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as Json, json};
@@ -19,20 +19,39 @@ pub enum AcceptanceCheck {
         b: String,
         minimum: f64,
     },
+    #[serde(rename = "distance_range")]
+    DistanceRange {
+        id: String,
+        a: String,
+        b: String,
+        range: [f64; 2],
+    },
     Contact {
         id: String,
         a: String,
         b: String,
     },
+    #[serde(untagged)]
+    Metric(crate::Measurement),
 }
 
 impl AcceptanceCheck {
+    pub(crate) fn id(&self) -> &str {
+        match self {
+            Self::Clearance { id, .. }
+            | Self::Contact { id, .. }
+            | Self::DistanceRange { id, .. } => id,
+            Self::Metric(s) => &s.id,
+        }
+    }
     // Reuse the internal plan's identity, input and unordered-pair budgets.
     // Zero is only a lower bound: a contact decision requires actual contact.
     fn bound(&self) -> Clearance {
         let (id, a, b, min) = match self {
             Self::Clearance { id, a, b, minimum } => (id, a, b, *minimum),
             Self::Contact { id, a, b } => (id, a, b, 0.),
+            Self::Metric(s) => (&s.id, &s.a, &s.b, 0.),
+            Self::DistanceRange { id, a, b, range } => (id, a, b, range[0]),
         };
         Clearance {
             name: id.clone(),
@@ -45,6 +64,26 @@ impl AcceptanceCheck {
     fn decide(&self, m: &Measurement) -> Option<bool> {
         match self {
             Self::Clearance { minimum, .. } => m.meets(*minimum),
+            Self::Metric(_) => unreachable!("metrics use solved frames"),
+            Self::DistanceRange {
+                range: [lo, hi], ..
+            } => {
+                let lower = m.meets(*lo);
+                let upper = match m {
+                    Measurement::Complete(f, _) if f.state == State::Contact => Some(true),
+                    Measurement::Complete(f, _)
+                        if f.state == State::Separated && (f.distance - hi).abs() > TOL.length =>
+                    {
+                        Some(f.distance < *hi)
+                    }
+                    _ => None,
+                };
+                match (lower, upper) {
+                    (Some(false), _) | (_, Some(false)) => Some(false),
+                    (Some(true), Some(true)) => Some(true),
+                    _ => None,
+                }
+            }
             Self::Contact { .. } => match m {
                 Measurement::Complete(f, _) if f.state != State::Uncertain => {
                     Some(f.state == State::Contact)
@@ -59,7 +98,7 @@ impl AcceptanceCheck {
 /// unique pairs cross the worker boundary; decisions stay with the caller.
 pub(crate) struct Inspection<'a> {
     checks: &'a [AcceptanceCheck],
-    indices: Vec<(usize, bool)>,
+    indices: Vec<Option<(usize, bool)>>,
     pub pairs: Arc<[[String; 2]]>,
 }
 
@@ -103,13 +142,25 @@ impl<K: Kernel> Engine<K> {
 
     pub(crate) fn acceptance_report(&self, checks: &[AcceptanceCheck]) -> Result<Json> {
         let plan = Inspection::new(checks)?;
-        Ok(plan.report(&self.measure_pairs(&plan.pairs)))
+        Ok(plan.report(&self.measure_pairs(&plan.pairs), |name| {
+            self.world_frame(name)
+        }))
+    }
+    pub(crate) fn world_frame(&self, name: &str) -> Option<Frame> {
+        let assembly = self.assembly.as_ref()?;
+        self.leaves
+            .get(name)
+            .map(|l| l.pose)
+            .or_else(|| assembly.instances.get(name).map(|i| i.pose))
     }
 }
 
 impl<'a> Inspection<'a> {
     pub fn new(checks: &'a [AcceptanceCheck]) -> Result<Self> {
-        if checks.is_empty() {
+        Self::make(checks, false)
+    }
+    pub(crate) fn make(checks: &'a [AcceptanceCheck], allow_empty: bool) -> Result<Self> {
+        if checks.is_empty() && !allow_empty {
             return Err(invalid("acceptance requires at least one check"));
         }
         if checks.len() > MAX_CHECKS {
@@ -118,19 +169,44 @@ impl<'a> Inspection<'a> {
                 format!("maximum {MAX_CHECKS} requirements"),
             ));
         }
+        for check in checks {
+            match check {
+                AcceptanceCheck::Metric(m) => {
+                    m.validate_fields()?;
+                    if m.range.is_none() {
+                        return Err(invalid(
+                            "a measurement check requires an inclusive range; use study.measurements for observations",
+                        ));
+                    }
+                }
+                AcceptanceCheck::DistanceRange {
+                    range: [lo, hi], ..
+                } => {
+                    proximity::check_clearance(*hi)?;
+                    if lo > hi {
+                        return Err(invalid("distance_range requires minimum <= maximum"));
+                    }
+                }
+                _ => (),
+            }
+        }
         let bounds: Vec<_> = checks.iter().map(AcceptanceCheck::bound).collect();
         Plan::new(&bounds)?;
         let mut pairs = Vec::new();
         let mut index = BTreeMap::new();
         let indices = bounds
             .iter()
-            .map(|bound| {
+            .zip(checks)
+            .map(|(bound, check)| {
+                if matches!(check, AcceptanceCheck::Metric(_)) {
+                    return None;
+                }
                 let (a, b) = bound.pair();
                 let i = *index.entry((a, b)).or_insert_with(|| {
                     pairs.push([a.to_owned(), b.to_owned()]);
                     pairs.len() - 1
                 });
-                (i, bound.a != a)
+                Some((i, bound.a != a))
             })
             .collect();
         Ok(Self {
@@ -140,28 +216,72 @@ impl<'a> Inspection<'a> {
         })
     }
 
+    pub(crate) fn metrics(&self) -> impl Iterator<Item = &crate::Measurement> {
+        self.checks.iter().filter_map(|c| {
+            if let AcceptanceCheck::Metric(m) = c {
+                Some(m)
+            } else {
+                None
+            }
+        })
+    }
     pub fn add_scope(&self, report: &mut Json) {
         report["scope"] = json!("fixed_world_pose");
         report["units"] = json!("mm");
+        if self.metrics().next().is_some() {
+            report["units"] = json!("mm, deg; see each measurement");
+        }
         report["length_tolerance"] = json!(TOL.length);
-        report["distinct_pairs"] = json!(self.pairs.len());
+        let bounds: Vec<_> = self.checks.iter().map(AcceptanceCheck::bound).collect();
+        let distinct = bounds
+            .iter()
+            .map(Clearance::pair)
+            .collect::<std::collections::BTreeSet<_>>();
+        report["distinct_pairs"] = json!(distinct.len());
+        if self.metrics().next().is_some() {
+            report["surface_pairs"] = json!(self.pairs.len());
+            report["frame_checks"] = json!(self.metrics().count());
+        }
         report["limitations"] = json!([
-            "Only the named solid pairs at this pose; contact does not identify a required face or region. No continuous motion proof."
+            "Only the requested checks at each pose; contact does not identify a required face or region. No continuous motion proof."
         ]);
     }
 
-    fn report(&self, readings: &PairReadings) -> Json {
-        let (_, mut report) = self.assess(readings);
+    fn report(&self, readings: &PairReadings, frame: impl Fn(&str) -> Option<Frame>) -> Json {
+        let (_, mut report) = self.assess(readings, frame);
         report["mode"] = json!("acceptance");
         self.add_scope(&mut report);
         report
     }
 
     // Readings are either captured locally for this plan or checked by BuildRequest.
-    pub fn assess(&self, readings: &PairReadings) -> (&'static str, Json) {
+    pub fn assess(
+        &self,
+        readings: &PairReadings,
+        frame: impl Fn(&str) -> Option<Frame>,
+    ) -> (&'static str, Json) {
         let (mut passed, mut violations, mut unresolved, mut unchecked) = (0, 0, 0, 0);
         let mut results = Vec::with_capacity(self.checks.len());
-        for (check, &(index, reversed)) in self.checks.iter().zip(&self.indices) {
+        for (check, &pair) in self.checks.iter().zip(&self.indices) {
+            if let AcceptanceCheck::Metric(m) = check {
+                let evidence = m.reading(frame(&m.a), frame(&m.b));
+                let mut row = json!(m);
+                match evidence["status"].as_str() {
+                    Some("pass") => passed += 1,
+                    Some("violation") => violations += 1,
+                    _ => {
+                        unresolved += 1;
+                        unchecked += 1;
+                    }
+                }
+                row["measured"] = evidence["value"].clone();
+                row["status"] = evidence["status"].clone();
+                row["unit"] = evidence["unit"].clone();
+                row["evidence"] = evidence;
+                results.push(row);
+                continue;
+            }
+            let (index, reversed) = pair.expect("planned surface pair");
             let ([a, b], m) = &readings.0[index];
             let mut evidence = m.evidence(if reversed { (b, a) } else { (a, b) });
             if reversed
@@ -223,7 +343,7 @@ mod tests {
         measure: impl FnMut(&str, &str) -> Measurement,
     ) -> Result<Json> {
         let plan = Inspection::new(checks)?;
-        Ok(plan.report(&PairReadings::capture(&plan.pairs, measure)))
+        Ok(plan.report(&PairReadings::capture(&plan.pairs, measure), |_| None))
     }
 
     #[test]

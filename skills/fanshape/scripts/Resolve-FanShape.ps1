@@ -37,7 +37,14 @@ if ($bundled) {
 }
 if (!(Test-Path -LiteralPath $path -PathType Leaf)) { throw "Missing FanShape program: $path" }
 $path = (Get-Item -LiteralPath $path).FullName
-$version = & $path --version
+try {
+    $version = & $path --version
+} catch {
+    if ($windows -and $_.Exception.Message -match 'pipe.+dotnet_') {
+        throw "PowerShell could not capture native output. Run this trusted CLI directly without a pipeline or redirection: & '$path' --version ; & '$path' doctor --no-update-check --json. Verify both before modeling."
+    }
+    throw
+}
 if ($LASTEXITCODE -or $version -cnotmatch '^fanshape 0\.4\.\d+$' -or ($bundled -and $version -cne "fanshape $($info.version)")) {
     throw "Expected a matching FanShape 0.4.x program, got $version"
 }

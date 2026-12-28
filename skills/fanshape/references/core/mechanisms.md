@@ -30,6 +30,21 @@ There are nine bodies, just one grounded. In the edited file, expect right/left 
 - Use `motion.couplings` for a prescribed follower: `target = ratio * direct_source + offset`, in target units (for example degrees per mm with a degree offset). No chains, duplicate targets or zero ratios. Total drives including followers: 16. Include the same relationship in the design for saved poses; queries do not edit source. If the design ratio changes, update the corresponding query too.
 - `--issues-only --json` removes pose tables and clear evidence. In `scene` request `interference:true` explicitly. `pair_counts` summarizes actual candidates before paging, not all possible pairs. For `motion`, an unchecked frame is not clear. `check_count` / `passed` refer to tested pairs / separated pairs only. Contact remains visible. `closest_separated` identifies the smallest measured positive separation among these candidates, not a certified global minimum; motion includes the frame index. If absent, never substitute zero. Omit the flag for complete evidence. Sampling never certifies continuous collision freedom.
 
+## Catch detachment and fake travel
+
+Copy [telescoping.iforge](../../assets/studies/telescoping.iforge) and [telescoping-study.json](../../assets/studies/telescoping-study.json) together. Run:
+
+```powershell
+fanshape inspect telescoping.iforge --query '@telescoping-study.json' --json
+fanshape inspect telescoping.iforge --query '@telescoping-study.json' --issues-only --json
+```
+
+Expect two passes and **two deliberate violations**: a separated rod has negative insertion despite zero penetration; lengthening the stock fails `rigid:rod` despite correct clearance. Use independent `cases` with `id` and nonempty numeric `set`. Keep a fixed local vector from the original member origin to each joint; transform it once by the solved world pose. Do not subtract a moving world point from a reference point. Verify both ends of each member, including off-axis and asymmetric cases. Use `axis_offset` (`pa`, `da` in A for the axis, `pb` in B for the test point) **and** `axis_angle` to check coaxiality. A concentric but withdrawn pin still needs an axial insertion check. Validate the actual bore and pin surfaces; a declared marker is not geometry.
+
+`coverage` describes the entire top-level constraint graph even on a paged assembly. Compare `independently_grounded_instances`, `constraint_components`, `joint_count` and `largest_linked_component` against design intent. In `motion` distinguish membership in drive components from actual changes (`moved_from_saved` over solved samples, up to 32 names in `moved_sample`). A shared base can connect unrelated drives. Neither graph membership nor a small residual proves function.
+
+Use full JSON for tables, including `compiled_source_sha256` (compiled text only), actual parameter values and failed rows. Take values and signs from the same run, not a hand-entered chart. A missing observation, failed build or unknown pair is not a pass. Recheck the actual exported files separately.
+
 ## Avoid repetitive script generation
 
 Use `place_array` for independent copies of one definition. For one connected part with different positions, angles or sizes, use a restricted solid template and explicit rows:

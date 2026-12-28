@@ -8,9 +8,11 @@ mod export;
 mod history;
 mod input;
 mod inspect;
+mod study;
 mod tasks;
 mod trial;
 pub use input::parse_json;
+pub use study::{StudyReadings, StudyRequest};
 pub(crate) use tasks::task_runner;
 pub use tasks::{IsolatedTask, install_task_runner};
 #[cfg(test)]

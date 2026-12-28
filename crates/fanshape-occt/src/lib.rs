@@ -699,6 +699,10 @@ impl Kernel for OcctKernel {
             })
             .collect()
     }
+    fn subset_overlap(&self, a: &Shape, b: &Shape) -> Result<(f64, f64)> {
+        let d = self.data(Operation::Overlap, &[a, b], &[1.])?;
+        Ok((d[0], d[1]))
+    }
     fn overlap(&self, a: &Shape, b: &Shape) -> Result<(f64, f64)> {
         let d = self.data(Operation::Overlap, &[a, b], &[])?;
         if d[0] < 0. || d[1] < 0. || d[1] > TOL.volume + TOL.relative * d[0] {

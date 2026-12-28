@@ -1,10 +1,14 @@
 #include "internal.hxx"
+#include <algorithm>
+#include <vector>
 #include <BRepAdaptor_Surface.hxx>
 #include <BRepAlgoAPI_Common.hxx>
 #include <BRepAlgoAPI_Cut.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRepExtrema_DistShapeShape.hxx>
 #include <BRepGProp.hxx>
+#include <BRepPrimAPI_MakeBox.hxx>
+#include <BRep_Tool.hxx>
 #include <BRep_Builder.hxx>
 #include <GProp_GProps.hxx>
 #include <NCollection_List.hxx>
@@ -68,7 +72,50 @@ Data overlayQuery(Operation op, const TopoDS_Shape &first,
     return props.Mass();
   };
   if (op == Operation::overlap) {
-    const auto shared = common(first, second);
+    TopoDS_Shape shared;
+    if (args.empty()) {
+      shared = common(first, second);
+    } else {
+      // Independent lower bound on the intersection. Excise small common
+      // neighborhoods of degenerate edges from both copies. Charge *all*
+      // missing volume to each original, including the discarded material.
+      check(args.size() == 1 && args[0] == 1., "invalid subset query");
+      std::vector<gp_Pnt> poles;
+      for (const auto *body : {&first, &second}) {
+        for (TopExp_Explorer it(*body, TopAbs_EDGE); it.More(); it.Next()) {
+          if (!BRep_Tool::Degenerated(TopoDS::Edge(it.Current())))
+            continue;
+          for (TopExp_Explorer v(it.Current(), TopAbs_VERTEX); v.More(); v.Next()) {
+            auto p = BRep_Tool::Pnt(TopoDS::Vertex(v.Current()));
+            if (std::none_of(poles.begin(), poles.end(), [&](const gp_Pnt &q) {
+                  return p.Distance(q) < policy.length;
+                })) {
+              check(poles.size() < 32, Status::Measurement, "too many singularities");
+              poles.push_back(p);
+            }
+          }
+        }
+      }
+      check(!poles.empty(), Status::Measurement, "no degenerate edges");
+      TopoDS_Compound tools;
+      BRep_Builder builder;
+      builder.MakeCompound(tools);
+      constexpr double h = 0.02;
+      for (const auto &p : poles) {
+        for (const auto &q : poles)
+          check(&p == &q || p.Distance(q) > 4 * h, Status::Measurement,
+                "overlapping singularity neighborhoods");
+        gp_Pnt lo(p.X() - h, p.Y() - h, p.Z() - h);
+        builder.Add(tools, BRepPrimAPI_MakeBox(lo, 2 * h, 2 * h, 2 * h).Shape());
+      }
+      auto trim = [&](const TopoDS_Shape &s) {
+        BRepAlgoAPI_Cut cut;
+        auto part = overlay(cut, s, tools);
+        summary(part, true, policy, true);
+        return part;
+      };
+      shared = common(trim(first), trim(second));
+    }
     if (TopExp_Explorer(shared, TopAbs_SOLID).More()) {
       const auto info = summary(shared, true, policy, true);
       data = {info[1], info[14]}; // volume and integration error in mm^3

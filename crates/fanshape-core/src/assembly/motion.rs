@@ -179,6 +179,14 @@ impl Assembly {
                 unchanged_dof += component.dof;
             }
         }
+        let linked: usize = self
+            .components
+            .iter()
+            .filter(|c| drivers.iter().any(|d| c.bodies.contains(&mates[d.mate].a)))
+            .map(|c| c.bodies.len())
+            .sum();
+        let mut moved = BTreeSet::new();
+        let mut solved = 0;
         let mut frames = vec![];
         let mut first_issue = None;
         let mut failures: Vec<[usize; 2]> = vec![];
@@ -206,6 +214,23 @@ impl Assembly {
                         ("failed", true)
                     }
                     Ok((components, _, _)) => {
+                        solved += 1;
+                        for (i, (pose, saved)) in
+                            poses.iter().zip(self.instances.values()).enumerate()
+                        {
+                            let delta = |a, b| {
+                                fanshape_kernel::geometry::norm(fanshape_kernel::geometry::sub(
+                                    a, b,
+                                ))
+                            };
+                            if delta(pose.origin(), saved.pose.origin())
+                                > fanshape_kernel::TOL.length
+                                || delta(pose.u(), saved.pose.u()) > fanshape_kernel::TOL.direction
+                                || delta(pose.v(), saved.pose.v()) > fanshape_kernel::TOL.direction
+                            {
+                                moved.insert(&names[i]);
+                            }
+                        }
                         frame["dof"] =
                             json!(unchanged_dof + components.iter().map(|c| c.dof).sum::<usize>());
                         frame["poses"] = json!(
@@ -249,6 +274,13 @@ impl Assembly {
             "color_rgb":colors, "pairs":q.pairs, "counts":counts,
             "first_issue":first_issue,"failed_ranges":failures, "frames":frames
         });
+        let mut coverage = self.coverage();
+        coverage["drive_component_instances"] = json!(linked);
+        coverage["outside_drive_components"] = json!(names.len() - linked);
+        coverage["solved_samples"] = json!(solved);
+        coverage["moved_from_saved"] = json!(moved.len());
+        coverage["moved_sample"] = json!(moved.into_iter().take(32).collect::<Vec<_>>());
+        result["coverage"] = coverage;
         instruments.report(&mut result);
         if !q.measurements.is_empty() {
             // Keep the established first_issue specific to solving and interference.

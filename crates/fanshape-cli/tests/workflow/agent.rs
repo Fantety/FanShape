@@ -288,6 +288,9 @@ fn compact_motion_keeps_contact_violations_unchecked_and_failed_samples_separate
         r["measurement_counts"],
         json!({"pass":1,"measured":0,"violation":3,"unchecked":1})
     );
+    assert_eq!(r["coverage"]["drive_component_instances"], 2);
+    assert_eq!(r["coverage"]["solved_samples"], 4);
+    assert_eq!(r["coverage"]["moved_sample"], json!(["slide"]));
     assert_eq!(r["closest_separated"]["index"], 2);
     assert_eq!(r["frames"][0]["error"], full["frames"][0]["error"]);
     assert_eq!(r["frames"][0]["error"]["code"], "E_JOINT_LIMIT");
@@ -307,4 +310,73 @@ fn compact_motion_keeps_contact_violations_unchecked_and_failed_samples_separate
     assert_eq!(r["frames"][1]["state"], "unchecked");
     assert_eq!(r["check_count"], 0);
     assert_eq!(r["passed"], 0);
+}
+
+#[test]
+fn study_worker_and_issue_projection_keep_the_failed_invariants() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    fs::write(root.join("p.iforge"),"param x_pos=6;param height=3;part block=box(4,4,height);instance base=place(block);instance slide=place(block,at=(x_pos,0,0));mate g=ground(base)").unwrap();
+    let q = json!({"kind":"study","cases":[{"id":"base","set":{"x_pos":6}},{"id":"out","set":{"x_pos":18}},{"id":"clash","set":{"x_pos":2}},{"id":"grown","set":{"height":7}},{"id":"invalid","set":{"height":-2}}],
+        "checks":[{"id":"p","type":"point_distance","a":"base","b":"slide","range":[0,10]}],"rigid":["slide"],"interference":true});
+    fs::write(root.join("q.json"), q.to_string()).unwrap();
+    let args = ["inspect", "p.iforge", "--query", "@q.json", "--issues-only"];
+    let full = run(root, &args[..4], 0);
+    let r = run(root, &args, 0);
+    assert_eq!(
+        r["counts"],
+        json!({"pass":1,"violation":3,"unresolved":0,"build_failed":1}),
+        "{r}"
+    );
+    assert_eq!(r["passed"], 9);
+    assert_eq!(r["check_count"], 15);
+    assert_eq!(r["cases"][1]["results"][0], full["cases"][1]["results"][0]);
+    assert_eq!(
+        r["cases"][2]["interference"]["pairs"][0]["state"],
+        "penetrating"
+    );
+    assert_eq!(r["cases"][3]["results"][0]["id"], "rigid:slide");
+    assert!(r["cases"][4]["error"].is_object());
+}
+#[test]
+fn spherical_exchange_uses_independent_material_evidence() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    fs::write(root.join("ball.iforge"), "part ball=sphere(12)").unwrap();
+    run(root, &["export", "ball.iforge", "--out", "ball.step"], 0);
+    let args = [
+        "inspect",
+        "ball.step",
+        "--against",
+        "ball.iforge",
+        "--query",
+        r#"{"kind":"export","material":true}"#,
+        "--issues-only",
+    ];
+    let full = run(root, &args[..6], 0);
+    assert_eq!(full["status"], "verified", "{full}");
+    let candidate = &full["evidence"]["candidates"][0];
+    let evidence = &candidate["material"];
+    if evidence["method"] == "conservative_subset" {
+        assert_eq!(evidence["primary_error"]["code"], "E_BOOLEAN_FAILED");
+        assert_eq!(evidence["subset"]["source_only"]["matches"], true);
+        assert_eq!(evidence["subset"]["readback_only"]["matches"], true);
+        assert_eq!(run(root, &args, 0)["evidence"]["candidates"][0], *candidate);
+    } else {
+        assert_eq!(evidence["matches"], true);
+    }
+}
+
+#[test]
+fn worker_channel_streams_large_requests_and_receipts_without_host_pipes() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let source = format!(
+        "# {}\npart tile=box(4,6,2)\ninstance tiles=place_array(tile,positions=grid(30,20,290,190),fixed=true)",
+        "test-数据".repeat(35_000)
+    );
+    fs::write(root.join("large.iforge"), source).unwrap();
+    let r = run(root, &["eval", "large.iforge", "--summary"], 0);
+    assert_eq!(r["part_count"], 600, "{r}");
+    assert_eq!(r["valid"], true);
 }

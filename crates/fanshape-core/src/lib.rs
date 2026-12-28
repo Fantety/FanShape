@@ -465,6 +465,7 @@ impl<K: Kernel> Engine<K> {
                 Err(invalid("reference/tree/batch requires an external file"))
             }
             Query::Export(_) => Err(invalid("export checks require an external file")),
+            Query::Study { .. } => Err(invalid("study requires a session with a committed design")),
             Query::Trial { .. } => Err(invalid("trial requires a session with a committed design")),
             Query::Acceptance { checks } => {
                 if part.is_some() {

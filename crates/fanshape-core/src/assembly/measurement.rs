@@ -30,7 +30,48 @@ struct Instrument<'a> {
     sampled: usize,
     violations: usize,
 }
-impl Instrument<'_> {
+impl<'a> Instrument<'a> {
+    fn new(s: &'a Measurement, a: Endpoint, b: Endpoint) -> Result<Self> {
+        let signed = matches!(s.kind, MeasurementType::SignedAngle);
+        let axis = signed || matches!(s.kind, MeasurementType::AxisAngle);
+        let project = matches!(
+            s.kind,
+            MeasurementType::ProjectedDisplacement | MeasurementType::AxisOffset
+        );
+        if (axis && (s.pa.is_some() || s.pb.is_some()))
+            || s.da.is_some() != (axis || project)
+            || s.db.is_some() != axis
+            || s.normal.is_some() != signed
+            || s.range
+                .is_some_and(|[lo, hi]| !lo.is_finite() || !hi.is_finite() || lo > hi)
+            || [s.pa, s.pb]
+                .into_iter()
+                .flatten()
+                .flatten()
+                .any(|n| !n.is_finite() || n.abs() > 1e9)
+        {
+            return Err(invalid(format!(
+                "{}: invalid measurement fields or range; point_distance uses pa/pb, projected_displacement/axis_offset add da, axis_angle only da/db, signed_angle adds normal",
+                s.id
+            )));
+        }
+        let direction = |d| {
+            unit(d).ok_or_else(|| invalid(format!("{}: expected a nonzero local direction", s.id)))
+        };
+        Ok(Instrument {
+            spec: s,
+            a,
+            b,
+            da: direction(s.da.unwrap_or(Z))?,
+            db: direction(s.db.unwrap_or(Z))?,
+            normal: direction(s.normal.unwrap_or(Z))?,
+            min: None,
+            max: None,
+            sampled: 0,
+            violations: 0,
+        })
+    }
+
     fn unit(&self) -> &'static str {
         if matches!(
             self.spec.kind,
@@ -51,6 +92,7 @@ impl Instrument<'_> {
         );
         let value = match s.kind {
             MeasurementType::PointDistance => norm(delta),
+            MeasurementType::AxisOffset => norm(cross(delta, a.direction(self.da))),
             MeasurementType::ProjectedDisplacement => dot(delta, a.direction(self.da)),
             MeasurementType::AxisAngle => {
                 let (da, db) = (a.direction(self.da), b.direction(self.db));
@@ -130,42 +172,7 @@ impl<'a> Instruments<'a> {
             {
                 return Err(invalid("expected distinct measurement ids of 1..128 bytes"));
             }
-            let signed = matches!(s.kind, MeasurementType::SignedAngle);
-            let axis = signed || matches!(s.kind, MeasurementType::AxisAngle);
-            let project = matches!(s.kind, MeasurementType::ProjectedDisplacement);
-            if (axis && (s.pa.is_some() || s.pb.is_some()))
-                || s.da.is_some() != (axis || project)
-                || s.db.is_some() != axis
-                || s.normal.is_some() != signed
-                || s.range
-                    .is_some_and(|[lo, hi]| !lo.is_finite() || !hi.is_finite() || lo > hi)
-                || [s.pa, s.pb]
-                    .into_iter()
-                    .flatten()
-                    .flatten()
-                    .any(|n| !n.is_finite() || n.abs() > 1e9)
-            {
-                return Err(invalid(format!(
-                    "{}: invalid measurement fields or range; point_distance uses pa/pb, projected_displacement adds da, axis_angle only da/db, signed_angle adds normal",
-                    s.id
-                )));
-            }
-            let direction = |d| {
-                unit(d)
-                    .ok_or_else(|| invalid(format!("{}: expected a nonzero local direction", s.id)))
-            };
-            rows.push(Instrument {
-                spec: s,
-                a: endpoint(&s.a)?,
-                b: endpoint(&s.b)?,
-                da: direction(s.da.unwrap_or(Z))?,
-                db: direction(s.db.unwrap_or(Z))?,
-                normal: direction(s.normal.unwrap_or(Z))?,
-                min: None,
-                max: None,
-                sampled: 0,
-                violations: 0,
-            });
+            rows.push(Instrument::new(s, endpoint(&s.a)?, endpoint(&s.b)?)?);
         }
         Ok(Self { rows, steps })
     }
@@ -224,5 +231,34 @@ impl Assembly {
         instruments.sample(&poses, out);
         instruments.report(out);
         Ok(())
+    }
+}
+
+// The supervisor reuses the same instruments on explicit world-frame witnesses.
+impl Measurement {
+    fn fixed_instrument(&self) -> Result<Instrument<'_>> {
+        Instrument::new(
+            self,
+            Endpoint {
+                root: 0,
+                child: None,
+            },
+            Endpoint {
+                root: 1,
+                child: None,
+            },
+        )
+    }
+    pub(crate) fn validate_fields(&self) -> Result<()> {
+        self.fixed_instrument().map(drop)
+    }
+    pub(crate) fn reading(&self, a: Option<Frame>, b: Option<Frame>) -> Json {
+        if let (Some(a), Some(b)) = (a, b) {
+            return self
+                .fixed_instrument()
+                .expect("validated instrument")
+                .sample(&[a, b]);
+        }
+        json!({"id":self.id,"status":"unresolved","reason":"missing assembly endpoint","a":self.a,"b":self.b})
     }
 }

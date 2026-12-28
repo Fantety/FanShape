@@ -236,3 +236,90 @@ fn measured_receipts_require_the_requested_source_pairs_and_consistent_witnesses
     assert_eq!(r["revision"], 1);
     assert_eq!(r["state_changed"], false);
 }
+
+#[test]
+fn study_separates_disconnection_penetration_shape_change_and_missing_evidence() {
+    let mut s = session();
+    s.call("eval", json!({"code":FIT}));
+    let before = s.call("inspect", json!({}));
+    let checks = json!([
+      {"id":"center","type":"point_distance","a":"installed","b":"moving","range":[0,0.05]},
+      {"id":"coaxial","type":"axis_offset","a":"installed","b":"moving","da":[0,0,2],"range":[0,0.05]},
+      {"id":"parallel","type":"axis_angle","a":"installed","b":"moving","da":[0,0,1],"db":[0,0,1],"range":[0,0.05]},
+      {"id":"gap","type":"distance_range","a":"installed","b":"moving","range":[0.1,1.1]}
+    ]);
+    let cases = json!([{"id":"zero","set":{"shift":0}}, {"id":"detached","set":{"shift":58}},
+        {"id":"growing","set":{"radial_gap":0.4}}, {"id":"clash","set":{"shift":1}},
+        {"id":"bad","set":{"radial_gap":17}}, {"id":"again","set":{"shift":0}}]);
+    let r=s.call("inspect",json!({"query":{"kind":"study","cases":cases,"checks":checks,"rigid":["moving"],"interference":true,
+      "measurements":[{"id":"offset","type":"projected_displacement","a":"moving","b":"installed","da":[1,0,0]}]}}));
+    assert_eq!(
+        r["counts"],
+        json!({"pass":2,"violation":3,"unresolved":0,"build_failed":1}),
+        "{r}"
+    );
+    assert_eq!(r["complete"], false);
+    assert_eq!(r["distinct_pairs"], 1);
+    let c = &r["cases"];
+    assert_eq!(
+        c[0]["compiled_source_sha256"],
+        c[5]["compiled_source_sha256"]
+    );
+    assert_eq!(c[1]["results"][5]["status"], "pass");
+    assert_eq!(c[1]["interference"]["candidate_count"], 0);
+    near(&c[1]["results"][1]["measured"], 58.);
+    near(&c[1]["measurements"][0]["value"], -58.);
+    assert_eq!(c[2]["violations"], 1);
+    assert_eq!(c[2]["results"][4]["same_local_definition"], false);
+    assert_eq!(c[3]["interference"]["pairs"][0]["state"], "penetrating");
+    assert_eq!(c[3]["results"][3]["status"], "violation");
+    assert_eq!(c[4]["unchecked"], 6);
+    let a = s.call(
+        "inspect",
+        json!({"query":{"kind":"acceptance","checks":checks}}),
+    );
+    assert_eq!(
+        a["results"],
+        json!(&c[0]["results"].as_array().unwrap()[..4])
+    );
+    let t = s.call(
+        "inspect",
+        json!({"query":{"kind":"trial","candidates":[cases[1]],"checks":[checks[1]]}}),
+    );
+    assert_eq!(t["status"], "violation", "{t}");
+    assert_eq!(t["distinct_pairs"], 1);
+    assert_eq!(t["surface_pairs"], 0);
+    assert_eq!(s.call("inspect", json!({})), before);
+    let u = s.call(
+        "inspect",
+        json!({"query":{"kind":"study","cases":[cases[0]],"rigid":["missing"],
+        "measurements":[{"id":"reading","type":"point_distance","a":"installed","b":"unknown"}]}}),
+    );
+    assert_eq!(u["cases"][0]["unchecked_observations"], 1, "{u}");
+    assert_eq!(u["cases"][0]["unresolved"], 1);
+    assert_eq!(u["status"], "unresolved");
+    assert_eq!(u["complete"], false);
+}
+#[test]
+fn study_rejects_empty_work_invalid_ranges_and_optimistic_single_solid_scans() {
+    let mut s = session();
+    s.call("eval", json!({"code":"param side=3;part p=box(side,2,3)"}));
+    for mut q in [
+        json!({}),
+        json!({"rigid":["p","p"]}),
+        json!({"checks":[{"id":"g","type":"distance_range","a":"p","b":"q","range":[1,0]}]}),
+        json!({"checks":[{"id":"m","type":"point_distance","a":"p","b":"q"}]}),
+        json!({"checks":[{"id":"a","type":"axis_offset","a":"p","b":"q","da":[0,0,0],"range":[0,2]}]}),
+        json!({"measurements":[{"id":"m","type":"point_distance","a":"p","b":"q"}]}),
+    ] {
+        q["cases"] = json!([{"id":"one","set":{"side":3}}]);
+        q["kind"] = json!("study");
+        assert!(
+            s.call("inspect", json!({"query":q}))["error"].is_object(),
+            "{q}"
+        );
+    }
+    let r=s.call("inspect",json!({"query":{"kind":"study","cases":[{"id":"one","set":{"side":3}}],"interference":true}}));
+    assert_eq!(r["status"], "unresolved", "{r}");
+    assert_eq!(r["cases"][0]["interference"]["error"]["code"], "E_BUDGET");
+}

@@ -24,8 +24,8 @@ pub(crate) const GENERAL: &str =
     "check query kind and fields in topic=inspection; omit unused fields, not null";
 const SOURCE: &str = "supply a local param, let, template or part name and optional byte offset; see topic=parameters";
 const EXPORT: &str = "supply file and query.kind=export; see topic=export";
-const ACCEPTANCE: &str =
-    "provide checks with id, type, a, b and minimum for clearance only; see topic=validation";
+const ACCEPTANCE: &str = "provide checks with id, type, a, b; minimum for clearance or range for a measurement; see topic=validation";
+const STUDY: &str = "provide cases with id and numeric set, checks, rigid names and/or interference:true; see topic=validation";
 const TRIAL: &str = "provide candidates with id and numeric set, plus shared acceptance checks; see topic=validation";
 const PATH: &str = "check trajectory, path and clearance fields; see topic=paths";
 const REFERENCE: &str = "check occurrence ids, file digests and frame fields in topic=reference";
@@ -82,6 +82,7 @@ catalog! {
     Export => "export", External, EXPORT;
     Acceptance => "acceptance", Design, ACCEPTANCE;
     Trial => "trial", Design, TRIAL;
+    Study => "study", Design, STUDY;
     Lighten => "lighten", Design, GENERAL;
     Tree => "tree", External, REFERENCE;
     Node => "node", External, REFERENCE;

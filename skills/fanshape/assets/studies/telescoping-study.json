@@ -1,0 +1,18 @@
+{
+  "kind":"study",
+  "cases":[
+    {"id":"installed","set":{"extension":18}},
+    {"id":"at_limit","set":{"extension":32}},
+    {"id":"disconnected","set":{"extension":48}},
+    {"id":"not_rigid","set":{"extension":18,"stock_length":51}}
+  ],
+  "checks":[
+    {"id":"axis","type":"axis_offset","a":"sleeve","b":"rod","da":[0,0,1],"range":[0,0.01]},
+    {"id":"direction","type":"axis_angle","a":"sleeve","b":"rod","da":[0,0,1],"db":[0,0,1],"range":[0,0.01]},
+    {"id":"inserted_mm","type":"projected_displacement","a":"sleeve","b":"rod","pa":[0,0,40],"da":[0,0,-1],"range":[7.99,40.01]},
+    {"id":"radial_gap","type":"distance_range","a":"sleeve","b":"rod","range":[0.98,1.02]}
+  ],
+  "rigid":["sleeve","rod"],
+  "measurements":[{"id":"travel","type":"point_distance","a":"sleeve","b":"rod"}],
+  "interference":true
+}

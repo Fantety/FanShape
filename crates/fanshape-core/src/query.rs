@@ -92,6 +92,7 @@ pub enum MeasurementType {
     AxisAngle,
     SignedAngle,
     ProjectedDisplacement,
+    AxisOffset,
 }
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -348,6 +349,17 @@ pub enum Query {
     Export(ExportCheck),
     Acceptance {
         checks: Vec<crate::AcceptanceCheck>,
+    },
+    Study {
+        cases: Vec<TrialCandidate>,
+        #[serde(default)]
+        checks: Vec<crate::AcceptanceCheck>,
+        #[serde(default)]
+        measurements: Vec<Measurement>,
+        #[serde(default)]
+        rigid: Vec<String>,
+        #[serde(default)]
+        interference: bool,
     },
     Trial {
         candidates: Vec<TrialCandidate>,
@@ -932,6 +944,7 @@ mod tests {
             json!({"kind":"distance","a":"a","b":"b"}),
             json!({"kind":"interference","a":"a","b":"b"}),
             json!({"kind":"acceptance","checks":[{"id":"seat","type":"contact","a":"a","b":"b"},{"id":"gap","type":"clearance","a":"c","b":"a","minimum":1.0}]}),
+            json!({"kind":"study","cases":[{"id":"pose","set":{"h":6}}],"interference":true}),
             json!({"kind":"trial","candidates":[{"id":"wide","set":{"w":15.0}}],"checks":[{"id":"seat","type":"contact","a":"a","b":"b"}]}),
             json!({"kind":"sketch","name":"s"}),
         ] {

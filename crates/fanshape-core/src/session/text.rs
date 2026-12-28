@@ -3,11 +3,16 @@
 use serde_json::Value;
 
 pub fn trial(data: &Value) -> String {
+    let (mode, rows) = if data["mode"] == "study" {
+        ("study", &data["cases"])
+    } else {
+        ("trial", &data["candidates"])
+    };
     let mut text = format!(
-        "Read-only trial rev={}; nothing committed. One pose per candidate.",
+        "Read-only {mode} rev={}; nothing committed. One pose per candidate.",
         data["revision"]
     );
-    for row in data["candidates"].as_array().into_iter().flatten() {
+    for row in rows.as_array().into_iter().flatten() {
         text.push_str(&format!(
             "\n{}: {}",
             row["id"],
@@ -23,6 +28,12 @@ pub fn trial(data: &Value) -> String {
                 " (violations={}, unresolved={})",
                 row["violations"], row["unresolved"]
             ));
+        }
+        if row["unchecked_observations"]
+            .as_u64()
+            .is_some_and(|n| n > 0)
+        {
+            text.push_str("; missing observations");
         }
         if row.get("warnings").is_some() || row.get("datum_warnings").is_some() {
             text.push_str("; review warnings");

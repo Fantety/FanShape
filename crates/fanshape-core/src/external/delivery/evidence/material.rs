@@ -16,6 +16,17 @@ pub(super) fn measure<K: Kernel>(
         |s: &ValidatedSolid<K::Shape>| (s.summary().volume, s.report().measurement.volume_error);
     let overlap = k.overlap(a.shape(), b.shape());
     let distance = matches!(overlap, Ok((0., _))).then(|| k.distance(a.shape(), b.shape()));
+    if let Err(e) = &overlap
+        && e.kind == fanshape_kernel::KernelErrorKind::Boolean
+        && e.message.contains("UnableToOrientTheShape")
+    {
+        return conservative(
+            volume(a),
+            volume(b),
+            k.subset_overlap(a.shape(), b.shape()),
+            e.clone(),
+        );
+    }
     let (matches, data) = compare(volume(a), volume(b), overlap);
     // Some coincident curved B-Reps yield an empty common without a kernel
     // error. Count that as a difference only with independent separation.
@@ -23,6 +34,32 @@ pub(super) fn measure<K: Kernel>(
         return confirm_empty(matches, data, distance);
     }
     (matches, data)
+}
+
+// Only a sufficient condition: a lower bound on the common volume gives
+// upper bounds on both directional differences, never proof of mismatch.
+fn conservative(
+    a: Volume,
+    b: Volume,
+    overlap: Result<Volume, KernelError>,
+    primary: KernelError,
+) -> (Option<bool>, Json) {
+    let (decision, mut subset) = compare(a, b, overlap);
+    let confirmed =
+        decision.filter(|ok| *ok && subset["common_volume"].as_f64().is_some_and(|v| v > 0.));
+    subset["matches"] = json!(confirmed);
+    if confirmed.is_none() {
+        for side in ["source_only", "readback_only"] {
+            if let Some(row) = subset.get_mut(side) {
+                row["matches"] = Json::Null;
+            }
+        }
+    }
+    (
+        confirmed,
+        json!({"matches":confirmed,"method":"conservative_subset","primary_error":query_error(primary),
+        "scope":"Removed neighborhoods count against both original volume limits; an insufficient bound is unresolved.","subset":subset}),
+    )
 }
 
 fn confirm_empty(
@@ -107,6 +144,22 @@ fn compare(a: Volume, b: Volume, overlap: Result<Volume, KernelError>) -> (Optio
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_subset_can_only_prove_a_positive_bound() {
+        let a = (100., 0.);
+        for (overlap, expected) in [
+            (Ok((99.99999, 0.)), Some(true)),
+            (Ok((99., 0.)), None),
+            (Ok((0., 0.)), None),
+            (Err("subset failure".into()), None),
+        ] {
+            let (ok, data) = conservative(a, a, overlap, "primary failure".into());
+            assert_eq!(ok, expected);
+            assert_eq!(data["subset"]["matches"], json!(expected));
+            assert_eq!(data["subset"]["readback_only"]["matches"], json!(expected));
+            assert!(data["primary_error"].is_object());
+        }
+    }
     #[test]
     fn both_directions_and_all_integration_errors_affect_the_decision() {
         let a = (100., 0.);

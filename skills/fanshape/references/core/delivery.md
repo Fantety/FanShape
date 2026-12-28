@@ -66,3 +66,7 @@ For large STEP/BREP files, add `--query '{"kind":"export","offset":0,"limit":32}
 Only when a full review set is requested, run [Publish-Design.ps1](../../scripts/Publish-Design.ps1) with `-Source` paths, a **new** `-Destination`, the resolved absolute `-Cli` path and optional `-EnvelopeMm 110,100,100`. Read each `checks.json`, including STEP, STL and world-axis envelope status. This is not a fit or manufacturing certificate.
 
 [Convert-SceneToObj.ps1](../../scripts/Convert-SceneToObj.ps1) takes `-Scene`, a **new** `-Destination` and optional `-Cli`. It calls `fanshape obj scene.fscene NEW_DIR --json`, which streams one world-space object at a time. It writes OBJ/MTL groups, triangles, optional corner normals (`vn`) and colors without constraints. Interpret them in mm, Z-up.
+
+### Conservative material evidence
+
+For a Boolean orientation failure near singular edges, `material.method:conservative_subset` retains `primary_error` and checks a smaller common solid on independent exact copies. Both original directional thresholds still apply, including all discarded material. `subset_attempts` and `subset_confirmed` count candidate edges, not unique members. An insufficient bound is unresolved, not a mismatch or permission to relax thresholds. This optional evidence neither repairs the file nor proves complete equivalence or functional fit.

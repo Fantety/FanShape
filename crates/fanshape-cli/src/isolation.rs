@@ -1,4 +1,4 @@
-//! One local duplex pipe passed as a preconnected, inherited handle. The child
+//! Local IPC over preconnected inherited handles. The child
 //! never receives the caller’s stdio. A bounded wait covers both writing and reading.
 use fanshape_core::performance::{self, Metrics};
 use fanshape_core::{
@@ -9,6 +9,11 @@ use fanshape_lang::{Error, Result};
 use fanshape_occt::OcctKernel;
 #[cfg(unix)]
 use std::os::fd::{AsFd, OwnedFd};
+#[cfg(windows)]
+use std::os::windows::{
+    io::{AsHandle, AsRawHandle, FromRawHandle, OwnedHandle},
+    process::CommandExt,
+};
 use std::{
     fs::File,
     io::{self, Read, Write},
@@ -18,59 +23,37 @@ use std::{
     thread,
     time::Duration,
 };
-#[cfg(windows)]
-use std::{
-    fs::OpenOptions,
-    os::windows::{
-        io::{AsHandle, AsRawHandle, FromRawHandle, OwnedHandle},
-        process::CommandExt,
-    },
-};
-#[cfg(windows)]
-use windows_sys::Win32::{
-    Foundation::INVALID_HANDLE_VALUE,
-    Storage::FileSystem::{FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX},
-    System::Pipes::{CreateNamedPipeW, PIPE_REJECT_REMOTE_CLIENTS},
-};
+
+struct Channel {
+    input: File,
+    output: File,
+}
+
 #[cfg(unix)]
-fn channel() -> io::Result<(File, File)> {
+fn channel(command: &mut Command) -> io::Result<Channel> {
     let (a, b) = std::os::unix::net::UnixStream::pair()?;
-    Ok((OwnedFd::from(a).into(), OwnedFd::from(b).into()))
+    let input = File::from(OwnedFd::from(a));
+    command.stdin(OwnedFd::from(b)).stderr(Stdio::null());
+    Ok(Channel {
+        output: input.try_clone()?,
+        input,
+    })
 }
 
 #[cfg(windows)]
-fn channel() -> io::Result<(File, File)> {
-    // Partition launches can coincide even at the clock's finest resolution.
-    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let name = format!(
-        r"\\.\pipe\fanshape-{}-{}-{}",
-        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    );
-    let wide: Vec<_> = name.encode_utf16().chain(Some(0)).collect();
-    // SAFETY: null-terminated live name. File assumes exclusive ownership of the returned handle.
-    let server = unsafe {
-        let h = CreateNamedPipeW(
-            wide.as_ptr(),
-            PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE,
-            PIPE_REJECT_REMOTE_CLIENTS,
-            1,
-            65536,
-            65536,
-            0,
-            std::ptr::null(),
-        );
-        if h == INVALID_HANDLE_VALUE {
-            return Err(io::Error::last_os_error());
-        }
-        File::from_raw_handle(h)
-    };
-    let client = OpenOptions::new().read(true).write(true).open(name)?;
-    Ok((server, client))
+fn channel(command: &mut Command) -> io::Result<Channel> {
+    // A restricted token can create a named-pipe server yet be denied when
+    // opening its client by name. Ask the OS for already paired anonymous
+    // handles. No ACL changes, filesystem IPC, or worker isolation fallback.
+    let (requests, output) = io::pipe()?;
+    let (input, replies) = io::pipe()?;
+    // Reserve the child's private error handle for framed replies. OCCT can
+    // print progress on stdout. A stray diagnostic must fail framing closed.
+    command.stdin(requests).stderr(replies);
+    Ok(Channel {
+        input: OwnedHandle::from(input).into(),
+        output: OwnedHandle::from(output).into(),
+    })
 }
 // A logical message ends with an empty chunk. Sequence numbers are scoped to a
 // message; reject truncated, reordered and over-budget messages before dispatch.
@@ -291,16 +274,23 @@ pub fn worker() -> io::Result<()> {
     let mut pipe = File::from(io::stdin().as_fd().try_clone_to_owned()?);
     #[cfg(windows)]
     let mut pipe = File::from(io::stdin().as_handle().try_clone_to_owned()?);
+    #[cfg(unix)]
+    let mut replies = pipe.try_clone()?;
+    #[cfg(windows)]
+    let mut replies = File::from(io::stderr().as_handle().try_clone_to_owned()?);
     install_task_runner(run_task);
     let job = memory_job();
-    let mut engine = job.as_ref().map_err(fault).and_then(|_| {
-        OcctKernel::new()
-            .and_then(|k| {
-                k.configure_worker_pool()?;
-                Ok(Engine::new(k))
-            })
-            .map_err(fault)
-    });
+    let mut engine = job
+        .as_ref()
+        .map_err(|e| fault(format!("worker memory limit: {e}")))
+        .and_then(|_| {
+            OcctKernel::new()
+                .and_then(|k| {
+                    k.configure_worker_pool()?;
+                    Ok(Engine::new(k))
+                })
+                .map_err(fault)
+        });
     drop(startup);
     while let Ok(req) = read::<Request>(&mut pipe) {
         let timer = performance::span("worker_ms");
@@ -321,7 +311,7 @@ pub fn worker() -> io::Result<()> {
             performance::add("worker_cpu_ms", (end - start).max(0.));
         }
         let peak = performance::enabled().then(peak_rss).flatten();
-        send(&mut pipe, &(result, performance::take(), peak))?;
+        send(&mut replies, &(result, performance::take(), peak))?;
     }
     Ok(())
 }
@@ -350,8 +340,9 @@ struct Process {
 impl Process {
     fn spawn(program: &Path, nested: bool) -> io::Result<Self> {
         let _spawn = performance::span("spawn_ms");
-        let (mut server, client) = channel()?;
         let mut command = Command::new(program);
+        let mut wire = channel(&mut command)
+            .map_err(|e| io::Error::new(e.kind(), format!("worker IPC: {e}")))?;
         #[cfg(windows)]
         command.creation_flags(0x08000000);
         #[cfg(unix)]
@@ -382,18 +373,19 @@ impl Process {
                     .timeout_ms
                     .to_string(),
             )
-            .stdin(Stdio::from(client))
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()?;
+            .spawn()
+            .map_err(|e| io::Error::new(e.kind(), format!("worker launch: {e}")))?;
+        // Do not leave parent copies of the child ends open on disconnect.
+        drop(command);
         let (tx, requests) = mpsc::channel::<Request>();
         let (responses, rx) = mpsc::channel();
         let budget = fanshape_lang::ResourceBudget::current();
         thread::spawn(move || {
             budget.scoped(|| {
                 for req in requests {
-                    let r = send(&mut server, &req)
-                        .and_then(|_| read::<Reply>(&mut server))
+                    let r = send(&mut wire.output, &req)
+                        .and_then(|_| read::<Reply>(&mut wire.input))
                         .map(|(reply, metrics, peak)| {
                             (reply.and_then(|r| req.check_response(r)), metrics, peak)
                         });

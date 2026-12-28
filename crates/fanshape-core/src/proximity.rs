@@ -94,7 +94,7 @@ impl Facts {
     }
 
     /// Reconstruct the classification at the worker boundary, not just a pass flag.
-    fn consistent(&self, a: &ShapeSummary, b: &ShapeSummary) -> bool {
+    pub(crate) fn consistent(&self, a: &ShapeSummary, b: &ShapeSummary) -> bool {
         let apart = disjoint(a, b);
         if apart && self.common_volume != 0. {
             return false;
@@ -118,7 +118,7 @@ impl Facts {
     }
 }
 
-fn disjoint(aa: &ShapeSummary, bb: &ShapeSummary) -> bool {
+pub(crate) fn disjoint(aa: &ShapeSummary, bb: &ShapeSummary) -> bool {
     // Only disjoint bounds can exclude containment without a common-solid check.
     (0..3).any(|i| {
         aa.bbox[0][i] > bb.bbox[1][i] + TOL.length || bb.bbox[0][i] > aa.bbox[1][i] + TOL.length

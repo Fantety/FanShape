@@ -408,6 +408,15 @@ try {
         $sweep.measurement_counts.pass -ne 27 -or $sweep.measurement_counts.measured -ne 18 -or $sweep.measurement_counts.unchecked -ne 0 -or
         $sweep.measurement_counts.violation -ne 0 -or $null -ne $sweep.first_measurement_issue) { throw 'Coupled discrete linkage study failed' }
     Write-Host 'PASS parametric closed linkage, table fusion, solved measurements and coupled drives'
+    $telescope = "$Package/assets/studies/telescoping.iforge"
+    $cases = Invoke-ForgeCheck @('inspect',$telescope,'--query',"@$Package/assets/studies/telescoping-study.json")
+    $issues = Invoke-ForgeCheck @('inspect',$telescope,'--query',"@$Package/assets/studies/telescoping-study.json",'--issues-only')
+    if ($pose.coverage.instances -ne 9 -or $sweep.coverage.moved_from_saved -lt 2 -or
+        !$cases.complete -or $cases.status -ne 'violation' -or $cases.counts.pass -ne 2 -or $cases.counts.violation -ne 2 -or
+        $cases.cases[2].results[2].measured -ne -8 -or $cases.cases[2].results[6].status -ne 'pass' -or
+        $cases.cases[2].measurements[0].value -ne 48 -or $issues.check_count -ne 28 -or $issues.passed -ne 25 -or
+        $issues.cases[3].results[0].id -ne 'rigid:rod') { throw 'Attachment loss or length change escaped discrete verification' }
+    Write-Host 'PASS independent extension, detachment and rigid-definition controls'
     $studies = @(
         @{ page='enclosures/port-study'; name='port-fit'; ids='centered,shifted,relieved'; gaps=@(1,0.25,0.75) },
         @{ page='frc-robotics/gap-study'; name='roller-gap'; ids='nominal,tight,loose'; gaps=@(50,49,51) }

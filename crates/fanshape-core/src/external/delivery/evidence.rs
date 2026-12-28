@@ -134,6 +134,17 @@ pub(super) fn check<K: Kernel>(
             details.push(edge);
         }
     }
+    let attempts = details
+        .iter()
+        .filter(|v| v["material"]["method"] == "conservative_subset");
+    if attempts.clone().next().is_some() {
+        report["evidence"]["subset_attempts"] = json!(attempts.clone().count());
+        report["evidence"]["subset_confirmed"] = json!(
+            attempts
+                .filter(|v| v["material"]["matches"] == true)
+                .count()
+        );
+    }
     report["evidence"]["candidates"] = Json::Array(details);
     match resolve(possible, &confirmed) {
         Ok(owners) => {

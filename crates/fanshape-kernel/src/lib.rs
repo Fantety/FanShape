@@ -589,6 +589,10 @@ pub trait Kernel {
     fn interference_many(&self, _pairs: &[(&Self::Shape, &Self::Shape)]) -> Vec<Option<[f64; 3]>> {
         Vec::new()
     }
+    /// Common volume of conservative subsets, for a sufficient positive test only.
+    fn subset_overlap(&self, _a: &Self::Shape, _b: &Self::Shape) -> Result<(f64, f64)> {
+        Err("subset intersection unavailable".into())
+    }
     fn overlap(&self, a: &Self::Shape, b: &Self::Shape) -> Result<(f64, f64)>;
     fn distance(&self, a: &Self::Shape, b: &Self::Shape) -> Result<f64>;
     fn closest(&self, a: &Self::Shape, b: &Self::Shape) -> Result<Closest>;

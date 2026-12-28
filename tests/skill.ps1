@@ -35,6 +35,7 @@ foreach ($file in 'SKILL.md','agents/openai.yaml','references/core/editing.md','
     'references/engineering/index.md','references/engineering/manufacturing/index.md','references/domains/index.md',
     'references/domains/frc-robotics/index.md','references/domains/enclosures/index.md',
     'references/core/mechanisms.md','assets/studies/paired-linkage.iforge','assets/studies/linkage-motion.json','assets/studies/linkage-pose.json',
+    'assets/studies/telescoping.iforge','assets/studies/telescoping-study.json',
     'assets/studies/port-fit.iforge','assets/studies/roller-gap.iforge',
     'assets/studies/engagement.iforge','assets/studies/engagement-reach.json','assets/studies/engagement-trial.json',
     'assets/studies/service.iforge','assets/studies/service-reach.json','assets/studies/members.json',

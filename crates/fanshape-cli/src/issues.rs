@@ -282,12 +282,21 @@ pub(super) fn project(v: &mut Value) {
         }
         Some("acceptance") => checks(v),
         Some("reach" | "compare") => clearances(v),
-        Some("trial") => {
-            if let Some(rows) = v.get_mut("candidates").and_then(Value::as_array_mut) {
+        Some("trial" | "study") => {
+            let key = if v["mode"] == "study" {
+                "cases"
+            } else {
+                "candidates"
+            };
+            if let Some(rows) = v.get_mut(key).and_then(Value::as_array_mut) {
                 let (mut count, mut passed) = (0, 0);
                 for row in rows {
                     compact_sources(row);
                     checks(row);
+                    if let Some(i) = row.get_mut("interference") {
+                        interference(i, "pairs");
+                    }
+                    filter(row, "measurements", |r| r["status"] != "measured");
                     count += row["check_count"]
                         .as_u64()
                         .or_else(|| row["unchecked"].as_u64())
@@ -328,7 +337,9 @@ pub(super) fn project(v: &mut Value) {
             }
             if let Some(e) = v.get_mut("evidence") {
                 omit(e, "pairs");
-                filter(e, "candidates", |r| r["matches"] != true);
+                filter(e, "candidates", |r| {
+                    r["matches"] != true || r["material"].get("primary_error").is_some()
+                });
             }
         }
         Some("reference" | "node") => filter(v, "members", |row| {

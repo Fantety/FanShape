@@ -57,6 +57,8 @@ pub enum Response {
     Measured {
         build: BuildReport,
         pairs: super::PairReadings,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        study: Option<Box<super::StudyReadings>>,
     },
     Cleared,
     Exported(ExportReport),

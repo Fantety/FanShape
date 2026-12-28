@@ -807,7 +807,7 @@ fn main() -> ExitCode {
         println!("{result}")
     } else if code.is_some() {
         eprintln!("{result:#}")
-    } else if result["mode"] == "trial" {
+    } else if matches!(result["mode"].as_str(), Some("trial" | "study")) {
         println!(
             "{}\nUse --json for each check, warning and diagnostic.",
             text::trial(&result)

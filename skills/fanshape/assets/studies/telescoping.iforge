@@ -1,0 +1,9 @@
+# Extension test stand. Both pieces are fixed-length, the joint moves the rod.
+param extension=18
+param stock_length=50
+part sleeve_part=pipe(10,6,40,z0=0)
+part rod_part=cyl(5,stock_length,z0=0)
+instance sleeve=place(sleeve_part)
+instance rod=place(rod_part,at=(0,0,extension))
+mate anchor=ground(sleeve)
+mate slide=prismatic(sleeve,rod,fa=datum((0,0,0),u=x,v=y,space=part,owner=sleeve_part),fb=datum((0,0,0),u=x,v=y,space=part,owner=rod_part),travel=extension,travel_limit=[0,60])

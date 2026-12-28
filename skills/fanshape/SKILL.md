@@ -16,11 +16,13 @@ Use the local FanShape CLI. Work in a writable project, not inside the installat
 - Recreating a physical object from images? Follow [reconstruction](references/core/reconstruction.md) before modeling. Default to evidence-backed visible detail (LOD 3) unless the requested use calls for simplification. [Compare views](references/core/visual-review.md), correct differences and recheck the result. Do not present inferred internals as observed.
 - For connections, fit or coupled parameters, [verify design intent](references/core/quality.md). Use `inspect` with `kind=trial` to compare parameter sets before saving. A successful build is not evidence of assembly access, function or manufacturability.
 
-- For linkages, slides, synchronized joints or other moving assemblies, start with [mechanism modeling and measurements](references/core/mechanisms.md). Keep design inputs and fixed lengths in the source; solve the joints before adding details. An all-grounded snapshot is not a motion test. Use native queries before writing a second solver, geometry generator or JSON filter.
+- For linkages, slides, synchronized joints or other moving assemblies, start with [mechanism modeling and measurements](references/core/mechanisms.md). Keep design inputs and fixed lengths in the source; solve the joints before adding details. An all-grounded snapshot is not a motion test. Check `coverage` and use `kind=study` with `rigid`, ranged local attachment measurements and `interference:true` across saved parameters. No clash does not imply engagement. Use native queries before writing a second solver, geometry generator or JSON filter.
 
 ## Locate the program
 
 Resolve paths relative to **this SKILL.md**, not the project directory.
+
+**Restricted Windows shells (including dsh workspace-write):** use the manifest path below and run `& $cli --version` and `& $cli doctor --no-update-check --json` directly, without a pipeline, output assignment or redirection. Some hosts deny their own .NET capture pipe before the executable can start. In that case do not use the resolver script, change permissions or disable isolation. Read direct `--issues-only --json` output, pass query files with `--query '@checks.json'`, and use native `--save` / `--out` for files. A CLI error is distinct from shell startup failure; stop if the direct probe is not healthy.
 
 - Repository or catalog installation (`bin/` without a root manifest): select `bin/<platform>/` for `windows-x64`, `linux-x64` (glibc), `macos-arm64` (Apple Silicon) or `macos-x64` (Intel). Use `fanshape` (`fanshape.exe` on Windows) and `manifest.json` in that directory. Keep the adjacent `runtime/` intact.
 - Full offline installation (root `manifest.json`): use `bin/fanshape` (`bin/fanshape.exe` on Windows). In either bundled layout the manifest's `cli` is relative to its own directory. Check platform, path and version. If the matching program, manifest or libraries are missing, repair the installation; do not mix installations.
@@ -88,6 +90,6 @@ Run `fanshape spec --topic NAME` without a model. The installed registry gives t
 | `inspection` | Features, faces, edges, adjacency, sections and `lighten` reports |
 | `reference` | Mixed CAD members and cross-model comparison |
 | `structure` | Repetition, coaxiality, symmetry and local thickness |
-| `validation` | Topology, warnings, distance and interference |
+| `validation` | Topology, warnings, distance, interference, `acceptance`, `trial` and `study` cases |
 | `views` | Camera, clipping, markers, keyframes and scenes |
 | `export` | File checks, material and interfaces |

@@ -143,11 +143,32 @@ impl<B: Backend> Session<B> {
         if sha256.is_some() || member.is_some() {
             return Err(invalid("member and sha256 require an external file"));
         }
+        if let Some(Query::Study {
+            cases,
+            checks,
+            measurements,
+            rigid,
+            interference,
+        }) = query
+        {
+            if lint || part.is_some() {
+                return Err(invalid("study requires the complete active design"));
+            }
+            return self.trial(
+                &cases,
+                &checks,
+                Some(trial::Options {
+                    measurements: &measurements,
+                    rigid: &rigid,
+                    interference,
+                }),
+            );
+        }
         if let Some(Query::Trial { candidates, checks }) = query {
             if lint || part.is_some() {
                 return Err(invalid("trial requires only candidates and shared checks"));
             }
-            return self.trial(&candidates, &checks);
+            return self.trial(&candidates, &checks, None);
         }
         if let Some(Query::Source { name, offset }) = query {
             if lint || part.is_some() {
