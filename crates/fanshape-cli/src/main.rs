@@ -1,3 +1,4 @@
+mod evidence;
 mod isolation;
 mod issues;
 mod obj;
@@ -40,6 +41,8 @@ struct Cli {
     /// With --json, omit passing rows and large geometry tables; retain issues and counts.
     #[arg(long, global = true)]
     issues_only: bool,
+    #[command(flatten)]
+    evidence: evidence::Evidence,
     #[command(subcommand)]
     command: Command,
 }
@@ -77,6 +80,12 @@ enum Command {
         /// Topic from the core index, e.g. sketches, profiles, assembly, motion or inspection.
         #[arg(long, default_value = "core")]
         topic: String,
+        /// Only the registered signatures, e.g. --op box,place,place_array. Repeatable.
+        #[arg(long, value_delimiter = ',', conflicts_with = "topic")]
+        op: Vec<String>,
+        /// Return registered signatures or topic text in a JSON object.
+        #[arg(long)]
+        json: bool,
     },
     /// Build and validate a complete design; optionally change parameters and save outputs.
     Eval(Box<EvalArgs>),
@@ -431,7 +440,7 @@ fn parse_set(s: &str) -> Result<(String, f64), String> {
     }
     Ok((k.into(), n))
 }
-fn run(cmd: Command) -> Result<Option<(Value, bool)>, String> {
+fn run(cmd: Command, evidence: &evidence::Evidence) -> Result<Option<(Value, bool)>, String> {
     let mut session = Session::new(Isolated::default());
     let (r, machine) = match cmd {
         Command::Library { action, json } => (action.run().map_err(|e|e.to_string())?, json),
@@ -477,14 +486,25 @@ fn run(cmd: Command) -> Result<Option<(Value, bool)>, String> {
             };
             (report, json)
         }
-        Command::Spec { topic } => {
-            println!(
-                "{}",
-                spec(&topic).ok_or_else(|| format!(
+        Command::Spec { topic,op,json } => {
+            if !op.is_empty(){
+                let rows=op.iter().map(|name|fanshape_lang::operation_spec(name).ok_or_else(||format!("unknown operation: {name}; run `fanshape spec` for topics"))).collect::<Result<Vec<_>,_>>()?;
+                if !json {
+                    println!("? optional/alternative; | pipeline\n{}",rows.join("\n"));
+                    return Ok(None);
+                }
+                let operations=op.iter().zip(rows).map(|(name,signature)|json!({"name":name,"signature":signature})).collect::<Vec<_>>();
+                (json!({"operations":operations,"legend":"? optional/alternative; | pipeline"}),true)
+            } else {
+                let text=spec(&topic).ok_or_else(|| format!(
                     "unknown spec topic: {topic}; run `fanshape spec` for the core index"
-                ))?
-            );
-            return Ok(None);
+                ))?;
+                if !json {
+                    println!("{text}");
+                    return Ok(None);
+                }
+                (json!({"topic":topic,"text":text}),true)
+            }
         }
         Command::Eval(args) => args.run(&mut session)?,
         Command::Preview {
@@ -515,6 +535,7 @@ fn run(cmd: Command) -> Result<Option<(Value, bool)>, String> {
                 .map_err(|e| {
                     format!("{e}; see `fanshape spec --topic inspection`")
                 })?;
+            evidence.check_query(query.as_ref(), against.is_some())?;
             if let Some(against) = against {
                 let Some(file) = source.filter(|p| {
                     p.extension().is_some_and(|ext| {
@@ -610,7 +631,7 @@ fn run(cmd: Command) -> Result<Option<(Value, bool)>, String> {
                 (
                     session.call(
                         "inspect",
-                        json!({"part":part,"selection":selection,"query":query}),
+                        json!({"part":part,"selection":selection,"query":query,"steps":evidence.steps}),
                     ),
                     json,
                 )
@@ -715,6 +736,9 @@ fn main() -> ExitCode {
                 .into(),
         );
     }
+    if let Err(e) = cli.evidence.validate(&cli.command) {
+        return input_error(e);
+    }
     let budget = match policy(cli.budget.as_deref()) {
         Ok(b) => b,
         Err(e) => return input_error(e),
@@ -748,7 +772,7 @@ fn main() -> ExitCode {
     } else {
         update::start()
     };
-    let mut output = budget.scoped(|| run(cli.command));
+    let mut output = budget.scoped(|| run(cli.command, &cli.evidence));
     if let Some(notice) = check.and_then(|thread| thread.join().ok().flatten()) {
         match &mut output {
             Ok(Some((result, true))) if result.is_object() => {
@@ -790,6 +814,7 @@ fn main() -> ExitCode {
     if result["profile"].is_object() {
         result["profile"]["budget"] = json!(budget);
     }
+    let evidence_exit = cli.evidence.publish(&mut result);
     if cli.issues_only {
         issues::project(&mut result);
     }
@@ -867,6 +892,9 @@ fn main() -> ExitCode {
         }
     } else {
         println!("{result:#}")
+    }
+    if let Some(exit) = evidence_exit {
+        return ExitCode::from(exit);
     }
     ExitCode::from(match code {
         None => 0,

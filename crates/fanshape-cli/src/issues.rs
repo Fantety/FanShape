@@ -308,6 +308,35 @@ pub(super) fn project(v: &mut Value) {
                 }
                 v["check_count"] = json!(count);
                 v["passed"] = json!(passed);
+                if v["receipt"].is_string() {
+                    // Summarize only actual completed scans, not requested or theoretical coverage.
+                    if v["interference_requested"] == true {
+                        let (mut complete, mut pairs, mut pruned, mut exact) = (0, 0, 0, 0);
+                        for r in v[key].as_array().unwrap() {
+                            let scan = &r["interference"];
+                            if scan["complete"] == true
+                                && let (Some(n), Some(a), Some(b)) = (
+                                    scan["pair_count"].as_u64(),
+                                    scan["excluded_by_bounds"].as_u64(),
+                                    scan["candidate_count"].as_u64(),
+                                )
+                            {
+                                complete += 1;
+                                pairs += n;
+                                pruned += a;
+                                exact += b;
+                            }
+                        }
+                        v["completed_scans"] = json!({"cases":complete,"pair_count":pairs,"excluded_by_bounds":pruned,"candidate_count":exact});
+                    }
+                    // Only the durable full receipt permits hiding routine passing poses.
+                    filter(v, key, |r| {
+                        r["status"] != "pass"
+                            || warned(r)
+                            || table_len(&r["interference"]["pairs"]) != 0
+                            || r["interference"]["complete"] == false
+                    });
+                }
             }
         }
         Some("export_check") => {
@@ -370,8 +399,39 @@ pub(super) fn project(v: &mut Value) {
             .iter()
             .filter(|f| f["verified"] == true && f["published"] == true)
             .count();
-        v["check_count"] = json!(n);
-        v["passed"] = json!(passed);
+        if v["mode"] == "study" {
+            v["exchange_count"] = json!(n);
+            v["exchange_passed"] = json!(passed);
+        } else {
+            v["check_count"] = json!(n);
+            v["passed"] = json!(passed);
+        }
+        if v["receipt"].is_string()
+            && let Some(files) = v["exchange_checks"].as_array_mut()
+        {
+            for f in files.iter_mut().filter(|f| {
+                f["published"] == true
+                    && f["verified"] == true
+                    && f.get("member_warnings").is_none()
+                    && !warned(f)
+                    && f.get("error").is_none()
+            }) {
+                if let Some(m) = f.as_object_mut() {
+                    m.retain(|k, _| {
+                        matches!(
+                            k.as_str(),
+                            "case"
+                                | "path"
+                                | "published"
+                                | "verified"
+                                | "verification_scope"
+                                | "status"
+                                | "solids"
+                        )
+                    });
+                }
+            }
+        }
     }
     v["issues_only"] = json!(true);
 }

@@ -230,7 +230,7 @@ impl BuildRequest {
                         });
                     }
                     TrialEvidence::Study(q) => {
-                        let study = Some(Box::new(q.capture(engine, &candidate, &build)));
+                        let study = Some(Box::new(q.capture(engine, &mut candidate, &build)));
                         return Ok(Response::Measured {
                             build,
                             pairs: candidate.measure_pairs(&q.pairs),

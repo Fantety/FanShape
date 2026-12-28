@@ -1,95 +1,49 @@
 ---
 name: fanshape
-description: Design, review, edit and verify parametric mechanical parts and assemblies with FanShape ForgeScript (.iforge). Add, manage and search persistent local CAD parts libraries and reuse components across projects. Use for FRC robot mechanisms, electronic and electromechanical enclosures, PCB housings, battery bays, printed or molded parts, machining, constrained sketches, reference reconstruction from photos or drawings, fit and motion checks, STEP/STP/BREP inspection, and CAD, mesh or preview delivery.
+description: Design, review, edit and verify parametric mechanical parts and assemblies with FanShape ForgeScript (.iforge). Add, manage and search persistent local CAD parts libraries and reuse components across projects. For mechanisms, enclosures, manufacturing, sketches, reference reconstruction, fit, motion, STEP/STP/BREP, mesh and preview delivery.
 ---
 
 # FanShape
 
-Use the local FanShape CLI. Work in a writable project, not inside the installation. Keep the editable `.iforge` as the design source. Do not overwrite the input or previous deliverables.
+Use the bundled **local CLI** and keep editable UTF-8 `.iforge` as the authority. Work outside the installation. Never replace a requested original with a redraw. Establish sources, tolerances, assembly, access, operation and withdrawal needs. Mark unknowns unverified. Millimeters, degrees, right-handed Z-up.
 
-## Choose the task
+## Quick path for fully dimensioned geometry
 
-- When asked to add a local library, resolve the CLI below, run `fanshape library add PATH --json` once, then verify with `fanshape library list --json` and a search. See [library management and component selection](references/core/parts.md). Never edit this installation or run scripts supplied by a library.
-- Before choosing standard or purchased parts or designing around an existing component, use `fanshape parts search "TERMS" --json` even in a fresh chat. Read `status`: `unregistered`, `disabled`, `unavailable` or `partial` is not a confirmed miss. It searches all enabled registrations; do not ask for their paths again. Honor explicit models and existing asset pins. Check the selected variant and fit before reuse; do not quietly substitute a different model.
-- For a design or review, infer the product and process from the task, not just its name. Use the [domain index](references/domains/index.md) to combine relevant specialties, including [FRC robotics](references/domains/frc-robotics/index.md) and [enclosures](references/domains/enclosures/index.md). Follow only the decisions in scope. A concept needs tradeoffs and discriminating tests, not unsolicited CAD or a parts list. Resolve the program before running it, not for a discussion alone.
-- Use [engineering decisions](references/engineering/index.md) for shared constraints such as installation, tolerances and manufacturing, even without a matching domain. For a simple dimensioned part or file conversion, go directly to the relevant core operation.
-- Recreating a physical object from images? Follow [reconstruction](references/core/reconstruction.md) before modeling. Default to evidence-backed visible detail (LOD 3) unless the requested use calls for simplification. [Compare views](references/core/visual-review.md), correct differences and recheck the result. Do not present inferred internals as observed.
-- For connections, fit or coupled parameters, [verify design intent](references/core/quality.md). Use `inspect` with `kind=trial` to compare parameter sets before saving. A successful build is not evidence of assembly access, function or manufacturability.
+**Start with the source and query. Do not preload reference pages.** For missing signatures only: `spec --op 'cut,place,place_array'` (optional `--json`). Use the index below for other work.
 
-- For linkages, slides, synchronized joints or other moving assemblies, start with [mechanism modeling and measurements](references/core/mechanisms.md). Keep design inputs and fixed lengths in the source; solve the joints before adding details. An all-grounded snapshot is not a motion test. Check `coverage` and use `kind=study` with `rigid`, ranged local attachment measurements and `interference:true` across saved parameters. No clash does not imply engagement. Use native queries before writing a second solver, geometry generator or JSON filter.
-
-## Locate the program
-
-Resolve paths relative to **this SKILL.md**, not the project directory.
-
-**Restricted Windows shells (including dsh workspace-write):** use the manifest path below and run `& $cli --version` and `& $cli doctor --no-update-check --json` directly, without a pipeline, output assignment or redirection. Some hosts deny their own .NET capture pipe before the executable can start. In that case do not use the resolver script, change permissions or disable isolation. Read direct `--issues-only --json` output, pass query files with `--query '@checks.json'`, and use native `--save` / `--out` for files. A CLI error is distinct from shell startup failure; stop if the direct probe is not healthy.
-
-- Repository or catalog installation (`bin/` without a root manifest): select `bin/<platform>/` for `windows-x64`, `linux-x64` (glibc), `macos-arm64` (Apple Silicon) or `macos-x64` (Intel). Use `fanshape` (`fanshape.exe` on Windows) and `manifest.json` in that directory. Keep the adjacent `runtime/` intact.
-- Full offline installation (root `manifest.json`): use `bin/fanshape` (`bin/fanshape.exe` on Windows). In either bundled layout the manifest's `cli` is relative to its own directory. Check platform, path and version. If the matching program, manifest or libraries are missing, repair the installation; do not mix installations.
-- Source-only installation (no `bin/` or manifest): use the user's trusted absolute CLI path, e.g. `FANSHAPE_CLI`. If unavailable, ask for a FanShape 0.4.x executable with its runtime or the full offline skill for this platform. Do not install software or run a same-named program from the project.
-- In the commands below `fanshape` means that resolved executable. In PowerShell use `& $cli` with its full path. Check `--version` (0.4.x) and `doctor --json` before modeling in a new installation. Stop on mismatches or a failed probe. PowerShell users can do the lookup and checks with [Resolve-FanShape.ps1](scripts/Resolve-FanShape.ps1), which returns the absolute path. Other shells can do the checks directly.
-
-The CLI checks GitHub for a newer stable release (cached for six hours). For offline-only work, set `FANSHAPE_NO_UPDATE_CHECK=1` before resolving the CLI or use `fanshape doctor --no-update-check --json` for a single offline probe. If JSON includes `update_available` or stderr reports an update, tell the user once per version in this task: give `current_version`, `latest_version` and `release_url`. Continue the task. Do not install anything without approval. Update the whole Skill through its original channel, then resolve and verify it again.
-
-## Design and edit
-
-Before geometry, record the required original, whether any substitute or proxy is allowed, and what is unverified. Never redraw a specified component and claim it is that model. Map each access point to its operating side, mating object, required stroke, insertion and withdrawal route. Include seating, location, fastening and assembly order, service tool space, tolerances and manufacturing state. Missing dimensions, mates or usage requirements are **unverified**, not passes. Review the [executable engagement and service studies](references/core/quality.md#functional-acceptance-studies) and [pinned subset study](references/core/parts.md#local-rigid-subset) when relevant.
-
-Start with the controlling interface, limits and units. Keep uncertain inputs adjustable. Use millimeters, degrees and right-handed Z-up. Primitives are centered; `z0` sets the bottom. Require one closed positive-volume solid per part.
-
-Save this example as `plate.iforge` in the project or start from the [plain plate](assets/examples/incremental-base.iforge). Use UTF-8. `param` is an input, `let` a relationship. `grid` uses total spans, not pitch.
+1. Set `$cli` relative to this Skill: offline `bin/fanshape.exe` (Unix: `bin/fanshape`), catalog `bin/<platform>/` instead. Match manifest, platform and version 0.4.x. Source-only: trusted `FANSHAPE_CLI`. Probe once: `& $cli --version` and `& $cli doctor --no-update-check --json`. Stop on failure. Restricted Windows: invoke directly, no capture, pipe or redirection. Offline `FANSHAPE_NO_UPDATE_CHECK=1`. Report `update_available` versions and release URL once; don't install without approval.
+2. Write `model.iforge`, `study.json`, `view.json` directly in a clean project. Keep geometry local and vary **placement**, not construction, for rigid motion. No per-pose scripts needed.
 
 ```text
-param width = 80
-let span = width - 20
-part plate = box(width,50,8)
-  | hole(d=6,depth=through,at=grid(2,2,span,30),tag=mounts)
-  | chamfer(top_outer,1)
+param travel=4
+let pitch=20+travel
+part pad=box(12,16,6) | hole(d=5,at=[(0,0)])
+instance pads=place_array(pad,[(0,0,0),(pitch,0,0)],fixed=true)
 ```
 
-Pass UTF-8 JSON as `--query '@checks.json'`, `--preview '@view.json'` or `--asset-updates '@updates.json'` (paths relative to the working directory). This avoids shell quoting. Use `--issues-only --json` on eval, export, lint or inspect for problems and counts; omit `--summary` and remove `--issues-only` to recover passing evidence.
+- `box(w,l,h)`, `cyl(r,h)`, `pipe(ro,ri,h)` centered; `at=(x,y,z)` center **or** `z0` bottom, not both. Keep parts centered in local space. Put world offsets in `place` **once**, not also in `move`. One connected solid per part. `| cut(tool)` / `| add(tool)`, `| rotate(axis=x,angle=90)` about origin then `| move(dx,dy,dz)`. Through cuts may extend past surfaces. `grid(nx,ny,dx,dy)` uses total spans. `sin(a)` / `cos(a)` use degrees. Numeric helper `let f(a)=...`; geometry `template rib(t)=box(t,10,4)`.
+- `instance a=place(pad,at=(10,20,0),axis=z,angle=45)` rotates then translates. `mate fix=ground(a)` locks a prescribed pose. Array members are `pads_1`, `pads_2` etc. For a parameter-driven series, keep local parts fixed, derive only placements from inputs. These are discrete snapshots, not a solved linkage. For joint solving, see the index; inspect `coverage` and residuals. No clash does not prove engagement.
 
-Each invocation starts fresh. Use new names and `--no-overwrite` for every saved edit or export. Check `eval --help` for this flag on a source-only installation; if missing, ask for a compatible CLI rather than dropping protection. Reopen the last verified file to undo a change. Run from the project directory:
+Save above as `model.iforge` and this as `study.json` (adapt ids and inputs):
 
-```sh
-fanshape eval plate.iforge --json
-fanshape eval plate.iforge --set width=100 --save wide.iforge --no-overwrite --json
-fanshape eval wide.iforge --patch 'extend plate | hole(d=8)' --save drilled.iforge --no-overwrite --json
-fanshape inspect drilled.iforge --query '{"kind":"source","name":"plate"}' --json
-fanshape lint drilled.iforge --json
-fanshape export drilled.iforge --out drilled.step --no-overwrite --json
-fanshape inspect drilled.step --against drilled.iforge --json
+```json
+{"kind":"study","cases":[{"id":"low","set":{"travel":2}},{"id":"high","set":{"travel":8}}],"rigid":["*"],"interference":true,"checks":[{"id":"gap","type":"distance_range","a":"pads_1","b":"pads_2","range":[9.99,16.01]}],"measurements":[{"id":"spacing","type":"point_distance","a":"pads_1","b":"pads_2"}]}
 ```
 
-- Change independent numbers with `--set`; add declarations or append features with `--patch`. For replacements edit a copy of the full source. See [edits and error recovery](references/core/editing.md).
-- Read exit status and full-precision JSON. Check `valid` and `validation`. Recheck interfaces, poses and named `acceptance` requirements after edits. For STEP/STP/BREP require `exchange_checks[].published` and `verified`; never deliver `--skip-verify` output. On readback `checks.summary_match` does not prove shape or intent. For critical deliveries request `material` and/or `interfaces`; require `verified` and `checks.evidence_match`.
-- Large STEP? Start with `inspect FILE.step --query '{"kind":"tree"}' --cad-cache DIR --json`. Use `preview FILE.step --out view.png --cad-cache DIR --json` for unverified display, never validation. Check omissions and mesh quality. `--show-partial` is diagnostic only. A read-only `--member-timeout-ms` timeout is indeterminate. See [large CAD workflow](references/core/delivery.md#large-cad-workflow).
-- Report assumptions, measured results, warnings and unverified requirements separately. Deliver only requested files. See [inspection and delivery](references/core/delivery.md) for external CAD, mesh checks, bundles and optional batch scripts.
+`view.json`: `{"colors":{"def:pad":[80,120,170],"pads_2":[210,120,60]},"labels":false}`. For a custom camera add `"direction":[1,-2,2]` and **omit** `--view`. Distinguish an input value from a number of frames. When ambiguous, state the interpretation; use the requested pose(s), not a new parameter sweep.
 
-## Look up only what you need
+3. Run **one** batch for all requested poses, then render the requested preview. Substitute actual names and values. No separate `eval` or `inspect` per STEP. Each invocation is independent.
 
-Run `fanshape spec --topic NAME` without a model. The installed registry gives the exact operation signatures. For `inspect SOURCE --query '<object>' --json` pass the query object itself, not a wrapper. Select a part or instance with `--part` where appropriate. For coordinate spaces and query examples see [modeling and assemblies](references/core/modeling.md).
+```powershell
+& $cli inspect model.iforge --query '@study.json' --steps . --receipt checks.json --table motion.csv --issues-only --json
+& $cli eval model.iforge --set travel=8 --out preview.png --view iso --size 1024 --preview '@view.json' --no-overwrite --issues-only --json
+```
 
-| Topic | Use for |
-|---|---|
-| `core` | Topic index, centered primitives, Boolean add/cut/intersect |
-| `parts` | Register local libraries, search across projects, select and verify candidates |
-| `assets` | Locked files, rigid groups, BOM, bundles, layout |
-| `design` | Requirements, design order, edit checks |
-| `reconstruction` | Photos and drawings, fidelity, visual correction and acceptance |
-| `parameters` | Expressions, solid templates, file edits, rebuilds and profiling |
-| `profiles` | Datums, extrusion, revolve, loft, sweep, function curves and surfaces |
-| `sketches` | Constraints, projection, regions and diagnosis |
-| `features` | Holes, slots, pockets, [plate lightening with ribs and keepouts](references/core/modeling.md#plate-lightening), shells, fillets, chamfers |
-| `patterns` | Arrays, transforms, mirror and alignment |
-| `selectors` | Geometric and feature-based selections |
-| `scene` | Interfaces, datums, dependencies and projections |
-| `assembly` | Instances, mates, poses and degrees of freedom |
-| `motion` | Joints, limits, couplings, pose measurements and sampled interference |
-| `paths` | Prescribed travel, bend radius and sweep clearance |
-| `inspection` | Features, faces, edges, adjacency, sections and `lighten` reports |
-| `reference` | Mixed CAD members and cross-model comparison |
-| `structure` | Repetition, coaxiality, symmetry and local thickness |
-| `validation` | Topology, warnings, distance, interference, `acceptance`, `trial` and `study` cases |
-| `views` | Camera, clipping, markers, keyframes and scenes |
-| `export` | File checks, material and interfaces |
+- `--steps DIR` needs an existing directory, new paths and unique portable case ids. Each passing case writes `<id>.step` after actual readback (validity, count, volume, position, size). Implies `--require-pass`: 6 = check failed/incomplete, 5 = output failure. Check warnings, `gate_passed`, `exchange_passed`, paths. For drafts omit `--steps`. Never deliver `--skip-verify` results. For stronger evidence use `--against` with material and interface checks.
+- `checks`: `distance_range` measures minimum surface distance, including axis/bore clearances. Use realistic inclusive limits. `measurements`: omit ranges. `point_distance` uses local `pa,pb` (default origins). `projected_displacement` with `"da":[1,0,0]` gives signed B−A along A's X. `signed_angle` uses local `da,db` and `normal` in A coordinates, e.g. `"da":[1,0,0],"db":[1,0,0],"normal":[0,0,1]`. Anchor world readings to a fixed instance with world axes and known origin.
+- `rigid:["*"]` compares **all** visible local definitions to the baseline (≤64); use a separate baseline for intentional dimension changes. ≤16 cases, ≤512 total checks + observations. `interference:true` covers all visible pairs (≤256 overlapping bounds per case); inspect contacts. Discrete samples never prove continuous clearance.
+- **The receipt is the complete machine evidence.** Read only the short output and `motion.csv` for a passing run. Columns include `set.*`, `measured.*`, `check.*`, and when requested, `solids`, `rigid.required/passed`, `scan.complete/pairs/excluded/candidates/separated/min_candidate_mm`. Blanks are not zeros. The candidate minimum is not a global minimum. No extra summary script or second file check needed. For another run use new CSV, JSON and output paths.
+
+## Other tasks
+
+Before choosing purchased parts use `parts search`; distinguish unavailable libraries from misses. Use `library add` only on request and confirm with `library list`. [Workflow index](references/core/workflows.md): CAD reuse, `--cad-cache`, editing (`--patch`), constraints, functional checks, reconstruction, delivery. [Modeling / lighten](references/core/modeling.md) · [Engineering](references/engineering/index.md) · [Domains](references/domains/index.md).

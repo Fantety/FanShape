@@ -17,6 +17,7 @@ pub struct StudyRequest {
     pub(super) endpoints: BTreeSet<String>,
     pub(super) rigid: BTreeSet<String>,
     pub(super) interference: bool,
+    pub(super) stage: Option<PathBuf>,
 }
 
 type Pose = [[f64; 3]; 3];
@@ -27,6 +28,7 @@ pub struct StudyReadings {
     frames: BTreeMap<String, Option<Pose>>,
     unchanged: BTreeMap<String, Option<bool>>,
     scan: Option<Result<Scan>>,
+    pub(super) exchange: Option<Result<Json>>,
 }
 
 // This bounded full-selection study uses the same conservative bounds test as
@@ -81,7 +83,7 @@ impl StudyRequest {
     pub(super) fn capture<K: Kernel>(
         &self,
         base: &Engine<K>,
-        case: &Engine<K>,
+        case: &mut Engine<K>,
         build: &BuildReport,
     ) -> StudyReadings {
         let frames = self
@@ -118,10 +120,15 @@ impl StudyRequest {
             frames,
             unchanged,
             scan,
+            exchange: self
+                .stage
+                .as_ref()
+                .map(|path| study_step::stage(case, path)),
         }
     }
     pub(super) fn matches(&self, readings: &StudyReadings, build: &BuildReport) -> bool {
-        if !readings.frames.keys().eq(&self.endpoints)
+        if self.stage.is_some() != readings.exchange.is_some()
+            || !readings.frames.keys().eq(&self.endpoints)
             || !readings.unchanged.keys().eq(&self.rigid)
             || !readings.frames.iter().all(|(k, p)| match p {
                 None => build.assembly.is_none() || !build.parts.contains_key(k),
@@ -211,7 +218,11 @@ impl StudyReadings {
             add(
                 json!({"id":"study:interference","type":"no_penetration","status":status,"complete":!unknown}),
             );
-            row["interference"] = json!({"complete":!unknown,"selected":build.parts.len(),"candidate_count":scan.as_ref().ok().map(Vec::len),"pairs":pairs,"scope":"all visible solids; disjoint bounds excluded; contact allowed"});
+            let n = build.parts.len();
+            let total = n * n.saturating_sub(1) / 2;
+            row["interference"] = json!({"complete":!unknown,"selected":n,"pair_count":total,
+                "excluded_by_bounds":scan.as_ref().ok().map(|p|total-p.len()),
+                "candidate_count":scan.as_ref().ok().map(Vec::len),"pairs":pairs,"scope":"all visible solids; disjoint bounds excluded; contact allowed"});
             if let Err(e) = scan {
                 row["interference"]["error"] = json!(e);
             }

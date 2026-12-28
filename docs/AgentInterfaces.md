@@ -27,7 +27,8 @@ CLI 发现更新时通过 JSON 的 `update_available` 或文本模式的 stderr 
 | 局部检查 | 读项目文件、`inspect SOURCE --query`、`lint` |
 | 机构建模与检查 | [模板、双侧闭环和测量](../skills/fanshape/references/core/mechanisms.md)，从 `assembly` 与 `motion` 区分测量、干涉和未检查样本 |
 | 批量验收 | `inspect SOURCE --query` 传 `kind=acceptance`，对保存的候选逐一复查 |
-| 多工况 | `inspect SOURCE --query` 传 `kind=study`，核查工况、连接点、固定构造及全体干涉；`coverage` 核对机构范围 |
+| 多工况 | `inspect SOURCE --query` 传 `kind=study`，核查工况、连接点、固定构造及全体干涉；`coverage` 核对机构范围；`--steps DIR` 逐工况核验后交付 STEP，`--table` 保留每工况实际读数、刚性及干涉覆盖 |
+| 自动化留证 | `--receipt 新文件.json --issues-only --json`，验收、试算、研究或交换核验可用 `--require-pass`，未达标退出 6；见[完整留证](Agent.md#完整留证和批量交付) |
 | 参数试算 | `inspect SOURCE --query` 传 `kind=trial`；选定后从原文件 `--set` 另存 |
 | 纠错与恢复 | 留存原文件，丢弃失败候选，重新打开选定版本 |
 | 交付 | `--no-overwrite` 逐文件保护、`inspect --against` 独立回读摘要，`--query` 可选材料差与接口 |

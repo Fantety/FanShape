@@ -134,7 +134,9 @@ try {
     $topics = @($spec | ForEach-Object { if ($_ -cmatch '^([a-z]+): ') { $Matches[1] } })
     if ('parameters' -cnotin $topics -or 'core' -cnotin $topics) { throw 'Missing CLI topic index' }
     $skill = Get-Content -Raw -Encoding UTF8 -LiteralPath "$Package/SKILL.md"
-    $index = @([regex]::Matches($skill, '(?m)^\| `([a-z]+)` \|') | ForEach-Object { $_.Groups[1].Value })
+    if (!$skill.Contains('](references/core/workflows.md)')) { throw 'Missing path from Skill to spec index' }
+    $indexGuide = Get-Content -Raw -Encoding UTF8 -LiteralPath "$Package/references/core/workflows.md"
+    $index = @([regex]::Matches($indexGuide, '(?m)^\| `([a-z]+)` \|') | ForEach-Object { $_.Groups[1].Value })
     if (($topics -join ',') -cne ($index -join ',')) { throw 'Skill index does not match the installed CLI' }
     foreach ($topic in $topics) {
         $guide = & $exe spec --topic $topic
@@ -161,6 +163,8 @@ try {
     }
     if ($designGuide -notmatch 'topic=reconstruction' -or $replicaGuide -notmatch 'LOD 3' -or
         $replicaGuide -notmatch '--preview' -or $replicaGuide -notmatch '--save trial.iforge') { throw 'Missing reconstruction guide' }
+    $brief = (& $exe spec --op 'box,place_array' --op 'cut') -join "`n"
+    if ($LASTEXITCODE -or !$brief.Contains('box(') -or !$brief.Contains('place_array(') -or !$brief.Contains('| cut(') -or $brief.Length -gt 512) { throw 'Signature lookup failed' }
     $probe = Invoke-ForgeCheck @('doctor')
     if ($probe.update_available -or $probe.platform -cne $manifest.platform -or !$probe.ok -or !$probe.isolated -or $probe.roundtrip.Count -ne 2) { throw 'Missing STEP/BREP readback' }
     if ($probe.parts.status -ne 'unregistered' -or (Invoke-ForgeCheck @('parts','search','missing')).status -ne 'unregistered') { throw 'Empty registry reported as a search miss' }
@@ -408,6 +412,20 @@ try {
         $sweep.measurement_counts.pass -ne 27 -or $sweep.measurement_counts.measured -ne 18 -or $sweep.measurement_counts.unchecked -ne 0 -or
         $sweep.measurement_counts.violation -ne 0 -or $null -ne $sweep.first_measurement_issue) { throw 'Coupled discrete linkage study failed' }
     Write-Host 'PASS parametric closed linkage, table fusion, solved measurements and coupled drives'
+    $example = [regex]::Match($skill, '(?s)```text\s+(.*?)```').Groups[1].Value
+    $studyQuery = [regex]::Match($skill, '(?s)```json\s+(.*?)```').Groups[1].Value
+    if (!$example -or !$studyQuery) { throw 'Missing Skill fast path example' }
+    [IO.File]::WriteAllText((Join-Path $PWD 'pads.iforge'), $example, [Text.Encoding]::UTF8)
+    [IO.File]::WriteAllText((Join-Path $PWD 'pads.json'), $studyQuery, [Text.Encoding]::UTF8)
+    $batch = Invoke-ForgeCheck @('inspect','pads.iforge','--query','@pads.json','--steps','.','--receipt','full-pads.json','--table','pads.csv','--issues-only')
+    $full = Get-Content -Raw -Encoding UTF8 -LiteralPath 'full-pads.json' | ConvertFrom-Json
+    $table = @(Import-Csv -Encoding UTF8 -LiteralPath 'pads.csv')
+    if (!$batch.gate_passed -or $batch.exchange_passed -ne 2 -or $batch.completed_scans.pair_count -ne 2 -or
+        $batch.omitted.cases -ne 2 -or $full.cases.Count -ne 2 -or $full.cases[0].measurements[0].value -ne 22 -or
+        $table[0].'rigid.required' -ne '2' -or $table[0].'rigid.passed' -ne '2' -or $table[0].'scan.pairs' -ne '1' -or
+        $table[0].'scan.complete' -ne 'true' -or $table[0].'scan.min_candidate_mm' -ne '' -or
+        $table.Count -ne 2 -or $table[1].'check.gap' -ne '16.0' -or !(Test-Path low.step) -or !(Test-Path high.step)) { throw 'Batch evidence mismatch' }
+    Write-Host 'PASS Skill example: gated STEP series, full receipt, observations and measured checks'
     $telescope = "$Package/assets/studies/telescoping.iforge"
     $cases = Invoke-ForgeCheck @('inspect',$telescope,'--query',"@$Package/assets/studies/telescoping-study.json")
     $issues = Invoke-ForgeCheck @('inspect',$telescope,'--query',"@$Package/assets/studies/telescoping-study.json",'--issues-only')

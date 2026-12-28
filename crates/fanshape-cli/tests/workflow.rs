@@ -109,6 +109,7 @@ impl TestSession {
     }
 }
 const SKILL: &str = include_str!("../../../skills/fanshape/SKILL.md");
+const WORKFLOWS: &str = include_str!("../../../skills/fanshape/references/core/workflows.md");
 const MODELING: &str = include_str!("../../../skills/fanshape/references/core/modeling.md");
 
 #[test]
@@ -132,7 +133,8 @@ fn discover_cli_guides_before_loading_a_design() {
         assert!(!summary.is_empty() && help.contains(summary), "{detail}");
     }
     let index = cli(&["spec"]);
-    let topics: Vec<_> = SKILL
+    assert!(SKILL.contains("](references/core/workflows.md)"));
+    let topics: Vec<_> = WORKFLOWS
         .lines()
         .filter_map(|l| {
             l.strip_prefix("| `")?
@@ -176,10 +178,90 @@ fn skill_cli(cwd: &Path, args: &[&str]) -> Json {
 }
 
 #[test]
+fn skill_fast_path_matches_full_evidence_and_signature_registry() {
+    let dir = tempfile::tempdir().unwrap();
+    for (lang, path) in [("text", "model.iforge"), ("json", "study.json")] {
+        let block = SKILL
+            .split_once(&format!("```{lang}"))
+            .unwrap()
+            .1
+            .split_once("```")
+            .unwrap()
+            .0
+            .trim();
+        fs::write(dir.path().join(path), block).unwrap();
+    }
+    let v = agent::run(
+        dir.path(),
+        &[
+            "inspect",
+            "model.iforge",
+            "--query",
+            "@study.json",
+            "--steps",
+            ".",
+            "--receipt",
+            "checks.json",
+            "--table",
+            "motion.csv",
+            "--issues-only",
+        ],
+        0,
+    );
+    assert_eq!(v["gate_passed"], true);
+    assert_eq!(
+        v["completed_scans"],
+        json!({"cases":2,"pair_count":2,"excluded_by_bounds":2,"candidate_count":0})
+    );
+    assert_eq!(v["exchange_passed"], 2);
+    assert!(dir.path().join("high.step").is_file());
+    let full: Json =
+        serde_json::from_slice(&fs::read(dir.path().join("checks.json")).unwrap()).unwrap();
+    assert_eq!(full["cases"][1]["measurements"][0]["value"], 28.0);
+    let brief = cli_command()
+        .args(["spec", "--op", "box,cut", "--op", "place_array"])
+        .output()
+        .unwrap();
+    let text = String::from_utf8(brief.stdout).unwrap();
+    assert!(brief.status.success() && text.lines().count() == 4);
+    assert!(text.contains("| cut(") && text.contains("place_array("));
+    let structured = agent::run(
+        dir.path(),
+        &["spec", "--op", "box,cut", "--op", "place_array"],
+        0,
+    );
+    assert_eq!(structured["operations"][1]["name"], "cut");
+    assert_eq!(
+        structured["operations"][1]["signature"],
+        text.lines().nth(2).unwrap()
+    );
+    let topic = agent::run(dir.path(), &["spec", "--topic", "core"], 0);
+    assert_eq!(topic["text"], fanshape_lang::spec("core").unwrap());
+    assert_eq!(
+        agent::run(dir.path(), &["spec", "--op", "box,missing"], 2)["error"]["code"],
+        "E_TYPE"
+    );
+    let table = fs::read_to_string(dir.path().join("motion.csv")).unwrap();
+    assert!(table.contains(",solids,rigid.required,rigid.passed,scan.complete,scan.pairs,scan.excluded,scan.candidates,scan.separated,scan.min_candidate_mm"));
+    assert!(
+        table
+            .lines()
+            .nth(1)
+            .unwrap()
+            .ends_with(",2,2,2,true,1,1,0,0,")
+    );
+    let bad = cli_command()
+        .args(["spec", "--op", "box,missing"])
+        .output()
+        .unwrap();
+    assert!(!bad.status.success() && bad.stdout.is_empty());
+}
+
+#[test]
 fn skill_examples_build_edit_check_and_export() {
     let dir = tempfile::tempdir().unwrap();
     let block = |lang: &str| {
-        SKILL
+        WORKFLOWS
             .split_once(&format!("```{lang}"))
             .unwrap()
             .1

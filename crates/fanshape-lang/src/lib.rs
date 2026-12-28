@@ -14,7 +14,7 @@ mod registry;
 mod schedule;
 mod template;
 use parser::{Def, Expr, Kind};
-pub use registry::spec;
+pub use registry::{operation_spec, spec};
 pub use schedule::{Declaration, Reference, SourceGraph};
 use serde::{Deserialize, Serialize};
 use std::{

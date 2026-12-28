@@ -659,6 +659,21 @@ fanshape inspect changed.brep --against changed.iforge --query '{"kind":"export"
 
 PowerShell 建议把 JSON 保存为 UTF-8 文件，写成 `--query '@checks.json'`、`--preview '@view.json'`、`--asset-updates '@updates.json'`。按命令工作目录解析，支持带空格及中文路径，保留内联形式。文本输入允许开头的 UTF-8 BOM；摘要仍覆盖原始字节。语法错误和重复键会被拒绝。
 
+### 完整留证和批量交付
+
+只查相关注册签名：`fanshape spec --op box,cyl,cut,place_array`，可重复传 `--op`。需要参数含义时再按 `topic` 阅读。两种模式均可加 `--json`：前者返回有序 `operations`（`name`、`signature`）和 `legend`，后者返回 `topic` 和 `text`。未知操作仍整批报错。
+
+参照 [Skill 内可执行的双垫块示例](../skills/fanshape/SKILL.md)，在可写目录保存 `model.iforge` 和 `study.json` 后运行：
+
+```powershell
+fanshape inspect model.iforge --query '@study.json' --steps . --receipt evidence.json --table motion.csv --issues-only --json
+```
+
+- `eval/export/lint/inspect --json --receipt 新文件.json` 保存终端精简前的完整回执，包括运行中构建错误和部分发布失败。不能与 `--summary` 同用。CLI 选项或 JSON 输入解析失败时没有构建回执。`--table 新文件.csv` 仅用于 `study`，按原顺序每工况一行，`case,status` 后接 `set.` 输入、`measured.` 观测及 `check.` 显式检查读数（精度与 JSON 一致，单位见回执）。构建失败或未决读数留空，不补零。启用刚性或全对扫描时追加 `solids`；刚性追加 `rigid.required`（与 JSON `rigid_requested` 相同）、`rigid.passed`，缺少决策时通过数为空。扫描追加 `scan.complete/pairs/excluded/candidates/separated/min_candidate_mm`（各列均以 `scan.` 开头），未完整扫描不报告分离数及最小值。最小值仅限实际检查的候选对，没有候选时留空；它不是全体实体间的最小间隙。`complete` 表示完成，不代表无违反，须检查 `status` 及交付回执。可能被表格程序当公式的工况名在 CSV 加前导单引号，JSON 保留原文。两种文件在同目录暂存后以禁止覆盖方式发布；预检拒绝已存在的文件。运行中写入失败退出 5，查 `evidence_failures`，不撤销独立成功文件。
+- `inspect --require-pass --json` 只适用 `acceptance/trial/study/export` 和 `--against`。负面、未决、未查或不完整报告保留证据、`gate_passed:false` 并退出 6。已有工具错误仍按原错误码处理。不加此标志、也不加 `--steps` 时沿用原报告语义。
+- `study` 的 `"rigid":["*"]` 展开为基线全部可见实体，不与单件名混用，不提高原预算。`--steps 已有目录` 仅适用于 `study`，隐含 `--require-pass`。每个工况从同一基线冷构建一次，测量和临时 STEP 来自同一工况；独立回读实际暂存文件、对照工况摘要，发布前复核哈希与实体数。目标为 `<id>.step`，只接受 ASCII 字母、数字、下划线、连字符，忽略大小写不得重名，不得使用设备名。任何目标已存在时预检拒绝。违反要求、未决、未构建的工况不发布（`withheld`）；其余工况独立成功。汇总同时检查 `published` 与 `verified`。这不是材料差、接口验收或连续运动证明。
+- 同时使用 `--receipt` 和 `--issues-only`，终端略过没有告警或待查接触的通过行；`completed_scans` 只汇总已完成干涉扫描的实体对数、包围盒排除数和候选实测数。`check_count/passed` 计工况要求，`exchange_count/exchange_passed` 另计交换文件，完整证据查回执。
+
 `eval`、`export`、`lint`、`inspect` 支持 `--issues-only --json`（不与 `--summary` 同用）：保留核验状态、警告、错误、违反及未决，省去成功要求和几何大表，`omitted` 记录数量。`reach/compare` 只省略明确达到间隙要求的对象对；保留未决帧及 `continuous_verified:false`。`check_count/passed` 在验收或试算时计要求，在运动检查时计对象对，在交付核验时计请求的检查阶段，在多文件导出时计精确交换目标（已验证并发布才计通过）。未知查询不会猜测性过滤。要获得通过证据，去掉此选项。输出精简不减少计算，也不改变退出码。
 
 - `scene` 省略对象、语义锚点和基准大表；显式要求 `interference:true` 时以 `interference.pair_counts` 统计分页前实际检查的候选对。`scene` 和 `motion` 仅将 `separated` 计作通过，保留接触、穿透、不确定、错误、未检查与求解失败。`closest_separated` 给出实际测得分离的候选对中距离最小的一对，运动还标出采样索引；没有此字段不是零间隙，也不能把候选对最小值当作全局下界。运动省略位姿和正常帧，测量统计与干涉对计数分开；检查 `measurement_summary`、`first_measurement_issue` 和剩余自由度。
@@ -672,7 +687,7 @@ fanshape inspect examples\plate.iforge --query '{"kind":"section","axis":"z","of
 fanshape export examples\flange.iforge --out flange.stp --out flange.png --view top --size 512 --json
 ```
 
-每次 CLI 调用独立。退出码 0 表示成功，2 表示输入、解析、类型或依赖错误，3 表示建模或几何检查失败，4 表示内核或通信故障，5 表示至少一项导出失败。单次请求最多 16 个输出，预览分辨率 128 至 2048，默认 1024。
+每次 CLI 调用独立。退出码 0 表示成功，2 表示输入、解析、类型或依赖错误，3 表示建模或几何检查失败，4 表示内核或通信故障，5 表示至少一项导出或证据写入失败，6 表示显式验收门槛未达到。单次请求最多 16 个输出，预览分辨率 128 至 2048，默认 1024。
 
 ## 装配规模与资源预算
 
@@ -788,4 +803,4 @@ fanshape inspect examples/bound_interfaces.iforge --query '{"kind":"dependencies
 
 ### 受限 Windows 终端中的启动诊断
 
-对使用只写工作区策略的终端，先按安装包 `manifest.json` 取得受信任的 `$cli`，直接执行 `& $cli --version` 与 `& $cli doctor --no-update-check --json`，核对版本、`ok` 和 `isolated`。如终端在捕获输出时报 `pipe\LOCAL\dotnet_...` 拒绝访问，不要用变量接收原生命令输出、管道或重定向；直接查看 `--issues-only --json`，文件输入走 `@`、输出走 `--out` 和 `--save`。这与 CLI 自身返回 `E_KERNEL` 不同。Windows 几何进程通信使用预连接匿名管道，不更改 ACL，不关闭隔离或内存限制。直接探测仍失败时停止并保留错误。
+对使用只写工作区策略的终端，先按安装包 `manifest.json` 取得受信任的 `$cli`，直接执行 `& $cli --version` 与 `& $cli doctor --no-update-check --json`，核对版本、`ok` 和 `isolated`。如终端在捕获输出时报 `pipe\LOCAL\dotnet_...` 拒绝访问，不要用变量接收原生命令输出、管道或重定向；直接使用 `--receipt 新文件.json --issues-only --json` 留证，文件输入走 `@`、输出走 `--out` 和 `--save`。这与 CLI 自身返回 `E_KERNEL` 不同。Windows 几何进程通信使用预连接匿名管道，不更改 ACL，不关闭隔离或内存限制。直接探测仍失败时停止并保留错误。

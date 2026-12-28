@@ -2,6 +2,12 @@
 
 Use this workflow for closed chains, grippers, adjustable jigs, steering, folding mechanisms and synchronized stages. Keep the original design. Resolve the executable as described in [the entry guide](../../SKILL.md); the commands below use that executable as `fanshape`.
 
+## Deliver a series in one run
+
+For a complete small example start with [the two-pad study](../../SKILL.md). In a clean project run `fanshape inspect model.iforge --query '@study.json' --steps . --receipt checks.json --table motion.csv --issues-only --json`. For diagnosis omit `--steps` until ready to publish. The CLI rebuilds each case independently from the one base, measures it, and writes its STEP from that same candidate. It reads the actual bytes back, not a mesh or the base. No change to the saved input. `--steps` implies `--require-pass`. Use new file names and an existing output directory. IDs become `<id>.step` (ASCII letters, digits, hyphen and underscore, case-insensitively unique, no Windows device names). An existing target fails preflight. A failed or incomplete case is withheld; passing cases can still publish. Check `exchange_checks[].published` as well as `verified`. A verified summary is not material equivalence.
+
+`"rigid":["*"]` expands to all visible solids, with the same 64-member and 512-decision budgets. Split studies when necessary; state the combined coverage. `check_count`/`passed` count decisions, `exchange_count`/`exchange_passed` count STEP targets. With a new receipt, the issues view suppresses uneventful cases; `completed_scans` sums pair counts **only for complete interference scans**. A failed scan must still be investigated. `--require-pass` also works with `trial`, `acceptance` and `export` checks. Exit 6 is a negative or incomplete report, not a parser error. Exit 5 means a file failed; inspect the receipt, `failures` and `evidence_failures` and retry only missing outputs in a fresh location. A gate is not a tolerance or a solver constraint.
+
 ## Separate design inputs from solved outputs
 
 1. Identify the reference body, rigid members, pivots, interface frames, independent adjustments, locked coordinates and stops. Preserve real source parts and the requested configuration. If a dimension or mating component is missing, label the corresponding check **unverified**. A reduced linkage can test an idea, not certify a supplied assembly.
@@ -36,14 +42,14 @@ Copy [telescoping.iforge](../../assets/studies/telescoping.iforge) and [telescop
 
 ```powershell
 fanshape inspect telescoping.iforge --query '@telescoping-study.json' --json
-fanshape inspect telescoping.iforge --query '@telescoping-study.json' --issues-only --json
+fanshape inspect telescoping.iforge --query '@telescoping-study.json' --receipt evidence.json --table samples.csv --require-pass --issues-only --json
 ```
 
-Expect two passes and **two deliberate violations**: a separated rod has negative insertion despite zero penetration; lengthening the stock fails `rigid:rod` despite correct clearance. Use independent `cases` with `id` and nonempty numeric `set`. Keep a fixed local vector from the original member origin to each joint; transform it once by the solved world pose. Do not subtract a moving world point from a reference point. Verify both ends of each member, including off-axis and asymmetric cases. Use `axis_offset` (`pa`, `da` in A for the axis, `pb` in B for the test point) **and** `axis_angle` to check coaxiality. A concentric but withdrawn pin still needs an axial insertion check. Validate the actual bore and pin surfaces; a declared marker is not geometry.
+The second command deliberately exits **6** and still writes both new files. The CSV keeps failed cases and leaves missing values empty; `set.` columns are inputs, `measured.` columns are observations and `check.` columns are numeric readings behind explicit checks, in mm or degrees as indicated by the JSON. No prior file is replaced. Expect two passes and **two deliberate violations**: a separated rod has negative insertion despite zero penetration; lengthening the stock fails `rigid:rod` despite correct clearance. Use independent `cases` with `id` and nonempty numeric `set`. Keep a fixed local vector from the original member origin to each joint; transform it once by the solved world pose. Do not subtract a moving world point from a reference point. Verify both ends of each member, including off-axis and asymmetric cases. Use `axis_offset` (`pa`, `da` in A for the axis, `pb` in B for the test point) **and** `axis_angle` to check coaxiality. A concentric but withdrawn pin still needs an axial insertion check. Validate the actual bore and pin surfaces; a declared marker is not geometry.
 
 `coverage` describes the entire top-level constraint graph even on a paged assembly. Compare `independently_grounded_instances`, `constraint_components`, `joint_count` and `largest_linked_component` against design intent. In `motion` distinguish membership in drive components from actual changes (`moved_from_saved` over solved samples, up to 32 names in `moved_sample`). A shared base can connect unrelated drives. Neither graph membership nor a small residual proves function.
 
-Use full JSON for tables, including `compiled_source_sha256` (compiled text only), actual parameter values and failed rows. Take values and signs from the same run, not a hand-entered chart. A missing observation, failed build or unknown pair is not a pass. Recheck the actual exported files separately.
+Use the native CSV for measurements and per-pose coverage. It reports solids, required/passing rigid definitions and requested scan coverage. Blank means no reading; the smallest measured candidate distance is not a global minimum. The complete JSON has `compiled_source_sha256` (compiled text only), actual parameter values and failed rows. Take values and signs from the same run, not a hand-entered chart. A missing observation, failed build or unknown pair is not a pass. When using `--steps`, readback is built in. For separately exported files verify the actual files.
 
 ## Avoid repetitive script generation
 

@@ -380,3 +380,190 @@ fn worker_channel_streams_large_requests_and_receipts_without_host_pipes() {
     assert_eq!(r["part_count"], 600, "{r}");
     assert_eq!(r["valid"], true);
 }
+
+#[test]
+fn native_study_evidence_preserves_failures_and_never_clobbers() {
+    let t = tempfile::tempdir().unwrap();
+    let dir = t.path();
+    let model = "param t=2\npart pin=cyl(1,5)\ninstance a=place(pin)\ninstance b=place(pin,at=(t,0,0))\nmate ga=ground(a)\nmate gb=ground(b)";
+    fs::write(dir.join("a.iforge"), model).unwrap();
+    let mut q = json!({"kind":"study","cases":[{"id":"a,b","set":{"t":4}},{"id":"=bad","set":{"t":1}},{"id":"err","set":{"unknown":1}}],"rigid":["a","b"],"interference":true,"measurements":[{"id":"span","a":"a","b":"b","type":"point_distance"}]});
+    let invoke = |args: &[&str]| {
+        let o = cli_command()
+            .current_dir(dir)
+            .args([
+                "inspect",
+                "a.iforge",
+                "--json",
+                "--issues-only",
+                "--require-pass",
+                "--query",
+                "@q.json",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        (
+            o.status.code().unwrap(),
+            serde_json::from_slice::<Json>(&o.stdout).unwrap(),
+        )
+    };
+    fs::write(dir.join("q.json"), q.to_string()).unwrap();
+    let (code, result) = invoke(&["--receipt", "完整 记录.json", "--table", "case.csv"]);
+    assert_eq!(code, 6, "{result}");
+    assert_eq!(result["gate_passed"], false);
+    assert_eq!(result["omitted"]["cases"], 1);
+    let read = || fs::read(dir.join("完整 记录.json")).unwrap();
+    let original = read();
+    let all: Json = serde_json::from_slice(&original).unwrap();
+    assert!(all.get("issues_only").is_none());
+    assert_eq!(all["cases"][0]["measurements"][0]["value"], 4.0);
+    assert_eq!(all["cases"][1]["status"], "violation");
+    assert_eq!(all["cases"][2]["status"], "build_failed");
+    let csv = fs::read_to_string(dir.join("case.csv")).unwrap();
+    assert_eq!(
+        csv,
+        concat!(
+            "case,status,set.t,set.unknown,measured.span,solids,rigid.required,rigid.passed,",
+            "scan.complete,scan.pairs,scan.excluded,scan.candidates,scan.separated,scan.min_candidate_mm\r\n",
+            "\"a,b\",pass,4.0,,4.0,2,2,2,true,1,1,0,0,\r\n",
+            "'=bad,violation,1.0,,1.0,2,2,2,true,1,0,1,0,0\r\n",
+            "err,build_failed,,1.0,,,2,,,,,,,\r\n"
+        )
+    );
+    assert_eq!(invoke(&["--receipt", "完整 记录.json"]).0, 2);
+    assert_eq!(invoke(&["--receipt", "q.json"]).0, 2);
+    assert_eq!(invoke(&["--table", "case.csv"]).0, 2);
+    assert_eq!(read(), original);
+    q["cases"].as_array_mut().unwrap().truncate(1);
+    fs::write(dir.join("q.json"), q.to_string()).unwrap();
+    assert_eq!(invoke(&[]).0, 0);
+    fs::write(dir.join("q.json"), r#"{"kind":"assembly"}"#).unwrap();
+    assert_eq!(invoke(&[]).0, 2);
+}
+
+#[test]
+fn delivery_errors_are_kept_in_the_unfiltered_receipt() {
+    let t = tempfile::tempdir().unwrap();
+    let o = cli_command()
+        .current_dir(t.path())
+        .args([
+            "eval",
+            "--code",
+            "part p=box(4,2,3)",
+            "--out",
+            "ok.step",
+            "--out",
+            "absent/b.step",
+            "--receipt",
+            "full.json",
+            "--issues-only",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(5));
+    let v: Json = serde_json::from_slice(&fs::read(t.path().join("full.json")).unwrap()).unwrap();
+    assert_eq!(v["error"]["code"], "E_EXPORT");
+    assert_eq!(v["exchange_checks"][0]["verified"], true);
+    assert_eq!(v["parts"]["p"]["solids"], 1);
+    assert_eq!(v["failures"][0]["path"], "absent/b.step");
+}
+
+#[test]
+fn study_steps_use_each_case_not_the_baseline_and_withhold_failed_cases() {
+    let t = tempfile::tempdir().unwrap();
+    let dir = t.path();
+    fs::write(
+        dir.join("lift.iforge"),
+        "param h=9\npart p=box(2,2,2)\ninstance pair=place_array(p,[(0,0,0),(0,0,h)],fixed=true)",
+    )
+    .unwrap();
+    let query = json!({"kind":"study","rigid":["*"],"checks":[{"type":"distance_range","id":"gap","a":"pair_1","b":"pair_2","range":[0.99,6.01]}],"cases":[{"id":"lo","set":{"h":3}},{"id":"hi","set":{"h":8}},{"id":"fail","set":{"h":10}}],"interference":true});
+    let check = |q: &Json, args: &[&str], code: i32| {
+        fs::write(dir.join("q.json"), q.to_string()).unwrap();
+        let mut cmd = vec![
+            "inspect",
+            "lift.iforge",
+            "--query",
+            "@q.json",
+            "--steps",
+            ".",
+        ];
+        cmd.extend_from_slice(args);
+        run(dir, &cmd, code)
+    };
+    let v = check(
+        &query,
+        &[
+            "--receipt",
+            "details.json",
+            "--table",
+            "case.csv",
+            "--issues-only",
+        ],
+        6,
+    );
+    assert_eq!(v["exchange_passed"], 2);
+    assert_eq!(v["check_count"], 12);
+    assert_eq!(v["passed"], 11);
+    assert_eq!(v["exchange_checks"][2]["withheld"], true);
+    assert!(!dir.join("fail.step").exists());
+    for (name, h) in [("lo", 3), ("hi", 8)] {
+        let pose = format!("{name}.iforge");
+        run(
+            dir,
+            &[
+                "eval",
+                "lift.iforge",
+                "--set",
+                &format!("h={h}"),
+                "--save",
+                &pose,
+            ],
+            0,
+        );
+        let f = format!("{name}.step");
+        run(
+            dir,
+            &["inspect", &f, "--against", &pose, "--require-pass"],
+            0,
+        );
+        run(
+            dir,
+            &["inspect", &f, "--against", "lift.iforge", "--require-pass"],
+            6,
+        );
+    }
+    let table = fs::read_to_string(dir.join("case.csv")).unwrap();
+    assert!(
+        table.contains("check.gap")
+            && table.contains("lo,pass,3.0,1.0")
+            && table.contains("fail,violation,10.0,8.0"),
+        "{table}"
+    );
+    let original = fs::read(dir.join("lo.step")).unwrap();
+    assert!(
+        check(&query, &[], 2)["error"]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("refuses to replace")
+    );
+    assert_eq!(fs::read(dir.join("lo.step")).unwrap(), original);
+    for name in ["../bad", "NUL", "test.foo", "a:b"] {
+        let mut q = query.clone();
+        q["cases"][0]["id"] = json!(name);
+        assert!(
+            check(&q, &[], 2)["error"]["reason"]
+                .as_str()
+                .unwrap()
+                .contains("portable")
+        );
+    }
+    assert!(
+        !fs::read_dir(dir)
+            .unwrap()
+            .flatten()
+            .any(|e| e.file_name().to_string_lossy().starts_with(".ifg-"))
+    );
+}

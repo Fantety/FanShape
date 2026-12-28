@@ -480,6 +480,34 @@ pub(super) fn lookup(name: &str) -> Option<&'static Operation> {
 
 mod topics;
 
+fn signature(op: &Operation) -> String {
+    let fields = op
+        .params
+        .iter()
+        .map(|p| {
+            if p.presence == Presence::Required {
+                p.name.to_owned()
+            } else {
+                format!("{}?", p.name)
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    let prefix = if op.pipe() { "| " } else { "" };
+    format!("{prefix}{}({fields})", op.name)
+}
+
+/// A narrow lookup for tooling that already knows which operations it needs.
+pub fn operation_spec(name: &str) -> Option<String> {
+    let op = lookup(name)?;
+    let choices = op.alternatives();
+    let mut line = format!("{} -> {:?} [topic={}]", signature(op), op.output, op.topic);
+    if !choices.is_empty() {
+        line.push_str(&format!("; requires exactly one of {choices}"));
+    }
+    Some(line)
+}
+
 pub fn spec(topic: &str) -> Option<String> {
     let mut text = topics::guide(topic)?;
     let operations = OPS.iter().filter(|op| op.topic == topic);
@@ -491,20 +519,8 @@ pub fn spec(topic: &str) -> Option<String> {
         }
     }
     for op in operations {
-        let fields = op
-            .params
-            .iter()
-            .map(|p| {
-                if p.presence == Presence::Required {
-                    p.name.to_owned()
-                } else {
-                    format!("{}?", p.name)
-                }
-            })
-            .collect::<Vec<_>>()
-            .join(",");
-        let prefix = if op.pipe() { "| " } else { "" };
-        text.push_str(&format!("\n{prefix}{}({fields})", op.name));
+        text.push('\n');
+        text.push_str(&signature(op));
     }
     Some(text)
 }
@@ -536,6 +552,12 @@ mod tests {
         let index = spec("core").unwrap();
         for op in OPS {
             assert!(names.insert(op.name), "{}", op.name);
+            let brief = operation_spec(op.name).unwrap();
+            assert!(
+                brief.starts_with(&signature(op))
+                    && spec(op.topic).unwrap().lines().any(|l| l == signature(op))
+            );
+
             let mut fields = BTreeSet::new();
             for p in op.params {
                 assert!(fields.insert(p.name), "{}.{}", op.name, p.name);

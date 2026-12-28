@@ -50,7 +50,7 @@ pub(super) fn target_key(path: &Path) -> PathBuf {
     key
 }
 
-pub(super) fn validate_targets(
+pub fn validate_targets(
     paths: &[PathBuf],
     cache: Option<&Path>,
     bundle: Option<&Path>,
@@ -398,7 +398,7 @@ impl<B: Backend> Session<B> {
             } else {
                 // Same committed design and selection, but a fresh transfer of the staged bytes.
                 // Never substitute a cached reference, build receipt or mesh for file evidence.
-                let check = self.check_exchange(&tmp, a, digest.as_deref());
+                let check = check_exchange(&mut self.backend, &tmp, a, digest.as_deref());
                 *row = match check {
                     Ok(report) => report,
                     Err(e) => {
@@ -424,67 +424,76 @@ impl<B: Backend> Session<B> {
         );
         Ok(mesh)
     }
-    fn check_exchange(&mut self, tmp: &Path, a: &Options, digest: Option<&str>) -> Result<Json> {
-        let digest = digest
-            .ok_or_else(|| export_error("cannot pin staged file within the readback budget"))?;
-        let query = crate::Query::Export(crate::ExportCheck {
-            compare: Some(crate::ExportComparison {
-                part: a.part.clone(),
-                selection: (!a.selection.is_empty()).then(|| a.selection.clone()),
-            }),
-            offset: None,
-            limit: None,
-            format: None,
-            material: false,
-            interfaces: None,
-        });
-        let mut report = self
-            .backend
-            .request(Request::External {
-                path: tmp.to_owned(),
-                sha256: Some(digest.into()),
-                member: None,
-                member_timeout_ms: None,
-                query: Some(query),
-            })?
-            .report()?;
-        if report["mode"] != "export_check"
-            || report["asset"]["sha256"] != digest
-            || !matches!(
-                report["status"].as_str(),
-                Some("verified" | "failed" | "warning" | "unchecked")
-            )
-            || (report["verified"] == true) != (report["status"] == "verified")
-            || (report["verified"] == true
-                && (report["verification_scope"] != "summary"
-                    || report["comparison"]["matches"] != true
-                    || report["solids"].as_u64().is_none_or(|n| n == 0)
-                    || report["solids"] != report["occurrences"]
-                    || report["solids"] != report["comparison"]["expected_solids"]
-                    || report.get("failures").is_some()
-                    || ["file_read", "transfer", "exact_geometry", "summary_match"]
-                        .iter()
-                        .any(|k| report["checks"][*k] != true)))
-        {
-            return Err(export_error("inconsistent exchange verification receipt"));
+}
+pub(super) fn check_exchange(
+    backend: &mut impl Backend,
+    tmp: &Path,
+    a: &Options,
+    digest: Option<&str>,
+) -> Result<Json> {
+    let digest =
+        digest.ok_or_else(|| export_error("cannot pin staged file within the readback budget"))?;
+    let query = crate::Query::Export(crate::ExportCheck {
+        compare: Some(crate::ExportComparison {
+            part: a.part.clone(),
+            selection: (!a.selection.is_empty()).then(|| a.selection.clone()),
+        }),
+        offset: None,
+        limit: None,
+        format: None,
+        material: false,
+        interfaces: None,
+    });
+    let mut report = backend
+        .request(Request::External {
+            path: tmp.to_owned(),
+            sha256: Some(digest.into()),
+            member: None,
+            member_timeout_ms: None,
+            query: Some(query),
+        })?
+        .report()?;
+    validate_exchange(&report, digest)?;
+    // Compact the success tables, never the failures, unmatched rows or warnings.
+    if let Some(Json::Array(rows)) = report.as_object_mut().unwrap().remove("members") {
+        let warnings: Vec<_> = rows
+            .into_iter()
+            .filter(|r| {
+                r["validation"]["warnings"]
+                    .as_array()
+                    .is_some_and(|w| !w.is_empty())
+            })
+            .collect();
+        if !warnings.is_empty() {
+            report["member_warnings"] = Json::Array(warnings);
         }
-        // Compact the success tables, never the failures, unmatched rows or warnings.
-        if let Some(Json::Array(rows)) = report.as_object_mut().unwrap().remove("members") {
-            let warnings: Vec<_> = rows
-                .into_iter()
-                .filter(|r| {
-                    r["validation"]["warnings"]
-                        .as_array()
-                        .is_some_and(|w| !w.is_empty())
-                })
-                .collect();
-            if !warnings.is_empty() {
-                report["member_warnings"] = Json::Array(warnings);
-            }
-        }
-        if let Some(c) = report.get_mut("comparison").and_then(Json::as_object_mut) {
-            c.remove("pairs");
-        }
-        Ok(report)
     }
+    if let Some(c) = report.get_mut("comparison").and_then(Json::as_object_mut) {
+        c.remove("pairs");
+    }
+    Ok(report)
+}
+
+pub(super) fn validate_exchange(report: &Json, digest: &str) -> Result<()> {
+    if report["mode"] != "export_check"
+        || report["asset"]["sha256"] != digest
+        || !matches!(
+            report["status"].as_str(),
+            Some("verified" | "failed" | "warning" | "unchecked")
+        )
+        || (report["verified"] == true) != (report["status"] == "verified")
+        || (report["verified"] == true
+            && (report["verification_scope"] != "summary"
+                || report["comparison"]["matches"] != true
+                || report["solids"].as_u64().is_none_or(|n| n == 0)
+                || report["solids"] != report["occurrences"]
+                || report["solids"] != report["comparison"]["expected_solids"]
+                || report.get("failures").is_some()
+                || ["file_read", "transfer", "exact_geometry", "summary_match"]
+                    .iter()
+                    .any(|k| report["checks"][*k] != true)))
+    {
+        return Err(export_error("inconsistent exchange verification receipt"));
+    }
+    Ok(())
 }

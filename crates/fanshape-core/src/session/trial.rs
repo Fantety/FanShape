@@ -43,6 +43,7 @@ fn validate(candidates: &[TrialCandidate], checks: usize, pairs: usize) -> Resul
 
 #[derive(Default)]
 pub(super) struct Options<'a> {
+    pub steps: Option<&'a Path>,
     pub measurements: &'a [crate::Measurement],
     pub rigid: &'a [String],
     pub interference: bool,
@@ -102,7 +103,12 @@ impl<B: Backend> Session<B> {
             }
             s.validate_fields()?;
         }
+        let mut steps = options
+            .steps
+            .map(|p| study_step::Steps::prepare(p, candidates, &active.snapshot))
+            .transpose()?;
         let request = Arc::new(StudyRequest {
+            stage: None,
             pairs: plan.pairs.clone(),
             rigid: options.rigid.iter().cloned().collect(),
             interference: options.interference,
@@ -125,12 +131,16 @@ impl<B: Backend> Session<B> {
         ]);
         let mut rows = Vec::with_capacity(candidates.len());
         for c in candidates {
+            let mut request = mode.clone();
+            if let Some(out) = &steps {
+                out.bind(&mut request);
+            }
             let (status, mut row) = match evaluate(
                 &mut self.backend,
                 active,
                 c,
                 &plan,
-                mode.clone(),
+                request,
                 options.measurements,
             ) {
                 Ok(row) => row,
@@ -144,6 +154,9 @@ impl<B: Backend> Session<B> {
             *counts.entry(status).or_default() += 1;
             row["id"] = json!(c.id);
             row["set"] = json!(c.set);
+            if let Some(out) = &mut steps {
+                out.finish(&mut row);
+            }
             rows.push(row);
         }
         let mut report =
@@ -166,11 +179,23 @@ impl<B: Backend> Session<B> {
             report["mode"] = json!("study");
             report["compiled_source_sha256"] = json!(assets::digest(&active.snapshot.input.source));
             report["scope"] = json!("independent_discrete_cases");
+            report["check_ids"] = json!(checks.iter().map(AcceptanceCheck::id).collect::<Vec<_>>());
+            report["observation_ids"] = json!(
+                options
+                    .measurements
+                    .iter()
+                    .map(|m| &m.id)
+                    .collect::<Vec<_>>()
+            );
+            report["rigid_requested"] = json!(options.rigid.len());
             report["interference_requested"] = json!(options.interference);
             report["rigid_policy"] = json!(
                 "same resolved local construction and datum bindings as the base, not just volume; world placement may change"
             );
             report["cases"] = Json::Array(rows);
+            if let Some(out) = steps {
+                out.append(&mut report);
+            }
         } else {
             report["candidates"] = Json::Array(rows);
         }
@@ -207,6 +232,14 @@ fn evaluate(
     let (_, mut row) = plan.assess(&pairs, frame);
     if let Some(s) = &study {
         s.append(&mut row, &build, &active.report);
+        if let Some(exchange) = &s.exchange {
+            row["staged_exchange"] = match exchange {
+                Ok(report) => report.clone(),
+                Err(error) => {
+                    json!({"status":"unchecked","verified":false,"error":error,"reason":error.reason})
+                }
+            };
+        }
         if !observations.is_empty() {
             let readings = observations
                 .iter()

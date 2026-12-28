@@ -5,6 +5,7 @@ use crate::{Query, QueryScope};
 #[serde(deny_unknown_fields)]
 pub(super) struct Inspect {
     selection: Option<Vec<String>>,
+    steps: Option<PathBuf>,
     part: Option<String>,
     file: Option<PathBuf>,
     sha256: Option<String>,
@@ -39,6 +40,7 @@ fn verifies_member(q: &Query) -> bool {
 impl<B: Backend> Session<B> {
     pub(super) fn inspect(&mut self, args: Inspect) -> Result<Json> {
         let Inspect {
+            steps,
             selection,
             part,
             file,
@@ -48,6 +50,9 @@ impl<B: Backend> Session<B> {
             query,
             lint,
         } = args;
+        if steps.is_some() && (file.is_some() || !matches!(query, Some(Query::Study { .. }))) {
+            return Err(invalid("steps require a design study"));
+        }
         if let Some(ms) = member_timeout_ms
             && (ms == 0
                 || ms > ResourceBudget::current().timeout_ms
@@ -154,10 +159,26 @@ impl<B: Backend> Session<B> {
             if lint || part.is_some() {
                 return Err(invalid("study requires the complete active design"));
             }
+            let rigid = if rigid.len() == 1 && rigid[0] == "*" {
+                self.current
+                    .as_ref()
+                    .ok_or_else(no_design)?
+                    .report
+                    .parts
+                    .keys()
+                    .cloned()
+                    .collect()
+            } else {
+                if rigid.iter().any(|name| name == "*") {
+                    return Err(invalid("use * alone in study.rigid"));
+                }
+                rigid
+            };
             return self.trial(
                 &cases,
                 &checks,
                 Some(trial::Options {
+                    steps: steps.as_deref(),
                     measurements: &measurements,
                     rigid: &rigid,
                     interference,
