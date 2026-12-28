@@ -81,6 +81,7 @@ fn main() {
         format!(
             r#"
         #[repr(u32)]
+        #[allow(dead_code)] // Append-only ABI also includes operations used by older clients.
         #[derive(Clone, Copy, Debug)]
         pub(super) enum Operation {{ {variants} }}
         impl std::fmt::Display for Operation {{

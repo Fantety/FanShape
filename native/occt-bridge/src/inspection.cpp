@@ -1,6 +1,14 @@
 #include <chrono>
+#include <future>
+#include <OSD_Parallel.hxx>
+#include <OSD_ThreadPool.hxx>
+#include <Standard_Failure.hxx>
+#include <cstring>
 #include "internal.hxx"
 #include <BOPAlgo_ArgumentAnalyzer.hxx>
+#include <BOPAlgo_CheckerSI.hxx>
+#include <BOPDS_DS.hxx>
+#include <BOPDS_Pair.hxx>
 #include <BRepAdaptor_Curve.hxx>
 #include <BRepAdaptor_Surface.hxx>
 #include <BRepBndLib.hxx>
@@ -112,12 +120,54 @@ Data exactBounds(const TopoDS_Shape &s, const Policy &policy) {
   bounds(s, policy).Get(x, y, z, u, v, w);
   return {x,y,z,u,v,w};
 }
-Data summary(const TopoDS_Shape &s, bool deep, const Policy &policy,
-             bool detailed, bool profile) {
+// Scheduling hints must not mask a malformed face's own BRepCheck result.
+// In particular, never construct a surface adaptor on a null surface.
+bool checkComplexity(const TopoDS_Shape &s, bool &spline, int &faces) {
+  spline = false;
+  faces = 0;
+  try {
+    for (TopExp_Explorer it(s, TopAbs_FACE); it.More() && faces < 48; it.Next()) {
+      const auto &face = TopoDS::Face(it.Current());
+      if (!BRep_Tool::IsGeometric(face))
+        return false;
+      ++faces;
+      if (BRepAdaptor_Surface(face).GetType() == GeomAbs_BSplineSurface) {
+        spline = true;
+        break;
+      }
+    }
+    return true;
+  } catch (const Standard_Failure &) {
+    return false;
+  }
+}
+
+Data summary(const TopoDS_Shape &s, bool deep, const Policy &policy, bool detailed, bool profile,
+             Data *timings, int threads) {
   using Clock=std::chrono::steady_clock;
   auto start=profile ? Clock::now() : Clock::time_point{};
   Data phases;
-  auto mark=[&]{
+  // A phase ends on both success and stack unwinding. The checked-row ABI
+  // returns diagnostics independently of the ordinary summary payload.
+  size_t phase = 0;
+  struct PhaseTrace {
+    Data *out;
+    size_t &phase;
+    Clock::time_point &start;
+    void finish() const {
+      if (out && phase < 7) {
+        const auto now = Clock::now();
+        (*out)[phase++] = std::chrono::duration<double, std::milli>(now - start).count();
+        start = now;
+      }
+    }
+    ~PhaseTrace() { finish(); }
+  } trace{timings, phase, start};
+  auto mark = [&] {
+    if (timings) {
+      trace.finish();
+      return;
+    }
     if (profile) {
       auto now=Clock::now();
       phases.push_back(std::chrono::duration<double,std::milli>(now-start).count());
@@ -125,17 +175,86 @@ Data summary(const TopoDS_Shape &s, bool deep, const Policy &policy,
     }
   };
   auto solids = indexOf(s, TopAbs_SOLID);
+  if (timings)
+    trace.finish();
   check(solids.Extent() > 0, Status::Topology, "no solid");
   validateTopology(s, solids.Extent());
+  if (timings)
+    trace.finish();
   for (TopExp_Explorer it(s, TopAbs_SHELL); it.More(); it.Next())
     check(BRep_Tool::IsClosed(it.Current()), Status::Topology, "open shell");
-  check(BRepCheck_Analyzer(s).IsValid(), "B-Rep validation failed");
+  if (timings)
+    trace.finish();
+  bool parallel = false;
+  bool curved = false;
+  // Large multi-solid reads have their own aggregate gate, before the
+  // per-definition deep checks. Keep that gate on the original whole shape.
+  const bool aggregate = !deep && solids.Extent() >= 32 && threads > 1;
+  if (deep || aggregate) {
+    int count = 0;
+    if (checkComplexity(s, curved, count) && threads > 1 && (count >= 48 || curved) &&
+        OSD_Parallel::ToUseOcctThreads()) {
+      const auto pool = OSD_ThreadPool::DefaultPool(threads);
+      parallel = pool->NbDefaultThreadsToLaunch() <= threads;
+    }
+  }
+  if (timings)
+    (*timings)[7] = parallel ? 1. : 0.;
+  check(BRepCheck_Analyzer(s, true, parallel).IsValid(), "B-Rep validation failed");
   mark();
   if (deep) {
     BOPAlgo_ArgumentAnalyzer analyzer;
     analyzer.SetShape1(s);
     analyzer.SelfInterMode() = true;
+    analyzer.SetRunParallel(parallel);
+    // Negative shortcut only: a source vertex/vertex interference survives
+    // CheckerSI::PostTreat unconditionally. This is the same OCCT check, not
+    // an approximate proximity test. No pass, new vertex or checker error
+    // can suppress the full analyzer below.
+    if (curved) {
+      bool witnessed = false;
+      try {
+        BOPAlgo_CheckerSI vv;
+        vv.AddArgument(s);
+        vv.SetNonDestructive(true);
+        vv.SetFuzzyValue(analyzer.FuzzyValue());
+        vv.SetLevelOfCheck(0);
+        vv.Perform();
+        if (!vv.HasErrors() && vv.PDS() != nullptr) {
+          const auto &ds = *vv.PDS();
+          for (const auto &pair : ds.Interferences()) {
+            int a, b;
+            pair.Indices(a, b);
+            if (a != b && !ds.IsNewShape(a) && !ds.IsNewShape(b) &&
+                ds.Shape(a).ShapeType() == TopAbs_VERTEX &&
+                ds.Shape(b).ShapeType() == TopAbs_VERTEX) {
+              witnessed = true;
+              break;
+            }
+          }
+        }
+      } catch (const Standard_Failure &) { /* Full analyzer is authoritative. */
+      }
+      if (witnessed) {
+        if (timings) {
+          ++(*timings)[8];
+          (*timings)[17] += 2;
+          ++(*timings)[19];
+        }
+        throw BridgeError(Status::Topology, "deep check failed: self-intersection or faulty shape");
+      }
+    }
     analyzer.Perform();
+    if (timings) {
+      for (const auto &result : analyzer.GetCheckResult()) {
+        if (result.GetCheckStatus() == BOPAlgo_SelfIntersect) {
+          ++(*timings)[8];
+          for (const auto &fault : result.GetFaultyShapes1())
+            ++(*timings)[10 + int(fault.ShapeType())];
+        } else
+          ++(*timings)[9];
+      }
+    }
     check(!analyzer.HasFaulty() && !analyzer.HasErrors(), Status::Topology,
           "deep check failed: self-intersection or faulty shape");
   }
@@ -146,9 +265,15 @@ Data summary(const TopoDS_Shape &s, bool deep, const Policy &policy,
   double boxVolume = (u - x) * (w - y) * (h - z);
   gp_Pnt ref((x + u) * 0.5, (y + w) * 0.5, (z + h) * 0.5);
   GProp_GProps v, a;
-  double ev =
-      BRepGProp::VolumeProperties(s, v, policy.integration, true, false);
-  double ea = BRepGProp::SurfaceProperties(s, a, policy.integration, false);
+  // Validation has joined. Overlap the two read-only whole-shape traversals,
+  // not partial sums: each retains its own accumulator, order and tolerance.
+  // Retrieve the area second so a volume error still takes precedence.
+  auto surfaceArea = [&] { return BRepGProp::SurfaceProperties(s, a, policy.integration, false); };
+  std::future<double> area;
+  if (aggregate && parallel)
+    area = std::async(std::launch::async | std::launch::deferred, surfaceArea);
+  double ev = BRepGProp::VolumeProperties(s, v, policy.integration, true, false);
+  double ea = area.valid() ? area.get() : surfaceArea();
   Mass mass{v.Mass(), a.Mass(), v.CentreOfMass()};
   bool refine =
       mass.volume < boxVolume * 0.05 || !std::isfinite(mass.volume) ||
@@ -203,6 +328,32 @@ Data summary(const TopoDS_Shape &s, bool deep, const Policy &policy,
   mark();
   result.insert(result.end(),phases.begin(),phases.end());
   return result;
+}
+// Each row is [status, trace length, trace..., summary OR error bytes].
+// In particular a faulty object is never run again just to obtain its error.
+Data checkRow(const TopoDS_Shape &s, const Policy &policy, bool deep, bool profile, int threads) {
+  Data trace(profile ? 20 : 0), payload;
+  unsigned status = 0;
+  auto failure = [&](unsigned kind, const char *message) {
+    status = kind;
+    if (!message)
+      message = "unknown OCCT failure";
+    const auto *bytes = reinterpret_cast<const unsigned char *>(message);
+    payload.assign(bytes, bytes + std::min<size_t>(1023, std::strlen(message)));
+  };
+  try {
+    payload = summary(s, deep, policy, true, profile, profile ? &trace : nullptr, threads);
+  } catch (const BridgeError &e) {
+    failure(unsigned(e.status), e.what());
+  } catch (const Standard_Failure &e) {
+    failure(7, e.GetMessageString());
+  } catch (const std::exception &e) {
+    failure(7, e.what());
+  }
+  Data row{double(status), double(trace.size())};
+  row.insert(row.end(), trace.begin(), trace.end());
+  row.insert(row.end(), payload.begin(), payload.end());
+  return row;
 }
 Data edges(const Shape &shape, const Policy &policy) {
   Data d;

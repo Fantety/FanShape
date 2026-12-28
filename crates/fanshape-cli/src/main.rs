@@ -95,6 +95,9 @@ enum Command {
         /// Explicit single-pass 0.5 mm display, never used for fine output or validation.
         #[arg(long)]
         quick: bool,
+        /// Show incomplete meshes in magenta for diagnosis; never counts as complete.
+        #[arg(long, conflicts_with = "quick")]
+        show_partial: bool,
         /// Repeat member_N to render only selected occurrences.
         #[arg(long)]
         selection: Vec<String>,
@@ -117,6 +120,10 @@ enum Command {
         /// Compare STEP/BREP summaries; add material or interfaces via --query (see spec --topic export).
         #[arg(long)]
         against: Option<PathBuf>,
+        /// Isolate each verified reference/node member (also in batches); timeout is indeterminate.
+        #[arg(long, requires = "source", conflicts_with_all = ["against", "member"],
+              value_parser = clap::value_parser!(u64).range(1..))]
+        member_timeout_ms: Option<u64>,
         /// Strict mode only: select one external solid (1-based). Reference uses query.member.
         #[arg(long)]
         member: Option<u32>,
@@ -442,18 +449,19 @@ fn run(cmd: Command) -> Result<Option<(Value, bool)>, String> {
         }
         Command::Eval(args) => args.run(&mut session)?,
         Command::Preview {
-            source, node, out, no_overwrite, sha256, redraw, quick,
+            source, node, out, no_overwrite, sha256, redraw, quick, show_partial,
             selection, view, size, preview, profile: _, json,
         } => (
             session.call("preview", json!({
                 "file":source, "node":node, "out":out, "no_overwrite":no_overwrite,
-                "sha256":sha256, "redraw":redraw, "quick":quick, "selection":selection,
+                "sha256":sha256, "redraw":redraw, "quick":quick, "show_partial":show_partial, "selection":selection,
                 "view":view, "size":size, "preview":preview
             })), json
         ),
         Command::Inspect {
             source,
             against,
+            member_timeout_ms,
             selection,
             member,
             sha256,
@@ -526,9 +534,12 @@ fn run(cmd: Command) -> Result<Option<(Value, bool)>, String> {
                     json,
                 )));
             };
+            if design && member_timeout_ms.is_some() {
+                return Err("--member-timeout-ms only applies to external CAD".into());
+            }
             if !design {
                 let args = json!({
-                    "file":source, "part":part, "member":member,
+                    "file":source, "part":part, "member":member, "member_timeout_ms":member_timeout_ms,
                     "sha256":sha256, "query":query
                 });
                 return Ok(Some((session.call("inspect", args), json)));
@@ -714,7 +725,11 @@ fn main() -> ExitCode {
         if let (Some(cpu), Some(elapsed)) = (phases.get("worker_cpu_ms"), phases.get("worker_ms"))
             && *elapsed > 0.
         {
-            phases.insert("worker_average_cores".into(), cpu / elapsed);
+            let avg = cpu / elapsed;
+            let with_children =
+                (cpu + phases.get("child_worker_cpu_ms").copied().unwrap_or(0.)) / elapsed;
+            phases.insert("worker_average_cores".into(), avg);
+            phases.insert("process_tree_average_cores".into(), with_children);
         }
         result["profile"]["phases"] = json!(phases);
     }

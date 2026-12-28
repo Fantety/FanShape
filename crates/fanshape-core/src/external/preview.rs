@@ -1,5 +1,6 @@
 //! Reference-only display. No validation receipt, mutation or repair can be
 //! obtained via this route. Failures belong to occurrences, not to the scene.
+mod recovery;
 use super::*;
 use crate::{
     mesh::{Candidate, MeshQuality, MeshTarget, PlacedMesh, triangle_budget},
@@ -84,6 +85,12 @@ struct Instance {
 struct Pending {
     candidate: Candidate,
     failure: Option<Error>,
+    prefetched: Option<recovery::Outcome>,
+    errors: Vec<String>,
+    evidence: Option<recovery::Evidence>,
+    partial: bool,
+    recovered: bool,
+    improved: bool,
 }
 
 /// Only definition-local geometry can share blocks between direct display
@@ -173,13 +180,13 @@ struct DisplayPolicy {
 fn warm_missing<K: Kernel>(
     k: &K,
     catalog: &Catalog<K::Shape>,
-    work: &BTreeMap<u32, Pending>,
+    work: &mut BTreeMap<u32, Pending>,
     policy: &DisplayPolicy,
     first_pass: &mut BTreeMap<u32, MeshSample>,
 ) -> Result<()> {
     let store = &policy.store;
     let budget = fanshape_lang::ResourceBudget::current();
-    let jobs = performance::jobs().min(budget.bytes() / (256 << 20));
+    let jobs = performance::jobs().min(recovery::lanes(budget));
     if jobs < 2 || !store.enabled() || work.len() < jobs * 2 {
         return Ok(());
     }
@@ -210,7 +217,7 @@ fn warm_missing<K: Kernel>(
     // Transfer ownership of already decoded first passes directly to the
     // consumer. This is a subset of the existing resident mesh allowance,
     // not another triangle budget. Never hold it while performing OCCT/I/O.
-    let handoff = std::sync::Mutex::new((budget.bytes() / 8, first_pass));
+    let handoff = std::sync::Mutex::new((budget.bytes() / 8, first_pass, work));
     std::thread::scope(|scope| {
         let handles = (0..jobs)
             .map(|_| {
@@ -230,6 +237,7 @@ fn warm_missing<K: Kernel>(
                             } else {
                                 None
                             };
+                            let mut exhausted = false;
                             for level in 0..policy.target.pass_count() {
                                 let key = format!("mesh-{id}-{level}");
                                 let settings = policy.target.pass(level, limit);
@@ -271,6 +279,22 @@ fn warm_missing<K: Kernel>(
                                     // fall back to the regular path with its full budget.
                                     _ => break,
                                 }
+                                exhausted = level == 2;
+                            }
+                            if exhausted
+                                && let Some(view) = &live
+                                && let Some(mut outcome) = recovery::warm(view.as_ref(), store, id)?
+                            {
+                                let mut state = handoff.lock().unwrap();
+                                let bytes =
+                                    outcome.trial.as_ref().map_or(0, recovery::Trial::bytes);
+                                if bytes <= state.0 {
+                                    state.0 -= bytes;
+                                } else {
+                                    outcome.trial = None;
+                                    outcome.errors.push("mesh handoff budget exceeded".into());
+                                }
+                                state.2.get_mut(&id).unwrap().prefetched = Some(outcome);
                             }
                         }
                         Ok(performance::take())
@@ -389,7 +413,7 @@ fn prefetch<K: Kernel>(
 }
 
 pub(crate) fn preview<K: Kernel>(k: &K, args: CadPreview) -> Result<Json> {
-    let preview = args.preview.unwrap_or_default();
+    let mut preview = args.preview.unwrap_or_default();
     preview.validate(&args.view)?;
     let budget = fanshape_lang::ResourceBudget::current();
     let side = if args.view == "quad" && !preview.custom_camera() {
@@ -410,7 +434,9 @@ pub(crate) fn preview<K: Kernel>(k: &K, args: CadPreview) -> Result<Json> {
     {
         return Err(invalid("expected a STEP product path from tree"));
     }
-    let store = cache::Cache::new(&src.digest, src.ext).node(&args.node);
+    let store = cache::Cache::new(&src.digest, src.ext)
+        .node(&args.node)
+        .partitioned(parallel::readers(&src, &args.node));
     let policy = if args.quick {
         DisplayPolicy {
             target: MeshTarget::Quick,
@@ -424,11 +450,12 @@ pub(crate) fn preview<K: Kernel>(k: &K, args: CadPreview) -> Result<Json> {
     };
     let store = &policy.store;
     let camera_key = format!(
-        "raster-v2-{:x}",
+        "raster-v5-{:x}",
         Sha256::digest(
             serde_json::to_vec(&(
                 &args.view,
                 args.size,
+                args.show_partial,
                 &preview,
                 &args.selection,
                 budget.memory_mb,
@@ -447,21 +474,14 @@ pub(crate) fn preview<K: Kernel>(k: &K, args: CadPreview) -> Result<Json> {
         && let Ok(report) = serde_json::from_slice::<Json>(receipt)
         && report["verified"] == false
         && report["asset"]["sha256"] == src.digest
-        && report["meshed"].as_u64().is_some_and(|n| n > 0)
+        && (report["meshed"].as_u64().is_some_and(|n| n > 0)
+            || args.show_partial && report["partial"].as_u64().is_some_and(|n| n > 0))
     {
         performance::add("raster_hits", 1.);
         std::fs::write(&args.out, png).map_err(asset_error)?;
         return Ok(report);
     }
-    let mut cat = Catalog::load(
-        k,
-        &src.copy,
-        src.digest.clone(),
-        src.bytes,
-        src.ext,
-        format,
-        &args.node,
-    )?;
+    let mut cat = Catalog::browse(k, &src, format, &args.node)?;
     let total = cat.file.members;
     budget.check(
         "preview",
@@ -524,7 +544,7 @@ pub(crate) fn preview<K: Kernel>(k: &K, args: CadPreview) -> Result<Json> {
     let _mesh_lock = store.mesh_lock()?;
     let timer = performance::span("mesh_pipeline_ms");
     let mut first_pass = BTreeMap::new();
-    warm_missing(k, &cat, &work, &policy, &mut first_pass)?;
+    warm_missing(k, &cat, &mut work, &policy, &mut first_pass)?;
     let mut quality = MeshQuality::new(policy.target.pass(0, 1).deflection);
     let mut resident = 0;
     let jobs = performance::jobs();
@@ -666,29 +686,53 @@ pub(crate) fn preview<K: Kernel>(k: &K, args: CadPreview) -> Result<Json> {
             }
         }
     }
+    let stable =
+        args.quick || recovery::recover(k, &mut cat, &mut work, resident, args.show_partial)?;
     drop(timer);
     drop(_mesh_lock);
     let mut ready = BTreeMap::new();
-    for (id, task) in work {
-        ready.insert(
-            id,
-            task.candidate
-                .best
-                .map(|m| (Rc::new(m), task.candidate.attempts))
-                .ok_or(task.failure),
-        );
+    let mut diagnostics = Vec::new();
+    let mut recovery_attempts = 0;
+    for (&id, task) in &mut work {
+        if task.evidence.is_some() || !task.errors.is_empty() {
+            // If both passes threw there is deliberately no face evidence.
+            recovery_attempts += task.evidence.as_ref().map_or(2, |e| e.attempts);
+            let mut row = json!({"definition":id,"selected":task.improved||task.partial||task.recovered,"recovery":task.evidence});
+            if !task.errors.is_empty() {
+                row["errors"] = json!(task.errors);
+            }
+            diagnostics.push(row);
+        }
+        if let Some(mesh) = task.candidate.best.take() {
+            ready.insert(id, Rc::new(mesh));
+        }
     }
     let mut meshes = Vec::new();
     let mut labels = Vec::new();
+    let mut partial = 0;
+    let mut recovered = 0;
+    let mut improved = 0;
+    let mut unmet = Vec::new();
     for inst in &instances {
-        let (mesh, attempts) = match &ready[&inst.id] {
-            Ok(v) => v,
-            Err(e) => {
-                failures.push(json!({"member":inst.index,"path":inst.path,"error":e}));
-                continue;
-            }
+        let task = &work[&inst.id];
+        let mesh = ready.get(&inst.id);
+        if mesh.is_none() || task.partial {
+            failures.push(json!({"member":inst.index,"definition":inst.id,"path":inst.path,"error":task.failure,"partial":task.partial,"missing_faces":task.evidence.as_ref().map(|e|e.missing.len())}));
+        }
+        let Some(mesh) = mesh else {
+            continue;
         };
-        quality.record(&inst.name, mesh, *attempts);
+        if task.partial {
+            partial += 1;
+            preview.mark_incomplete(&inst.name);
+        } else {
+            recovered += usize::from(task.recovered);
+            improved += usize::from(task.improved);
+            if !policy.target.accepts(mesh) {
+                unmet.push(inst.index);
+            }
+        }
+        quality.record(&inst.name, mesh, task.candidate.attempts);
         let center = if preview.exploded() {
             let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
             for p in mesh.triangles.iter().flatten() {
@@ -712,18 +756,29 @@ pub(crate) fn preview<K: Kernel>(k: &K, args: CadPreview) -> Result<Json> {
             pose: inst.pose,
         });
     }
-    quality.unique_meshes = ready.values().filter(|v| v.is_ok()).count();
+    quality.unique_meshes = ready.len();
     if meshes.is_empty() {
         return Err(Error::new(
             "E_EXPORT",
-            format!("no drawable occurrences: {}", json!(failures)),
+            format!(
+                "no drawable occurrences: {}",
+                json!({"failures":failures,"mesh_diagnostics":diagnostics})
+            ),
         ));
     }
     preview.displace(&labels, &mut meshes);
     preview.draw(&args.out, &labels, &meshes, &args.view, args.size)?;
     let complete = failures.is_empty() && cat.file.roots == cat.file.transferred;
-    let report = json!({"mode":"preview","source_path":args.node,"verified":false,"complete":complete,"total":total,"selected":visible.len(),"meshed":meshes.len(),"unverified":visible.len(),"failures":failures,"quality":quality,"asset":{"sha256":cat.digest,"bytes":cat.bytes,"roots":cat.file.roots,"transferred":cat.file.transferred}});
+    quality.met_target &= complete;
+    let mut quality = json!(quality);
+    quality["recovery_attempts"] = json!(recovery_attempts);
+    quality["unmet_members"] = json!(unmet);
+    let report = json!({"mode":"preview","source_path":args.node,"verified":false,"complete":complete,"total":total,"selected":visible.len(),
+        "meshed":meshes.len()-partial,"partial":partial,"undrawable":visible.len()-meshes.len(),"recovered":recovered,"improved":improved,
+        "unverified":visible.len(),"failures":failures,"mesh_diagnostics":diagnostics,"quality":quality,
+        "asset":{"sha256":cat.digest,"bytes":cat.bytes,"roots":cat.file.roots,"transferred":cat.file.transferred}});
     if !args.redraw
+        && stable
         && store.enabled()
         && failures.iter().all(|f| {
             f["error"].is_string()

@@ -1,5 +1,8 @@
 //! Shared immutable file snapshots and occurrence-level CAD verification.
 mod catalog;
+mod parallel;
+use crate::performance;
+use crate::session::{IsolatedTask, task_runner};
 mod preview;
 pub(crate) use preview::{DisplayBlocks, preview};
 mod cache;
@@ -207,6 +210,7 @@ pub(super) fn inspect<K: Kernel>(
     expected: Option<&str>,
     member: Option<u32>,
     mut q: Option<query::Query>,
+    member_timeout_ms: Option<u64>,
 ) -> Result<Json> {
     if let Some(query::Query::Export(request)) = q {
         if member.is_some() {
@@ -239,16 +243,8 @@ pub(super) fn inspect<K: Kernel>(
             expected,
             fanshape_lang::ResourceBudget::current().file_bytes(),
         )?;
-        let mut catalog = Catalog::load(
-            k,
-            &file.copy,
-            file.digest.clone(),
-            file.bytes,
-            file.ext,
-            format,
-            &node,
-        )?;
-        return node_page(k, path, &mut catalog, reference);
+        let mut catalog = Catalog::browse(k, &file, format, &node)?;
+        return node_page(k, path, &mut catalog, reference, member_timeout_ms);
     }
     if let Some(query::Query::Batch { queries }) = q {
         if member.is_some() || !(1..=64).contains(&queries.len()) {
@@ -261,7 +257,7 @@ pub(super) fn inspect<K: Kernel>(
             expected,
             fanshape_lang::ResourceBudget::current().file_bytes(),
         )?;
-        return batch(k, path, &file, format, queries);
+        return batch(k, path, &file, format, queries, member_timeout_ms);
     }
     if let Some(query::Query::Reference(request)) = q {
         if member.is_some() {
@@ -269,13 +265,13 @@ pub(super) fn inspect<K: Kernel>(
                 "reference uses query.member, not the strict member filter",
             ));
         }
-        let mut catalog = Catalog::read(
-            k,
+        let (src, format) = open(
             path,
             expected,
             fanshape_lang::ResourceBudget::current().file_bytes(),
         )?;
-        return page(k, path, &mut catalog, request);
+        let mut catalog = Catalog::browse(k, &src, format, &[])?;
+        return page(k, path, &mut catalog, request, member_timeout_ms);
     }
     let (file, format) = open(
         path,
@@ -313,6 +309,20 @@ pub(super) fn inspect<K: Kernel>(
         members: Vec::new(),
         geometry: None,
     };
+    // Keep the original aggregate validation and single-member path. For
+    // complete lists only, share checks within the same strict solid map.
+    // Reserve room for the native table and retained definition summaries.
+    if member.is_none()
+        && count > 1
+        && count as usize <= fanshape_lang::ResourceBudget::current().bytes() / 4096
+        && let Some(table) = k.strict_catalog(&shape).map_err(asset_error)?
+    {
+        if table.members != count {
+            return Err(asset_error("inconsistent strict solid count"));
+        }
+        catalog::verify_strict(k, &table, &mut report.members)?;
+        return Ok(json!(report));
+    }
     for i in range {
         let s = k
             .make(&Op::Member(i - 1), &[&shape], 0)
@@ -362,6 +372,10 @@ pub(super) struct Catalog<S> {
     _snapshot: Option<Snapshot>,
     last_read: Option<(u32, S)>,
     locals: BTreeMap<u32, ValidatedSolid<S>>,
+    rejected: BTreeMap<u32, Error>,
+    prepared: BTreeMap<u32, Result<ValidatedSolid<S>>>,
+    prepared_members: BTreeMap<u32, ReferenceMember<S>>,
+    readers: u32,
     analysis: BTreeMap<u32, crate::analysis::Cache>,
     verified: BTreeMap<u32, ValidatedSolid<S>>,
     pub digest: String,
@@ -387,7 +401,7 @@ impl<S: Clone> Catalog<S> {
             src.bytes,
             src.ext,
             format,
-            &[],
+            (&[], 1),
         )?;
         catalog._snapshot = Some(src);
         Ok(catalog)
@@ -417,7 +431,7 @@ impl<S: Clone> Catalog<S> {
                 "invalid private CAD snapshot",
             ));
         }
-        Self::load(k, path, digest, bytes, ext, format, &[])
+        Self::load(k, path, digest, bytes, ext, format, (&[], 1))
     }
     pub fn is_verified(&self, i: u32) -> bool {
         self.verified.contains_key(&i)
@@ -455,6 +469,7 @@ fn node_page<K: Kernel>(
     path: &Path,
     catalog: &mut Catalog<K::Shape>,
     request: Option<query::Reference>,
+    timeout: Option<u64>,
 ) -> Result<Json> {
     let request = request.unwrap_or(query::Reference {
         member: None,
@@ -463,7 +478,7 @@ fn node_page<K: Kernel>(
         verify: Some(false),
         detail: None,
     });
-    let mut report = page(k, path, catalog, request)?;
+    let mut report = page(k, path, catalog, request, timeout)?;
     report["mode"] = json!("node");
     report["scope"] = json!("node_local_occurrences");
     report["source_path"] = json!(catalog.node);
@@ -482,6 +497,7 @@ fn batch<K: Kernel>(
     src: &Snapshot,
     format: Format,
     queries: Vec<Json>,
+    timeout: Option<u64>,
 ) -> Result<Json> {
     use query::Query;
     let mut groups = BTreeMap::<Vec<u32>, Vec<_>>::new();
@@ -519,20 +535,23 @@ fn batch<K: Kernel>(
         }
     }
     for (node, requests) in groups {
-        let mut catalog = Catalog::load(
-            k,
-            &src.copy,
-            src.digest.clone(),
-            src.bytes,
-            src.ext,
-            format,
-            &node,
-        );
+        let mut catalog = Catalog::browse(k, src, format, &node);
+        if timeout.is_none()
+            && let Ok(cat) = &mut catalog
+        {
+            let selected = requests
+                .iter()
+                .filter_map(|(_, q)| q.as_ref())
+                .filter_map(|q| verification_range(q, cat.file.members))
+                .flatten()
+                .collect::<std::collections::BTreeSet<_>>();
+            cat.prepare(k, selected.into_iter());
+        }
         for (i, request) in requests {
             let result = match &mut catalog {
                 Err(e) => Err(e.clone()),
-                Ok(cat) if node.is_empty() => page(k, path, cat, request.unwrap()),
-                Ok(cat) => node_page(k, path, cat, request),
+                Ok(cat) if node.is_empty() => page(k, path, cat, request.unwrap(), timeout),
+                Ok(cat) => node_page(k, path, cat, request, timeout),
             };
             record(i, result)?;
         }
@@ -545,6 +564,7 @@ fn page<K: Kernel>(
     path: &Path,
     catalog: &mut Catalog<K::Shape>,
     q: query::Reference,
+    timeout: Option<u64>,
 ) -> Result<Json> {
     let verify = q.verify.unwrap_or(true);
     let limit = q.limit.unwrap_or(8);
@@ -576,9 +596,12 @@ fn page<K: Kernel>(
             if offset > total {
                 return Err(invalid(format!("reference offset exceeds {total}")));
             }
-            (offset, (offset + limit).min(total))
+            (offset, offset.saturating_add(limit).min(total))
         }
     };
+    if verify && timeout.is_none() && end > start + 1 {
+        catalog.prepare(k, start + 1..=end);
+    }
     let mut members = Vec::new();
     for i in start + 1..=end {
         // A bad leaf does not suppress the rest of this page. Metadata alone
@@ -592,6 +615,39 @@ fn page<K: Kernel>(
         };
         let mut row = json!(item);
         row["member"] = json!(i);
+        if let Some(ms) = timeout
+            && verify
+            && eligible(&item).is_ok()
+        {
+            match catalog.timed(k, i, &item, ms, detail.take()) {
+                Ok(result) => {
+                    row["status"] = json!("verified");
+                    row["summary"] = result["summary"].clone();
+                    row["validation"] = result["validation"].clone();
+                    if let Some(v) = result.get("detail") {
+                        row["detail"] = v.clone();
+                    }
+                    row["forge_script"] = json!(format!(
+                        "external component_{i} = asset({}, member={i}, sha256=\"{}\")",
+                        json!(path),
+                        catalog.digest
+                    ));
+                }
+                Err(e) => {
+                    row["status"] = json!(if matches!(
+                        e.code.as_str(),
+                        "E_CHECK_TIMEOUT" | "E_KERNEL" | "E_BUDGET"
+                    ) {
+                        "indeterminate"
+                    } else {
+                        "unavailable"
+                    });
+                    row["error"] = json!(e);
+                }
+            }
+            members.push(row);
+            continue;
+        }
         let checked = eligible(&item).and_then(|()| {
             if verify {
                 catalog.verify_member(k, i, &item).map(Some)
@@ -634,4 +690,61 @@ fn page<K: Kernel>(
         "total":total, "offset":start, "members":members,
         "next_offset":(q.member.is_none() && end<total).then_some(end)
     }))
+}
+
+fn verification_range(q: &query::Reference, total: u32) -> Option<std::ops::RangeInclusive<u32>> {
+    if !q.verify.unwrap_or(true)
+        || q.detail.as_ref().is_some_and(|v| {
+            q.member.is_none() || !query::Query::parse(v.clone()).is_ok_and(|d| d.is_shape())
+        })
+    {
+        return None;
+    }
+    if let Some(i) = q.member {
+        return (q.offset.is_none() && q.limit.is_none() && (1..=total).contains(&i))
+            .then_some(i..=i);
+    }
+    let start = q.offset.unwrap_or(0);
+    let limit = q.limit.unwrap_or(8);
+    (start < total && (1..=16).contains(&limit))
+        .then(|| start + 1..=start.saturating_add(limit).min(total))
+}
+
+pub(crate) fn isolated<K: Kernel>(k: &K, task: IsolatedTask) -> Result<Json> {
+    match task {
+        IsolatedTask::StepPartition {
+            source,
+            output,
+            rank,
+            readers,
+        } => {
+            let (shape, labels) = k
+                .step_partition(&source, rank, readers)
+                .map_err(asset_error)?;
+            k.write_binary(&shape, &output).map_err(asset_error)?;
+            let budget = fanshape_lang::ResourceBudget::current();
+            let (hash, bytes) = parallel::handoff(&output, budget)?;
+            Ok(json!({"labels":labels,"sha256":hash,"bytes":bytes}))
+        }
+        IsolatedTask::CheckMember {
+            source,
+            member,
+            definition,
+            location,
+            detail,
+        } => {
+            let shape = k.read_binary(&source).map_err(asset_error)?;
+            let mut checked = ValidatedSolid::check(k, shape, 0)?;
+            if definition != 0 {
+                let pose = catalog::pose(definition, location)?;
+                let occurrence = k.occurrence(checked.shape(), pose).map_err(asset_error)?;
+                checked = checked.placed(k, occurrence, pose)?;
+            }
+            let mut record = json!({"summary":checked.summary(),"validation":checked.report()});
+            if let Some(q) = detail {
+                record["detail"] = json!(geometry(k, &checked, member, *q)?);
+            }
+            Ok(record)
+        }
+    }
 }

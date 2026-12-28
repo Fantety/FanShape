@@ -463,6 +463,7 @@ impl<B: Backend> Session<B> {
                     let raw = self
                         .backend
                         .request(Request::External {
+                            member_timeout_ms: None,
                             path: candidate_path,
                             sha256: Some(new.digest.clone()),
                             member: None,

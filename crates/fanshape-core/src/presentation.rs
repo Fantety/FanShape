@@ -40,6 +40,9 @@ struct Plane {
     offset: f64,
 }
 impl Preview {
+    pub(crate) fn mark_incomplete(&mut self, name: &str) {
+        self.colors.insert(name.to_owned(), [255, 0, 184]);
+    }
     pub(crate) fn custom_camera(&self) -> bool {
         self.direction.is_some()
     }

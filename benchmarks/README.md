@@ -24,12 +24,13 @@ cargo build --locked --release --offline
 ./scripts/benchmark-pipeline.ps1 -Samples 7 -Jobs 1,0 -Cases native
 ./scripts/benchmark-pipeline.ps1 -Samples 7 -Jobs 1,0 -Cases tree,cold,redraw,hot `
   -Model 'D:\cad\assembly.step' -Member 11
-./scripts/benchmark-pipeline.ps1 -Samples 7 -Jobs 1,0 -Cases readback `
+./scripts/benchmark-pipeline.ps1 -Samples 7 -Jobs 1,0 -Cases readback,strict `
   -ReadbackDirectory 'target/bench/assembly-<id>'
 ```
 
-- `-Jobs 1,0` 分别测试单线程与自动并发。脚本中的 `0` 表示省略 CLI 的 `--jobs`；实际并发上限以每次回执为准。单独传 `-Jobs 0` 可只跑自动组。计时期间避免同时编译或跑其他负载。`native` 含旋转阵列、重复件、密集遮挡的不同定义、批量切除、曲面与结构分析。`readback` 需要 `all.step` 和 `all.brep`，使用独立交付检查，不以设计缓存替代。
-- 每个样本启动新进程，保留 OS 文件缓存。`tree` 单独测空目录与已建结构索引；`cold` 每轮使用全新的项目缓存，计入转换、缓存发布、网格、渲染和写图。外部模型的精确几何和网格只在本地保存；注意磁盘空间：约 124 MiB 的实测输入每轮约 1.5 GB，两个模式各七轮约需 21 GB，实际随几何复杂度变化。
+- `-Jobs 1,0` 分别测试单线程与自动并发。脚本中的 `0` 表示省略 CLI 的 `--jobs`；实际并发上限以每次回执为准。单独传 `-Jobs 0` 可只跑自动组。计时期间避免同时编译或跑其他负载。`native` 含旋转阵列、重复件、密集遮挡的不同定义、批量切除、曲面与结构分析。`readback` 和 `strict` 需要 `all.step` 和 `all.brep`。前者是独立交付检查，不以设计缓存替代；后者执行不带查询的整组严格 `inspect`，核对每个实体的编号、深检凭据、串并行完整结果，统计 `deep_checks` 和 `validation_reuses`。两组都不使用浏览分区。
+- `strict` 保留整组门槛，`--jobs 1` 仍复用已验证的共享定义。大组可在 OCCT 内部并行校验，校验结束后并发计算面积、体积。看 `phases.measurement_ms` 判断整组测量开销，`deep_check_ms` 衡量成员深检；`brep_validation_ms`、`integration_ms` 会累计并发任务时间，不能与墙钟直接相加。
+- 每个样本启动新进程，保留 OS 文件缓存。`tree` 单独测空目录与已建结构索引；`cold` 每轮使用全新的项目缓存，计入转换、缓存发布、网格、渲染和写图。外部模型的精确几何和网格只在本地保存；注意磁盘空间：约 124 MiB 的实测输入含异常曲面恢复数据每轮约 1.92 GB，两个模式各七轮约需 27 GB，实际随几何复杂度变化。
 - 对已知“可以网格化但深检失败”的真实件，另传 `-Cases isolation -Model <路径> -Member <合格编号> -DisplayOnlyMember <不合格编号> -WarmCache <目录>`。该组在同一批查询中要求合格件保持 `verified`、不合格件得到 `E_INVALID_SOLID`，再强制重绘这两个实例，要求均可显示且没有工程通过标记。不要猜测编号，不要用 `tree` 标签替代。
 - `redraw` 预热后使用 `--redraw` 强制重画，分别测试四视图和选件，不允许命中最终 PNG。`hot` 的两项绘图必须命中最终图片，**不能视为切换视角耗时**；另测精确成员特征查询。可以用 `-WarmCache DIR` 指向已有可信缓存。各组预热不计样本。
 - `target/bench/pipeline-*/` 下逐次追加 `.jsonl`，每个场景完成后汇总 `report.json`。正式比较至少 7 次，报告中位数和最近秩 P95（7 次时为最大值）。`wall_ms` 是端到端耗时；`build_ms` 是构建阶段；`peak_bytes` 为工作进程峰值常驻内存；`cache_bytes` 是该场景最后使用的单个目录体积。`phases` 包括执行次数及缓存命中数等，未执行的阶段可能无字段。`mesh_task_ms` 累加各线程时间，`mesh_queue_ms` 和 `mesh_pipeline_ms` 是实际耗时，不要把包含关系或并行阶段相加。
@@ -78,3 +79,13 @@ cargo build --locked --release --offline
 打包后执行 `./scripts/benchmark-assets.ps1 -Samples 3`，读取 `target/bench/assets.json`。每轮分别放置 1、10、100 个同一 STEP 成员的实例。测量首次构建、改位姿、缓存预处理、BOM、候选试构建、正式刷新和重开验证；另测无网格布局和单共享网格预览。校验重复实例只转换一次、刷新后的尺寸及布局能力边界。
 
 `elapsed_ms` 计入完整 CLI 调用，不含响应解析；`snapshot_ms` 包含源文件读取、摘要和临时快照写入，`source_io` 分列磁盘输入次数、字节、读取及摘要计算时间，`load` 记录转换和深检计时及次数。仅对应操作返回的字段有值。
+
+### STEP 分区、曲面恢复与单件深检隔离
+
+```powershell
+# 使用当前文件的全局 reference 成员编号，不能用节点内的局部编号。
+$env:FANSHAPE_MEMORY_MB=8192
+./scripts/benchmark-pipeline.ps1 -Model $file -Jobs 1,0 -Samples 7 -Cases cold,redraw,hot,partial,deep,limited -CheckMembers $members -MemberTimeoutMs 1000
+```
+
+`deep` 逐项比较串行与并发的摘要、状态及失败码。`limited` 单独记录超时，超时不是通过凭据。`partial` 强制重绘诊断图。冷启动每轮使用全新目录，分区浏览不预热串行和工程缓存。对比实际执行次数和质量回执，不将最终图片命中与重绘混合统计。主进程与最大子进程的 RSS 是分开的峰值，并非同一时刻的进程树内存；如需总量，另行采样整个进程树。源文件、派生几何、缓存和原始报告只保留在本地。

@@ -24,6 +24,20 @@
 #include <XSControl_WorkSession.hxx>
 #include <unordered_map>
 #include <cstdint>
+#include <StepShape_ShapeDefinitionRepresentation.hxx>
+#include <StepShape_TopologicalRepresentationItem.hxx>
+#include <StepShape_NonManifoldSurfaceShapeRepresentation.hxx>
+#include <StepShape_ManifoldSolidBrep.hxx>
+#include <StepShape_AdvancedBrepShapeRepresentation.hxx>
+#include <StepGeom_BSplineSurface.hxx>
+#include <StepGeom_BSplineCurve.hxx>
+#include <StepShape_ManifoldSurfaceShapeRepresentation.hxx>
+#include <StepRepr_MappedItem.hxx>
+#include <StepRepr_ShapeRepresentationRelationshipWithTransformation.hxx>
+#include <TransferBRep_ShapeBinder.hxx>
+#include <Interface_Graph.hxx>
+#include <Interface_EntityIterator.hxx>
+#include <NCollection_HSequence.hxx>
 
 // Read product metadata only. A product definition and a transferred solid
 // are different namespaces: a product can contain zero, one or many solids.
@@ -159,6 +173,263 @@ Data readReference(Shape &result, const char *path, bool step, bool profile) {
       Ms(Clock::now()-converted).count(),double(catalog->definitions.size())});
   }
   return counts;
+}
+
+// A strict read has already built a location-sensitive TopExp solid map.
+// Preserve its order and de-duplication exactly, including when its source
+// was a restored binary aggregate. Never enumerate reference occurrences here.
+Data strictCatalog(Shape &result, const Shape &source) {
+  check(source.strictMembers && !source.body.IsNull(), "missing strict solid map");
+  auto catalog = std::make_shared<Catalog>();
+  catalog->entries.reserve(source.strictMembers->size());
+  Data path;
+  for (const auto &solid : *source.strictMembers) {
+    check(solid.ShapeType() == TopAbs_SOLID, Status::Topology, "invalid strict member");
+    catalog->collect(solid, path);
+  }
+  // Singletons retain their original world-space integration. Only a
+  // repeated oriented TShape is worth factoring into a local definition.
+  std::vector<unsigned> uses(catalog->entries.size() + 1);
+  for (const auto &entry : catalog->entries)
+    ++uses[entry.definition];
+  for (auto &entry : catalog->entries) {
+    if (uses[entry.definition] == 1)
+      entry.definition = 0;
+  }
+  result.body = source.body;
+  result.catalog = catalog;
+  return {double(catalog->entries.size()), 1., 1.};
+}
+
+// One reader per *process*. OCCT 8.0.2's STEP actor still has process-wide
+// state. A partition only translates definitions in local coordinates;
+// the primary reader remains responsible for every usage and root transform.
+struct StepSession {
+  STEPControl_Reader reader;
+  using Product = occ::handle<StepBasic_ProductDefinition>;
+  std::vector<std::vector<occ::handle<Standard_Transient>>> batches;
+  std::chrono::steady_clock::time_point started;
+  bool joined = false;
+};
+
+// Reconstruct the same deterministic plan from the immutable snapshot on all
+// readers. Never use product names, numeric proximity or bbox equivalence.
+static void partitionProducts(StepSession &session, int readers) {
+  using Entity = occ::handle<Standard_Transient>;
+  using Product = StepSession::Product;
+  auto &reader = session.reader;
+  const auto model = reader.StepModel();
+  const auto &graph = reader.WS()->Graph();
+  std::set<int> parents, children, roots;
+  std::map<int, Product> products;
+  std::map<int, std::vector<Entity>> reps;
+  std::map<int, std::vector<Entity>> related;
+  auto id = [&](const Entity &e) {
+    check(!e.IsNull(), "unresolved product representation");
+    int value = model->IdentLabel(e);
+    check(value > 0, "unlabelled STEP product");
+    return value;
+  };
+  for (int r = 1; r <= reader.NbRootsForTransfer(); ++r)
+    roots.insert(id(reader.RootForTransfer(r)));
+  for (int i = 1; i <= model->NbEntities(); ++i) {
+    const auto e = model->Value(i);
+    check(!e.IsNull(), "unresolved STEP entity");
+    if (auto pd = Product::DownCast(e); !pd.IsNull()) {
+      check(products.emplace(id(pd), pd).second, "ambiguous product");
+    } else if (auto link = occ::handle<StepRepr_NextAssemblyUsageOccurrence>::DownCast(e);
+               !link.IsNull()) {
+      parents.insert(id(link->RelatingProductDefinition()));
+      children.insert(id(link->RelatedProductDefinition()));
+    } else if (auto sdr = occ::handle<StepShape_ShapeDefinitionRepresentation>::DownCast(e);
+               !sdr.IsNull()) {
+      auto property = sdr->Definition().PropertyDefinition();
+      if (property.IsNull())
+        continue;
+      auto owner = property->Definition().ProductDefinition();
+      if (!owner.IsNull())
+        reps[id(owner)].push_back(sdr->UsedRepresentation());
+    } else if (auto rel = occ::handle<StepRepr_ShapeRepresentationRelationship>::DownCast(e);
+               !rel.IsNull()) {
+      if (!rel->IsKind(STANDARD_TYPE(StepRepr_ShapeRepresentationRelationshipWithTransformation))) {
+        related[id(rel->Rep1())].push_back(rel->Rep2());
+        related[id(rel->Rep2())].push_back(rel->Rep1());
+      }
+    } else {
+      check(!e->IsKind(STANDARD_TYPE(StepShape_NonManifoldSurfaceShapeRepresentation)),
+            "stateful non-manifold STEP transfer");
+    }
+  }
+  check(children.size() >= size_t(readers), "not a partitionable STEP assembly");
+  // Follow definition representations *and* ordinary representation links.
+  // If products share actual topology, defer to the original serial transfer.
+  // Shared coordinate systems, units and generic points are not topology.
+  std::vector<int> seen(size_t(model->NbEntities()) + 1);
+  std::map<int, Entity> targets;
+  std::vector<std::pair<int64_t, int>> costs;
+  for (auto &[label, stack] : reps) {
+    int64_t cost = 0;
+    std::vector<Entity> geometry;
+    while (!stack.empty()) {
+      const auto e = stack.back();
+      stack.pop_back();
+      check(!e.IsNull(), "missing STEP geometry");
+      int index = model->Number(e);
+      check(index > 0 && size_t(index) < seen.size(), "unknown STEP entity");
+      if (seen[index] == label)
+        continue;
+      const bool topology = e->IsKind(STANDARD_TYPE(StepShape_TopologicalRepresentationItem)) ||
+                            e->IsKind(STANDARD_TYPE(StepShape_ManifoldSolidBrep));
+      if (seen[index]) {
+        check(!topology && !e->IsKind(STANDARD_TYPE(StepRepr_Representation)),
+              "shared STEP topology");
+        continue;
+      }
+      seen[index] = label;
+      check(!e->IsKind(STANDARD_TYPE(StepRepr_MappedItem)), "mapped shape dependency");
+      // Freeform surface conversion is more expensive than analytic faces.
+      // Weights only schedule work; they never affect identity or precision.
+      if (topology)
+        cost += 2;
+      if (const auto s = occ::handle<StepGeom_BSplineSurface>::DownCast(e); !s.IsNull()) {
+        check(!s->ControlPointsList().IsNull(), "missing STEP control net");
+        cost += 4LL * s->NbControlPointsListI() * s->NbControlPointsListJ();
+      } else if (const auto c = occ::handle<StepGeom_BSplineCurve>::DownCast(e); !c.IsNull()) {
+        check(!c->ControlPointsList().IsNull(), "missing STEP control polygon");
+        cost += c->NbControlPointsList();
+      }
+      if (e->IsKind(STANDARD_TYPE(StepRepr_Representation))) {
+        if (e->IsKind(STANDARD_TYPE(StepShape_AdvancedBrepShapeRepresentation)) ||
+            e->IsKind(STANDARD_TYPE(StepShape_ManifoldSurfaceShapeRepresentation)))
+          geometry.push_back(e);
+        const auto links = related.find(id(e));
+        if (links != related.end())
+          stack.insert(stack.end(), links->second.begin(), links->second.end());
+      }
+      auto deps = graph.Shareds(e);
+      for (deps.Start(); deps.More(); deps.Next())
+        stack.push_back(deps.Value());
+    }
+    if (!cost || !children.count(label) || roots.count(label))
+      continue;
+    // Hybrid assemblies may have hundreds of their own B-Reps in addition
+    // to their usages. Bind the representation, NEVER the parent product:
+    // the latter would suppress its entire descendant tree.
+    if (!parents.count(label))
+      targets[label] = products.at(label);
+    else if (geometry.size() == 1)
+      targets[label] = geometry.front();
+    else
+      continue;
+    // Charge per-product setup. Large representations amortize some of
+    // their topology cost. Use integer scores so every reader agrees.
+    cost += 256;
+    constexpr int64_t large = 128 * 1024;
+    if (cost > large)
+      cost -= (cost - large) / 3;
+    costs.emplace_back(-cost, label);
+  }
+  check(costs.size() >= size_t(readers), "too few independent leaf products");
+  std::sort(costs.begin(), costs.end());
+  session.batches.resize(readers);
+  std::vector<size_t> load(readers, 0);
+  for (const auto &[cost, label] : costs) {
+    auto slot = std::min_element(load.begin(), load.end());
+    session.batches[slot - load.begin()].push_back(targets.at(label));
+    *slot += size_t(-cost);
+  }
+}
+Data stepPartition(Shape &result, const char *path, int rank, int readers) {
+  using Clock = std::chrono::steady_clock;
+  using Ms = std::chrono::duration<double, std::milli>;
+  auto session = std::make_shared<StepSession>();
+  auto &reader = session->reader;
+  auto start = Clock::now();
+  check(reader.ReadFile(path) == IFSelect_RetDone, "STEP read failed");
+  session->started = Clock::now();
+  partitionProducts(*session, readers);
+  Data data{Ms(session->started - start).count(), Ms(Clock::now() - session->started).count()};
+  auto model = reader.StepModel();
+  const auto rootTransform = model->InternalParameters.ReadRootTransformation;
+  model->InternalParameters.ReadRootTransformation = false;
+  BRep_Builder builder;
+  TopoDS_Compound compound;
+  builder.MakeCompound(compound);
+  // Use the high-level reader (including default shape processing and
+  // unit initialization), but initialize transfer just once per batch.
+  using List = NCollection_HSequence<occ::handle<Standard_Transient>>;
+  occ::handle<List> list = new List;
+  const auto &batch = session->batches.at(rank);
+  for (const auto &pd : batch)
+    list->Append(pd);
+  check(reader.TransferList(list) == list->Length(), "partial STEP partition");
+  for (const auto &pd : batch) {
+    auto shape = TransferBRep::ShapeResult(reader.WS()->MapReader(), pd);
+    check(!shape.IsNull(), "empty product transfer");
+    builder.Add(compound, shape);
+    data.push_back(model->IdentLabel(pd));
+  }
+  model->InternalParameters.ReadRootTransformation = rootTransform;
+  result.body = compound;
+  if (rank == 0)
+    result.step = session;
+  return data;
+}
+Data stepJoin(Shape &result, const Shape *const *inputs, size_t n, const Data &args) {
+  using Clock = std::chrono::steady_clock;
+  using Ms = std::chrono::duration<double, std::milli>;
+  const auto &session = inputs[0]->step;
+  check(session && !session->joined && n == session->batches.size(), "invalid STEP reader session");
+  session->joined = true;
+  auto &reader = session->reader;
+  const auto model = reader.StepModel();
+  auto tp = reader.WS()->MapReader();
+  size_t offset = 0;
+  for (size_t rank = 1; rank < n; ++rank) {
+    const auto &batch = session->batches[rank];
+    const auto &body = inputs[rank]->body;
+    check(args.at(offset++) == double(batch.size()) && body.ShapeType() == TopAbs_COMPOUND &&
+              size_t(body.NbChildren()) == batch.size(),
+          "partition size mismatch");
+    TopoDS_Iterator it(body, false, false);
+    for (const auto &pd : batch) {
+      check(it.More() && args.at(offset++) == model->IdentLabel(pd) && tp->Find(pd).IsNull(),
+            "partition product mismatch");
+      tp->Bind(pd, new TransferBRep_ShapeBinder(it.Value()));
+      it.Next();
+    }
+  }
+  check(offset == args.size(), "trailing products");
+  const int roots = reader.NbRootsForTransfer();
+  const int transferred = reader.TransferRoots();
+  check(roots > 0 && transferred == roots && reader.NbShapes() == roots, "partial STEP join");
+  result.body = reader.OneShape();
+  check(!result.body.IsNull() && reader.WS()->MapReader() == tp, "lost STEP transfer session");
+  auto converted = Clock::now();
+  auto catalog = std::make_shared<Catalog>();
+  products(reader, *catalog);
+  Data path;
+  catalog->collect(result.body, path);
+  // Verify that OCCT actually consumed the transferred bodies. Comparing
+  // extents or names would not establish identity (e.g. mirrored copies).
+  std::set<const TopoDS_TShape *> used;
+  for (const auto &e : catalog->entries)
+    used.insert(e.body.TShape().get());
+  for (size_t rank = 0; rank < n; ++rank) {
+    Catalog expected;
+    expected.collect(inputs[rank]->body, path);
+    for (const auto &e : expected.entries)
+      check(used.count(e.body.TShape().get()) != 0, "unused STEP partition body");
+  }
+  catalog->names.clear();
+  result.catalog = catalog;
+  return {double(catalog->entries.size()),
+          double(roots),
+          double(transferred),
+          0.,
+          Ms(converted - session->started).count(),
+          Ms(Clock::now() - converted).count(),
+          double(catalog->definitions.size())};
 }
 
 // Bound expansion of shared topology before bounds, validation and booleans.

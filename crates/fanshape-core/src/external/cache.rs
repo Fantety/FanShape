@@ -24,6 +24,16 @@ impl Cache {
         }
         self
     }
+    pub fn partitioned(mut self, readers: u32) -> Self {
+        if readers > 1
+            && let Some(dir) = &mut self.0
+        {
+            let mut name = dir.file_name().unwrap().to_os_string();
+            name.push(format!("-browse-v3-{readers}"));
+            dir.set_file_name(name);
+        }
+        self
+    }
     pub fn quick(mut self) -> Self {
         if let Some(dir) = &mut self.0 {
             let mut name = dir.file_name().unwrap().to_os_string();

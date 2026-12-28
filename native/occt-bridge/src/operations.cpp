@@ -2,6 +2,7 @@
 #include <BRepBndLib.hxx>
 #include <Bnd_Box.hxx>
 #include <future>
+#include <numeric>
 #include <atomic>
 #include <BinTools.hxx>
 #include <BRepAdaptor_Surface.hxx>
@@ -53,6 +54,8 @@
 #include <cmath>
 
 #include <memory>
+#include <OSD_Parallel.hxx>
+#include <OSD_ThreadPool.hxx>
 #include <map>
 #include <sstream>
 // Distinct solids in a compsolid can still share a face/edge/vertex. Don't
@@ -60,12 +63,22 @@
 // to serial validation for very large or excessively deep subgraphs.
 static bool independentTopology(const TopoDS_Shape &s, size_t owner,
                                 std::unordered_map<const TopoDS_TShape *, size_t> &seen,
-                                int depth = 0) {
+                                std::vector<size_t> &parents, int depth = 0) {
   if (depth > 32 || seen.size() >= 65536) return false;
   const auto [it, fresh] = seen.emplace(s.TShape().get(), owner);
-  if (!fresh) return it->second == owner;
+  if (!fresh) {
+    auto root = [&](size_t i) {
+      while (parents[i] != i)
+        i = parents[i];
+      return i;
+    };
+    const size_t a = root(owner), b = root(it->second);
+    parents[std::max(a, b)] = std::min(a, b);
+    return true;
+  }
   for (TopoDS_Iterator child(s, false, false); child.More(); child.Next()) {
-    if (!independentTopology(child.Value(), owner, seen, depth + 1)) return false;
+    if (!independentTopology(child.Value(), owner, seen, parents, depth + 1))
+      return false;
   }
   return true;
 }
@@ -193,6 +206,15 @@ void dispatch(Reply *res, Operation op, const Shape *const *input, size_t n,
     }
   }
   auto &s = result.body;
+  if (op == Operation::worker_pool) {
+    // The isolated process calls this once before any concurrent work. Do not
+    // mutate OCCT's scheduler from a reader or a library client's kernel.
+    check(n == 0 && count == 1 && v(0) >= 1 && v(0) <= 256, "bad pool size");
+    OSD_Parallel::SetUseOcctThreads(true);
+    const auto pool = OSD_ThreadPool::DefaultPool(int(v(0)));
+    pool->SetNbDefaultThreadsToLaunch(std::min(pool->NbThreads(), int(v(0))));
+    return;
+  }
   if (op == Operation::box)
     s = BRepPrimAPI_MakeBox(gp_Pnt(-v(0) / 2, -v(1) / 2, -v(2) / 2), v(0), v(1),
                             v(2))
@@ -392,6 +414,9 @@ void dispatch(Reply *res, Operation op, const Shape *const *input, size_t n,
       t.SetMirror(gp_Ax2(gp::Origin(), axis(0)));
     BRepBuilderAPI_Transform tr(shape(0).body, t, true);
     result = history(tr, shape(0), 0);
+  } else if (op == Operation::recovery_mesh) {
+    check(n == 1 && count == 5 && (tag == 1 || tag == 2), "invalid recovery pass");
+    data = meshSample(shape(0).body, args, nullptr, true, tag);
   } else if (op == Operation::mesh_local) {
     // Only const catalog access is permitted by the scoped Rust view. The
     // member wrapper and all OCCT meshing state are local to this worker.
@@ -399,7 +424,8 @@ void dispatch(Reply *res, Operation op, const Shape *const *input, size_t n,
     Shape local;
     const auto metadata = referenceMember(shape(0), v(0), local, true);
     check(metadata.at(13) == 1., Status::Budget, "member exceeds topology budget");
-    data = meshSample(local.body, Data(args.begin() + 1, args.end()), nullptr, true);
+    check(tag <= 2, "invalid display pass");
+    data = meshSample(local.body, Data(args.begin() + 1, args.end()), nullptr, true, tag);
   } else if (op == Operation::mesh_pair) {
     // A single spline patch has no face-level parallelism. The two independent
     // copies have separate, caller-reserved limits and no nested OCCT pool.
@@ -423,9 +449,9 @@ void dispatch(Reply *res, Operation op, const Shape *const *input, size_t n,
     data.push_back(double(first.size()));
     data.insert(data.end(), first.begin(), first.end());
     data.insert(data.end(), next.begin(), next.end());
-  } else if (op == Operation::measure_many || op == Operation::mesh_many ||
-             op == Operation::symmetry_many || op == Operation::intersection_many ||
-             op == Operation::interference_many) {
+  } else if (op == Operation::check_many || op == Operation::measure_many ||
+             op == Operation::mesh_many || op == Operation::symmetry_many ||
+             op == Operation::intersection_many || op == Operation::interference_many) {
     // Keep Rust handles on the owning thread. Only worker-local algorithm
     // objects operate on the independent inputs. No nested mesher pool.
     const bool pairs = op == Operation::interference_many;
@@ -437,15 +463,42 @@ void dispatch(Reply *res, Operation op, const Shape *const *input, size_t n,
     check(n && items && n <= 256 && count == expected && v(0) >= 1 &&
           v(0) <= 256 && v(0) == std::floor(v(0)), "invalid batch");
     size_t jobs = std::min(items, size_t(v(0)));
-    if (op == Operation::measure_many && jobs > 1) {
+    const bool checked = op == Operation::check_many;
+    std::vector<size_t> parents(items);
+    std::iota(parents.begin(), parents.end(), size_t(0));
+    if ((checked || op == Operation::measure_many) && jobs > 1) {
       std::unordered_map<const TopoDS_TShape *, size_t> seen;
       for (size_t i = 0; i < items; ++i) {
-        if (!independentTopology(shape(i).body, i, seen)) {
+        if (!independentTopology(shape(i).body, i, seen, parents)) {
           jobs = 1;
           break;
         }
       }
     }
+    std::vector<std::vector<size_t>> groups;
+    std::vector<size_t> slot(items, items);
+    for (size_t i = 0; i < items; ++i) {
+      size_t root = i;
+      while (parents[root] != root)
+        root = parents[root];
+      if (slot[root] == items) {
+        slot[root] = groups.size();
+        groups.emplace_back();
+      }
+      groups[slot[root]].push_back(i);
+    }
+    jobs = std::min(jobs, groups.size());
+    // Large spline intersections benefit more from a single bounded OCCT
+    // pool than from competing outer tasks. Never nest the two schedulers.
+    if (checked && jobs > 1 && items <= 16) {
+      for (size_t i = 0; i < items && jobs > 1; ++i) {
+        bool spline;
+        int faces;
+        if (!checkComplexity(shape(i).body, spline, faces) || spline)
+          jobs = 1;
+      }
+    }
+    const int innerThreads = jobs == 1 ? int(args[0]) : 1;
     Data settings(args.begin() + 1, args.end() - (indexed ? 1 : 0));
     std::atomic<size_t> remaining{0};
     if (op == Operation::mesh_many) {
@@ -457,51 +510,60 @@ void dispatch(Reply *res, Operation op, const Shape *const *input, size_t n,
     std::vector<Data> rows(items);
     std::atomic<size_t> cursor{0};
     auto run = [&] {
-      for (size_t i; (i=cursor.fetch_add(1))<items;) {
-        try {
-          if (pairs) {
-            // Keep adjacent pairs isolated even when they share an operand.
-            // Identity-sensitive pairs go through the ordinary serial path.
-            const auto &left = shape(2 * i).body;
-            const auto &right = shape(2 * i + 1).body;
-            if (left.IsSame(right)) continue;
-            const auto a = BRepBuilderAPI_Copy(left, true, false).Shape();
-            const auto b = BRepBuilderAPI_Copy(right, true, false).Shape();
-            BRepExtrema_DistShapeShape distance(a, b);
-            if (!distance.IsDone()) continue;
-            const auto common = overlayQuery(Operation::overlap, a, b, {}, policy, true);
-            if (common.size() == 2)
-              rows[i] = {distance.Value(), common[0], common[1]};
-          } else if (op == Operation::symmetry_many) {
-            Data matrix(settings.begin()+12*i, settings.begin()+12*(i+1));
-            matrix.push_back(0.);
-            const auto copy=BRepBuilderAPI_Copy(shape(i).body,true,false).Shape();
-            rows[i] = equivalent(copy,matrix,policy);
-          } else if (op == Operation::intersection_many) {
-            // Reuse the ordinary operation, including topology, warning and
-            // fuzzy-value handling. The stock is private to this task.
-            Shape stock{BRepBuilderAPI_Copy(shape(0).body,true,false).Shape()};
-            Shape tool{BRepBuilderAPI_Copy(shape(i+1).body,true,false).Shape()};
-            const Shape *operands[]={&stock,&tool};
-            Reply reply{};
-            dispatch(&reply,Operation::intersect,operands,2,nullptr,0,nullptr,0,policy,true);
-            std::unique_ptr<Shape> overlap(reply.shape);
-            if (overlap) rows[i]=summary(overlap->body,false,policy,true);
-          } else if (op == Operation::measure_many) {
-            rows[i]=summary(shape(i).body,true,policy,true,tag==1);
-          } else {
-            rows[i] = meshSample(shape(i).body, settings, &remaining, indexed);
+      for (size_t g; (g = cursor.fetch_add(1)) < groups.size();)
+        for (size_t i : groups[g]) {
+          if (checked) {
+            rows[i] = checkRow(shape(i).body, policy, (tag & 2) != 0, (tag & 1) != 0, innerThreads);
+            continue;
           }
-        } catch (const Standard_Failure &) {
-          // Re-run only this item on the caller thread for the original
-          // typed diagnostic. Do not fail an unrelated earlier item.
-        } catch (const BridgeError &error) {
-          if (op==Operation::mesh_many && error.status==Status::Budget)
-            rows[i]={-1.};
-          else if (op==Operation::mesh_many && std::string(error.what())=="unmeshed face")
-            rows[i]={-2.};
+          try {
+            if (pairs) {
+              // Keep adjacent pairs isolated even when they share an operand.
+              // Identity-sensitive pairs go through the ordinary serial path.
+              const auto &left = shape(2 * i).body;
+              const auto &right = shape(2 * i + 1).body;
+              if (left.IsSame(right))
+                continue;
+              const auto a = BRepBuilderAPI_Copy(left, true, false).Shape();
+              const auto b = BRepBuilderAPI_Copy(right, true, false).Shape();
+              BRepExtrema_DistShapeShape distance(a, b);
+              if (!distance.IsDone())
+                continue;
+              const auto common = overlayQuery(Operation::overlap, a, b, {}, policy, true);
+              if (common.size() == 2)
+                rows[i] = {distance.Value(), common[0], common[1]};
+            } else if (op == Operation::symmetry_many) {
+              Data matrix(settings.begin() + 12 * i, settings.begin() + 12 * (i + 1));
+              matrix.push_back(0.);
+              const auto copy = BRepBuilderAPI_Copy(shape(i).body, true, false).Shape();
+              rows[i] = equivalent(copy, matrix, policy);
+            } else if (op == Operation::intersection_many) {
+              // Reuse the ordinary operation, including topology, warning and
+              // fuzzy-value handling. The stock is private to this task.
+              Shape stock{BRepBuilderAPI_Copy(shape(0).body, true, false).Shape()};
+              Shape tool{BRepBuilderAPI_Copy(shape(i + 1).body, true, false).Shape()};
+              const Shape *operands[] = {&stock, &tool};
+              Reply reply{};
+              dispatch(&reply, Operation::intersect, operands, 2, nullptr, 0, nullptr, 0, policy,
+                       true);
+              std::unique_ptr<Shape> overlap(reply.shape);
+              if (overlap)
+                rows[i] = summary(overlap->body, false, policy, true);
+            } else if (op == Operation::measure_many) {
+              rows[i] = summary(shape(i).body, true, policy, true, tag == 1);
+            } else {
+              rows[i] = meshSample(shape(i).body, settings, &remaining, indexed);
+            }
+          } catch (const Standard_Failure &) {
+            // Re-run only this item on the caller thread for the original
+            // typed diagnostic. Do not fail an unrelated earlier item.
+          } catch (const BridgeError &error) {
+            if (op == Operation::mesh_many && error.status == Status::Budget)
+              rows[i] = {-1.};
+            else if (op == Operation::mesh_many && std::string(error.what()) == "unmeshed face")
+              rows[i] = {-2.};
+          }
         }
-      }
     };
     std::vector<std::future<void>> workers;
     for (size_t i=1;i<jobs;++i)
@@ -579,6 +641,19 @@ void dispatch(Reply *res, Operation op, const Shape *const *input, size_t n,
            op == Operation::overlap || op == Operation::verify_entry) {
     data =
         overlayQuery(op, shape(0).body, shape(1).body, args, policy, detailed);
+  } else if (op == Operation::strict_catalog) {
+    check(n == 1 && count == 0, "invalid strict catalog request");
+    data = strictCatalog(result, shape(0));
+  } else if (op == Operation::step_partition) {
+    check(path && count == 2 && v(0) >= 0 && v(0) < v(1) && v(1) >= 2 && v(1) <= 3 &&
+              v(0) == std::floor(v(0)) && v(1) == std::floor(v(1)),
+          "invalid partition");
+    data = stepPartition(result, path, int(v(0)), int(v(1)));
+  } else if (op == Operation::step_join) {
+    check(input && n >= 2 && n <= 3, "invalid STEP join");
+    for (size_t i = 0; i < n; ++i)
+      shape(i);
+    data = stepJoin(result, input, n, args);
   } else if (op == Operation::read_node) {
     check(path && !args.empty() && args.size()<=33,"invalid source path");
     data = readNode(result,path,args);

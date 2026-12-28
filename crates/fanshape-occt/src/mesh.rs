@@ -53,6 +53,98 @@ pub(super) fn indexed(data: &[f64], settings: MeshSettings) -> Result<MeshSample
     })
 }
 
+pub(super) fn recovery(data: &[f64], settings: MeshSettings) -> Result<RecoveryMesh> {
+    let [payload @ .., samples, bands, flags, count] = data else {
+        return Err("missing recovery diagnostics".into());
+    };
+    let integer = |n: f64| -> Result<u32> {
+        if n != n as u32 as f64 {
+            Err("invalid face metadata".into())
+        } else {
+            Ok(n as u32)
+        }
+    };
+    let n = integer(*count)? as usize;
+    if !settings.shading
+        || integer(*samples)? > 32768
+        || integer(*bands)? as usize > n
+        || n == 0
+        || n > 50000
+        || payload.len() < 4 + n * 8
+        || data.iter().any(|v| !v.is_finite())
+    {
+        return Err("invalid recovery header".into());
+    }
+    let (mesh, rows) = payload.split_at(payload.len() - n * 8);
+    let mut faces = Vec::with_capacity(n);
+    let mut total = 0u64;
+    let mut fallback_total = 0u64;
+    for (i, &[ty, orientation, wires, uv, input, kept, flat, error]) in
+        rows.as_chunks::<8>().0.iter().enumerate()
+    {
+        let surface = [
+            "plane",
+            "cylinder",
+            "cone",
+            "sphere",
+            "torus",
+            "bezier",
+            "bspline",
+            "revolution",
+            "extrusion",
+            "offset",
+            "other",
+        ]
+        .get(integer(ty)? as usize)
+        .ok_or("invalid surface kind")?
+        .to_string();
+        let triangles = integer(kept)?;
+        let degenerate = integer(input)?
+            .checked_sub(triangles)
+            .ok_or("invalid triangle count")?;
+        if integer(orientation)? > 3
+            || integer(uv)? > 1
+            || flat > 3. * kept
+            || (error < 0. && error != -1.)
+        {
+            return Err("invalid recovery face".into());
+        }
+        total += u64::from(triangles);
+        fallback_total += u64::from(integer(flat)?);
+        faces.push(MeshFace {
+            face: (i + 1) as u32,
+            surface,
+            orientation: orientation as u32,
+            wires: integer(wires)?,
+            uv: uv == 1.,
+            triangles,
+            degenerate,
+            fallback_corners: flat as u32,
+            estimated_mm: (error >= 0.).then_some(error),
+        });
+    }
+    if total as f64 != mesh[2]
+        || fallback_total as f64 != mesh[1]
+        || total == 0 && (mesh.len() != 4 || mesh[3] != 0.)
+    {
+        return Err("recovery totals mismatch".into());
+    }
+    let sample = if total > 0 {
+        Some(indexed(mesh, settings)?)
+    } else {
+        None
+    };
+    let edge_samples = integer(*samples)?;
+    performance::add("recovery_edge_samples", edge_samples.into());
+    Ok(RecoveryMesh {
+        edge_samples,
+        periodic_bands: integer(*bands)?,
+        sample,
+        flags: integer(*flags)?,
+        faces,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -70,6 +162,17 @@ mod tests {
             1., 0., 1., 2.,
         ];
         assert_eq!(indexed(&valid, settings).unwrap().estimated_mm, None);
+        let mut packed = valid.to_vec();
+        packed.extend([
+            2., 0., 1., 1., 1., 1., 0., 0.01, 0., 1., 1., 0., 0., 0., 0., -1., 5., 1., 4., 2.,
+        ]);
+        let r = recovery(&packed, settings).unwrap();
+        assert_eq!(r.edge_samples, 5);
+        assert_eq!(r.periodic_bands, 1);
+        assert_eq!(r.faces[1].triangles, 0);
+        assert_eq!(r.faces[1].face, 2);
+        packed[valid.len() + 5] = 0.;
+        assert!(recovery(&packed, settings).is_err());
         assert!(indexed(&valid[..20], settings).is_err());
         for (i, value) in [
             (0, -2.),

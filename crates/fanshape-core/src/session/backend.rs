@@ -211,6 +211,7 @@ impl Response {
 
 #[derive(Serialize, Deserialize, Debug)]
 pub enum Request {
+    Isolated(Box<super::IsolatedTask>),
     Probe,
     Prepare {
         source: String,
@@ -225,6 +226,8 @@ pub enum Request {
     },
     Preview(Box<super::CadPreview>),
     External {
+        #[serde(default)]
+        member_timeout_ms: Option<u64>,
         path: PathBuf,
         sha256: Option<String>,
         member: Option<u32>,
@@ -280,6 +283,7 @@ impl Request {
                 Self::Prepare { .. }
                 | Self::Probe
                 | Self::Inspect { .. }
+                | Self::Isolated(_)
                 | Self::Preview(_)
                 | Self::External { .. }
                 | Self::Sketch { .. },
@@ -315,13 +319,24 @@ impl<K: Kernel> Backend for Engine<K> {
             Request::Preview(args) => {
                 crate::external::preview(self.kernel.as_ref(), *args).map(Response::Report)
             }
+            Request::Isolated(task) => {
+                crate::external::isolated(self.kernel.as_ref(), *task).map(Response::Report)
+            }
             Request::External {
+                member_timeout_ms,
                 path,
                 sha256,
                 member,
                 query,
-            } => crate::external::inspect(self, &path, sha256.as_deref(), member, query)
-                .map(Response::Report),
+            } => crate::external::inspect(
+                self,
+                &path,
+                sha256.as_deref(),
+                member,
+                query,
+                member_timeout_ms,
+            )
+            .map(Response::Report),
             Request::Clear => {
                 *self = Self::shared(self.kernel.clone());
                 Ok(Response::Cleared)

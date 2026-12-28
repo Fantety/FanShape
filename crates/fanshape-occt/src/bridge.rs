@@ -294,6 +294,18 @@ impl CatalogView for FrozenCatalog<'_> {
     fn sample(&self, id: u32, s: MeshSettings) -> Result<MeshSample> {
         let _t = performance::span("mesh_ms");
         performance::add("mesh_passes", 1.);
+        let data = self.display_data(id, s, 0)?;
+        super::mesh::indexed(data.as_slice(), s)
+    }
+    fn recovery(&self, id: u32, s: MeshSettings, pass: u32) -> Result<RecoveryMesh> {
+        let _t = performance::span("recovery_task_ms");
+        performance::add("recovery_passes", 1.);
+        let data = self.display_data(id, s, pass)?;
+        super::mesh::recovery(data.as_slice(), s)
+    }
+}
+impl FrozenCatalog<'_> {
+    fn display_data(&self, id: u32, s: MeshSettings, pass: u32) -> Result<ReplyData> {
         let v = [
             id as f64,
             s.deflection,
@@ -307,6 +319,7 @@ impl CatalogView for FrozenCatalog<'_> {
             n: 1,
             values: v.as_ptr(),
             count: v.len(),
+            tag: pass,
             ..RequestV2::new(Operation::MeshLocal)
         };
         let mut r = Reply::new();
@@ -317,7 +330,7 @@ impl CatalogView for FrozenCatalog<'_> {
         if r.kind != 2 || data.as_slice().iter().any(|v| !v.is_finite()) {
             return Err("invalid mesh sample response".into());
         }
-        super::mesh::indexed(data.as_slice(), s)
+        Ok(data)
     }
 }
 pub struct OcctKernel(Rc<Invoke>);

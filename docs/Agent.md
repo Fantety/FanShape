@@ -256,13 +256,19 @@ fanshape export examples/plate.iforge --out sample.step --no-overwrite --json
 fanshape inspect sample.step --query '{"kind":"tree"}' --cad-cache cad-cache --profile --json
 fanshape preview sample.step --cad-cache cad-cache --view iso --size 1024 --out iso.png --no-overwrite --profile --json
 fanshape inspect sample.step --cad-cache cad-cache --query '{"kind":"batch","queries":[{"kind":"tree"},{"kind":"reference","member":1,"detail":{"kind":"features"}}]}' --profile --json
+fanshape inspect sample.step --query '{"kind":"reference","limit":4}' --member-timeout-ms 30000 --cad-cache cad-cache --profile --json
+fanshape preview sample.step --show-partial --out diagnostic.png --cad-cache cad-cache --json
 fanshape preview sample.step --selection member_1 --cad-cache cad-cache --view front --out front.png --redraw --profile --json
 ```
 
 - `tree` 的 `nodes[].path` 由根产品和逐层使用关系的 STEP 源标签组成，不是转换后的子项序号。把返回的整条路径传给 `{"kind":"node","path":[…],"reference":{"member":1,"verify":true}}`，或用 `/` 拼接为 `preview --node`。可按需转换；映射不可靠时尝试从全量转换绑定结果恢复。节点 `member` 只在该节点内有效，不能直接写成全局外部引用。后续调用传 `--sha256` 锁定文件摘要。
 - `batch` 支持同一文件的 1–64 个 `tree`、`node` 和 `reference` 请求。按输入顺序逐项检查 `results` 的 `error` 与成员 `status`；同一路径共享目录及已验证对象。`reference` 的首次未缓存访问需要转换完整文件，即使只取一件。BREP 可用 `reference` 和 `preview`，没有 STEP 源产品树。
-- `preview` 使用 `member_N` 名称，可重复 `--selection`，或经 `--preview` 传入相机、显隐、剖切、颜色、辅助显示和标记。`total` 是当前目录总数，`selected` 是筛选后的数量，`meshed` 是可绘制实例数。逐项查看 `failures`；没有可绘制对象时报错。即使 `complete=true` 也必须单独核对 `quality.met_target`，而且预览始终 `verified=false`，不能代替精确几何、干涉或交付检查。
-- 默认沿用 0.05 mm 目标和最多三轮加密。仅在用户明确需要粗览时使用 `--quick` 的单轮 0.5 mm 独立缓存。`--redraw` 跳过最终图片的读写，不跳过网格复用。`inspect/eval/export` 可复用兼容的精确几何或显示块，但工程计算仍执行验证；交付回读重新读取实际交付物。校验和用于发现损坏，不防恶意篡改。缓存包含模型数据，不要提交或随 Skill 发布。
+- `preview` 使用 `member_N` 名称，可重复 `--selection`，或经 `--preview` 传入相机、显隐、剖切、颜色、辅助显示和标记。`total` 是当前目录总数，`selected` 是筛选后的数量，`meshed` 只统计完整网格。逐项查看 `failures`；没有可绘制对象时报错。即使 `complete=true` 也必须单独核对 `quality.met_target`，而且预览始终 `verified=false`，不能代替精确几何、干涉或交付检查。
+- 大型 STEP 的外部预览和全局 `reference` 可按文件大小、内存预算及 `--jobs` 使用 2–3 个独立读取进程。按产品及几何表示分配工作，使用拓扑数量和样条控制点数估算各分区负载。每个分区使用标准 STEP 转换参数；主读取器核对交接文件的字节数、SHA-256 和标签，处理根和父级变换。遇到共享拓扑、无法验证的映射或合并失败，丢弃分区结果并串行重读一次。`--jobs 1` 强制串行；分区目录与工程导入、独立回读隔离。剖析时看 `step_readers`、`partition_products`、`step_parallel_joins`、`step_serial_fallbacks`、`root_transfer_ms`、`step_join_ms`。用 `primary_partition_ms`、`longest_child_partition_ms` 区分主分区与最长子任务开销（都含解析，后者还含写入交接文件）。子进程 CPU 与峰值另列，不能把各进程的独立峰值当成同一时刻的内存。
+- 默认精确检查不设单件期限。`--member-timeout-ms N` 只用于 `reference`、带验证的 `node` 或包含这两者的 `batch`。正整数毫秒，不得超过总超时。每个待验证成员在独立进程中读取精确副本、验证并执行 `detail`；计时从提交子进程请求开始，不含目录加载或排队。超时返回 `status=indeterminate`、`error.code=E_CHECK_TIMEOUT`，没有通过凭据，继续其余成员。全局超时、资源限制照常生效。不要把超时当成几何无效或有效；移除单件期限后复核。`self_intersection_ms` 等分项在失败时也记录；并行任务累计时间不等于墙钟时间。
+- 默认沿用 0.05 mm 目标和三轮常规加密。仅对精细外部预览中没有网格或未达标的独立定义，再尝试最多两次。`quality.attempts` 是常规轮次上限，`quality.recovery_attempts` 是所选定义的额外尝试次数之和；实际执行与复用看 `profile.phases.recovery_passes/recovery_hits`。`recovered` 是从无完整网格恢复的实例数，`improved` 是原有网格被更低采样偏差替换的实例数。看 `quality.unmet_members` 核对仍超标或无法估计的完整实例；采样偏差不是认证上界。
+- 默认隐藏缺面件。仅诊断时加 `--show-partial`，用洋红显示已生成的残面，不允许与 `--quick` 合用。`selected = meshed + partial + undrawable`，残面仍在 `failures`，不承诺完整或达标。`mesh_diagnostics` 按定义给出恢复候选的 `selected`、面数、缺面/超标面号、曲面类型、环数、UV、退化数、法线回退和采样偏差，`edge_samples` 记录为改善参数空间偏差、通过各相邻面和原始边容差复核后插入的离散共边采样点数，`periodic_bands` 表示复用相邻网格边界的完整圆锥/圆柱带。`errors` 列出恢复失败或预算不足的原因；两轮均失败时 `recovery=null`，不缓存这类失败。候选未采用时这些面不是最终网格证据。诊断面号仅限这次定义遍历，不是建模选择器。任何显示数据都不能修改或修复源 B-Rep。
+- 仅在用户明确需要粗览时使用 `--quick` 的单轮 0.5 mm 独立缓存。`--redraw` 跳过最终图片的读写，不跳过网格复用。`occluded_blocks` 是光栅化时保守剔除的投影块访问次数，不是删减的三角形数。`inspect/eval/export` 可复用兼容的精确几何或显示块，但工程计算仍执行验证；交付回读重新读取实际交付物。校验和用于发现损坏，不防恶意篡改。缓存包含模型数据，不要提交或随 Skill 发布。
 
 ## 外部 CAD 只读检查
 
@@ -278,6 +284,7 @@ fanshape inspect supplier.step --query '{"kind":"faces","type":"plane","normal":
 
 - `inspect` 的位置参数 接受 `.step`、`.stp`、`.brep`，仅处理独立文件。**默认严格模式**要求至少一个实体，文件受快照字节预算约束，先检查整体拓扑，不会在失败时自动降级。`eval` 的文件输入仍只接受 `.iforge`。
 - Worker 将输入拷贝到临时目录，读取与计算 SHA-256 相同的字节。`asset` 包含 `format`、`bytes`、`sha256`、`solids` 和结果单位 `units`（毫米；BREP 坐标按毫米解释）。`members` 列出实体编号、`summary` 及单实体深度 `validation`。不保留 STEP 装配树，不自动修复几何，不推断原始特征历史。
+- 不带查询的 `inspect 文件` 先检查整组拓扑，再按严格实体编号深检。仅本次读取中共享拓扑且方向相同的刚体复用定义深检，逐件保留世界位姿、精确包围盒与验证结果；独立实体仍在世界坐标中测量。这个编号不是 `reference` 的装配出现次序，不能互换。`--profile` 中的 `deep_checks` 和 `validation_reuses` 可区分实际执行与复用。
 - 可用 `member` 按当前文件的实体顺序从 1 开始指定一个实体。附带 `faces`、`edges`、`section`、`features`、`adjacency`、`structure`、`relations` 或 `thickness` 查询时，多实体必须指定 `member`；不与 `part` 或 `lint` 合用。
 - 离线复查时保留原文件，传入第一次返回的 `asset.sha256`（`--sha256`）。不符时报 `E_ASSET_CHANGED`，文件缺失或无法读取时报 `E_ASSET`。检查不会永久存储原件，也不会把文件加入设计依赖。不要将导出目标设为需保留的原件路径。
 

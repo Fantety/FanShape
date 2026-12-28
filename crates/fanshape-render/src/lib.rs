@@ -416,6 +416,7 @@ fn draw_view(
             bin.reverse();
         }
     }
+    let culled = std::sync::atomic::AtomicUsize::new(0);
     let raster = |bin: usize,
                   opaque: &mut [Sample],
                   mut transparent: Option<&mut [Sample]>,
@@ -423,8 +424,9 @@ fn draw_view(
         let y0 = bin * band;
         let y1 = y0 + opaque.len() / w;
         let mut floors = vec![(f32::NEG_INFINITY, 0u8); w.div_ceil(TILE) * 2];
+        let mut skipped = 0;
         for &block in &bins[bin] {
-            let (owner, first, _, _) = blocks[block as usize];
+            let (owner, first, min, max) = blocks[block as usize];
             let mesh = layers[owner].0;
             let ghost_layer = display.ghost.get(owner) == Some(&true);
             let target = if ghost_layer {
@@ -434,6 +436,36 @@ fn draw_view(
             };
             let normals = display.normals.get(owner).copied().unwrap_or_default();
             let end = (first + block_size).min(mesh.len());
+            // Dense meshes often put a whole block behind just a handful of
+            // samples. Check that exact footprint before transforming any of
+            // its vertices. Keep ties, holes, ghost layers and thin recovery
+            // independent. Large rectangles use the regular tile path.
+            if jobs > 1 && !recover && end - first >= 16 {
+                let coord = |x: f64, i: usize| (x - center[i]) * scale + size as f64;
+                let left = (coord(min[0], 0).floor() as usize).min(w);
+                let right = (coord(max[0], 0).ceil() as usize).min(w);
+                let top = (coord(min[1], 1).floor() as usize).max(y0);
+                let bottom = (coord(max[1], 1).ceil() as usize).min(y1);
+                if left >= right || top >= bottom {
+                    continue;
+                }
+                if (right - left) * (bottom - top) <= 1024 {
+                    let lo = coord(min[2], 2);
+                    let hi = coord(max[2], 2);
+                    // The three barycentric weights are >= -1e-9. Inflate
+                    // past that slack and round to depth-buffer precision.
+                    let upper = (hi + 1e-7 * hi.abs().max(lo.abs()).max(1.)) as f32;
+                    if (top..bottom).all(|y| {
+                        let row = (y - y0) * w;
+                        target[row + left..row + right]
+                            .iter()
+                            .all(|sample| sample.z > upper)
+                    }) {
+                        skipped += 1;
+                        continue;
+                    }
+                }
+            }
             for pos in first..end {
                 let index = if reverse {
                     end - 1 - (pos - first)
@@ -569,6 +601,7 @@ fn draw_view(
                 }
             }
         }
+        culled.fetch_add(skipped, std::sync::atomic::Ordering::Relaxed);
     };
     if jobs == 1 {
         raster(0, buf, ghost.as_deref_mut(), false);
@@ -599,6 +632,10 @@ fn draw_view(
             }
         });
     }
+    performance::add(
+        "occluded_blocks",
+        culled.load(std::sync::atomic::Ordering::Relaxed) as f64,
+    );
     let empty = |buf: &[Sample], ghost: Option<&[Sample]>| {
         !buf.iter().any(|s| s.z.is_finite())
             && !ghost.is_some_and(|g| g.iter().any(|s| s.z.is_finite()))
@@ -922,6 +959,27 @@ mod tests {
                 let mismatch = expected.iter().zip(image.iter()).position(|(a, b)| a != b);
                 assert_eq!(mismatch, None, "{label} pinned={pinned}");
             }
+        }
+    }
+    #[test]
+    fn dense_blocks_keep_visible_slivers_ghosts_and_rounded_depth_ties() {
+        let back = panel(-0.20, 0.20, -0.01).repeat(65);
+        let tied = panel(-0.15, 0.15, -1e-12).repeat(36);
+        let front = panel(-0.22, 0.14, 0.0);
+        let layers = [
+            (&back[..], color(0)),
+            (&tied[..], color(1)),
+            (&front[..], color(2)),
+        ];
+        for ghost in [false, true] {
+            let display = Display {
+                ghost: vec![false, ghost, ghost],
+                ..Default::default()
+            };
+            let expected = reference::view(&layers, "top", 53, &display).unwrap();
+            let output =
+                draw_view(&layers, "top", 53, &display, &mut Scratch::default(), 4).unwrap();
+            assert_eq!(output, expected);
         }
     }
     #[test]

@@ -21,23 +21,28 @@
 
 using Tags = std::vector<std::pair<TopoDS_Shape, unsigned>>;
 struct Catalog;
+struct StepSession;
 struct Shape {
   TopoDS_Shape body;
   Tags tags;
   std::set<unsigned> deleted;
   std::string warning;
   std::shared_ptr<const Catalog> catalog;
+  std::shared_ptr<StepSession> step;
   std::shared_ptr<const std::vector<TopoDS_Shape>> strictMembers;
 };
 using Data = std::vector<double>;
 Data meshSample(const TopoDS_Shape &, const Data &, std::atomic<size_t> *remaining = nullptr,
-                bool indexed = false);
+                bool indexed = false, unsigned recovery = 0);
 TopoDS_Edge splineEdge(const Data &, size_t &, const gp_Pnt &, const Policy &);
 TopoDS_Face splineProfile(const Data &, const Policy &);
 TopoDS_Shape functionSurface(const Data &, const Policy &);
 Data exactBounds(const TopoDS_Shape &, const Policy &);
 Data productTree(const char *);
 Data readNode(Shape &, const char *, const Data &);
+Data strictCatalog(Shape &, const Shape &);
+Data stepPartition(Shape &, const char *, int, int);
+Data stepJoin(Shape &, const Shape *const *, size_t, const Data &);
 Data readReference(Shape &, const char *, bool, bool profile);
 Data referenceMember(const Shape &, double, Shape &, bool local = false, bool definition = true);
 
@@ -116,7 +121,10 @@ TopoDS_Shape loftRegions(const std::vector<TopoDS_Face> &, bool ruled,
                          double loops, const Policy &);
 void requireBoolean(const BRepAlgoAPI_Algo &, Shape *result = nullptr);
 void validateTopology(const TopoDS_Shape &, int unique);
-Data summary(const TopoDS_Shape &, bool deep, const Policy &, bool detailed, bool profile=false);
+bool checkComplexity(const TopoDS_Shape &, bool &spline, int &faces);
+Data summary(const TopoDS_Shape &, bool deep, const Policy &, bool detailed, bool profile = false,
+             Data *timings = nullptr, int threads = 1);
+Data checkRow(const TopoDS_Shape &, const Policy &, bool deep, bool profile, int threads);
 Data edges(const Shape &, const Policy &);
 Data faceInfo(const TopoDS_Shape &, const Policy &);
 Data equivalent(const TopoDS_Shape &, const Data &, const Policy &);

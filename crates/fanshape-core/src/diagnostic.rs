@@ -5,6 +5,7 @@ use fanshape_lang::Error;
 pub(crate) fn classified(default: &str, err: KernelError) -> Error {
     let code = match err.kind {
         KernelErrorKind::Backend => default,
+        KernelErrorKind::Indeterminate => "E_KERNEL",
         KernelErrorKind::Topology => "E_TOPOLOGY",
         KernelErrorKind::Measurement => "E_MEASUREMENT",
         KernelErrorKind::Budget => "E_BUDGET",

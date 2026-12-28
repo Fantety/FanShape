@@ -37,6 +37,26 @@ pub struct MeshSample {
     pub estimated_mm: Option<f64>,
     pub fallback_corners: usize,
 }
+/// One face in an independent, display-only recovery pass. Indices start at 1.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct MeshFace {
+    pub face: u32,
+    pub surface: String,
+    pub orientation: u32,
+    pub wires: u32,
+    pub uv: bool,
+    pub triangles: u32,
+    pub degenerate: u32,
+    pub fallback_corners: u32,
+    pub estimated_mm: Option<f64>,
+}
+pub struct RecoveryMesh {
+    pub edge_samples: u32,
+    pub periodic_bands: u32,
+    pub sample: Option<MeshSample>,
+    pub flags: u32,
+    pub faces: Vec<MeshFace>,
+}
 /// Dimensional absolute floors are expressed in mm, mm² and mm³.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
@@ -389,6 +409,9 @@ pub type ProbeResult = std::result::Result<WallSample, ProbeFailure>;
 /// Only read-only, definition-local operations may borrow a frozen catalog.
 pub trait CatalogView: Sync {
     fn sample(&self, id: u32, settings: MeshSettings) -> Result<MeshSample>;
+    fn recovery(&self, _id: u32, _settings: MeshSettings, _pass: u32) -> Result<RecoveryMesh> {
+        Err("catalog recovery unavailable".into())
+    }
     fn write_binary(&self, id: u32, path: &Path) -> Result<()>;
 }
 
@@ -536,6 +559,14 @@ pub trait Kernel {
         plane: Plane,
     ) -> Result<(f64, f64)>;
     fn mesh(&self, s: &Self::Shape, deflection: f64) -> Result<TriangleMesh>;
+    fn recovery_mesh(
+        &self,
+        _shape: &Self::Shape,
+        _settings: MeshSettings,
+        _pass: u32,
+    ) -> Result<RecoveryMesh> {
+        Err("display recovery unavailable".into())
+    }
     fn mesh_sample(&self, s: &Self::Shape, settings: MeshSettings) -> Result<MeshSample> {
         let triangles = self.mesh(s, settings.deflection)?;
         if triangles.len() > settings.triangle_limit as usize {
@@ -572,6 +603,31 @@ pub trait Kernel {
     fn read(&self, path: &Path, format: Format) -> Result<Self::Shape>;
     fn read_node(&self, _path: &Path, _ids: &[u32]) -> Result<ReferenceFile<Self::Shape>> {
         Err("source node transfer unavailable".into())
+    }
+    /// A partition token owns its reader on rank zero. Only child compounds
+    /// may cross the process boundary, via a private binary snapshot.
+    fn step_partition(
+        &self,
+        _path: &Path,
+        _rank: u32,
+        _readers: u32,
+    ) -> Result<(Self::Shape, Vec<u32>)> {
+        Err("partitioned STEP transfer unavailable".into())
+    }
+    fn step_join(
+        &self,
+        _main: &Self::Shape,
+        _children: &[(Self::Shape, Vec<u32>)],
+    ) -> Result<ReferenceFile<Self::Shape>> {
+        Err("partitioned STEP transfer unavailable".into())
+    }
+    /// Optional identity table for an already read aggregate. Its rows MUST
+    /// match Op::Member, not the possibly repeated reference occurrences.
+    fn strict_catalog(
+        &self,
+        _aggregate: &Self::Shape,
+    ) -> Result<Option<ReferenceFile<Self::Shape>>> {
+        Ok(None)
     }
     fn read_reference(&self, path: &Path, format: Format) -> Result<ReferenceFile<Self::Shape>>;
     fn reference_member(

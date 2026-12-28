@@ -3,7 +3,7 @@
 use fanshape_core::performance::{self, Metrics};
 use fanshape_core::{
     Engine,
-    session::{Backend, BuildInput, Request, Response},
+    session::{Backend, BuildInput, IsolatedTask, Request, Response, install_task_runner},
 };
 use fanshape_lang::{Error, Result};
 use fanshape_occt::OcctKernel;
@@ -40,8 +40,11 @@ fn channel() -> io::Result<(File, File)> {
 
 #[cfg(windows)]
 fn channel() -> io::Result<(File, File)> {
+    // Partition launches can coincide even at the clock's finest resolution.
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let name = format!(
-        r"\\.\pipe\fanshape-{}-{}",
+        r"\\.\pipe\fanshape-{}-{}-{}",
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -193,7 +196,10 @@ fn memory_job() -> io::Result<()> {
 fn memory_job() -> io::Result<OwnedHandle> {
     use windows_sys::Win32::System::{JobObjects::*, Threading::GetCurrentProcess};
     let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_PROCESS_MEMORY;
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_PROCESS_MEMORY
+        | JOB_OBJECT_LIMIT_JOB_MEMORY
+        | JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    limits.JobMemoryLimit = memory_bytes();
     limits.ProcessMemoryLimit = memory_bytes();
     // SAFETY: a new anonymous job, owned here. The kernel copies the sized
     // structure synchronously. The pseudo process handle is never closed.
@@ -285,11 +291,16 @@ pub fn worker() -> io::Result<()> {
     let mut pipe = File::from(io::stdin().as_fd().try_clone_to_owned()?);
     #[cfg(windows)]
     let mut pipe = File::from(io::stdin().as_handle().try_clone_to_owned()?);
+    install_task_runner(run_task);
     let job = memory_job();
-    let mut engine = job
-        .as_ref()
-        .map_err(fault)
-        .and_then(|_| OcctKernel::new().map(Engine::new).map_err(fault));
+    let mut engine = job.as_ref().map_err(fault).and_then(|_| {
+        OcctKernel::new()
+            .and_then(|k| {
+                k.configure_worker_pool()?;
+                Ok(Engine::new(k))
+            })
+            .map_err(fault)
+    });
     drop(startup);
     while let Ok(req) = read::<Request>(&mut pipe) {
         let timer = performance::span("worker_ms");
@@ -315,23 +326,46 @@ pub fn worker() -> io::Result<()> {
     Ok(())
 }
 type Reply = (Result<Response>, Metrics, Option<u64>);
+fn run_task(
+    task: IsolatedTask,
+    budget: fanshape_lang::ResourceBudget,
+) -> Result<serde_json::Value> {
+    let member = matches!(task, IsolatedTask::CheckMember { .. });
+    let mut p = budget
+        .scoped(|| Process::spawn(&std::env::current_exe()?, true))
+        .map_err(fault)?;
+    p.exchange_inner(
+        Request::Isolated(Box::new(task)),
+        Duration::from_millis(budget.timeout_ms),
+        member,
+    )?
+    .report()
+}
 struct Process {
+    nested: bool,
     child: Child,
     tx: mpsc::Sender<Request>,
     rx: mpsc::Receiver<io::Result<Reply>>,
 }
 impl Process {
-    fn spawn(program: &Path) -> io::Result<Self> {
+    fn spawn(program: &Path, nested: bool) -> io::Result<Self> {
         let _spawn = performance::span("spawn_ms");
         let (mut server, client) = channel()?;
         let mut command = Command::new(program);
         #[cfg(windows)]
         command.creation_flags(0x08000000);
-        command.arg("--jobs").arg(performance::jobs().to_string());
+        #[cfg(unix)]
+        if !nested {
+            use std::os::unix::process::CommandExt;
+            command.process_group(0);
+        }
+        command
+            .arg("--jobs")
+            .arg(if nested { 1 } else { performance::jobs() }.to_string());
         if performance::enabled() {
             command.arg("--worker-profile");
         }
-        if let Some(dir) = performance::cache() {
+        if !nested && let Some(dir) = performance::cache() {
             command.arg("--cad-cache").arg(dir);
         }
         let child = command
@@ -369,15 +403,36 @@ impl Process {
                 }
             })
         });
-        Ok(Self { child, tx, rx })
+        Ok(Self {
+            child,
+            tx,
+            rx,
+            nested,
+        })
     }
     fn exchange(&mut self, r: Request, timeout: Duration) -> Result<Response> {
+        self.exchange_inner(r, timeout, false)
+    }
+    fn exchange_inner(&mut self, r: Request, timeout: Duration, member: bool) -> Result<Response> {
         let now = std::time::Instant::now();
         self.tx.send(r).map_err(fault)?;
         let (reply, metrics, peak) = self
             .rx
             .recv_timeout(timeout)
-            .map_err(|e| fault(format!("worker timeout or disconnected: {e}")))?
+            .map_err(|e| {
+                if member && e == mpsc::RecvTimeoutError::Timeout {
+                    performance::add("member_timeouts", 1.);
+                    Error::new(
+                        "E_CHECK_TIMEOUT",
+                        format!(
+                            "member check exceeded {} ms; result indeterminate",
+                            timeout.as_millis()
+                        ),
+                    )
+                } else {
+                    fault(format!("worker timeout or disconnected: {e}"))
+                }
+            })?
             .map_err(fault)?;
         performance::add(
             "ipc_and_wait_ms",
@@ -387,16 +442,46 @@ impl Process {
             .max(0.),
         );
         for (key, value) in metrics {
-            performance::add(&key, value);
+            if self.nested
+                && matches!(
+                    key.as_str(),
+                    "worker_ms"
+                        | "worker_init_ms"
+                        | "worker_cpu_ms"
+                        | "parse_ms"
+                        | "step_plan_ms"
+                        | "root_transfer_ms"
+                )
+            {
+                performance::add(&format!("child_{key}"), value);
+            } else {
+                performance::add(&key, value);
+            }
         }
         if let Some(bytes) = peak {
-            performance::peak("worker_peak_rss_bytes", bytes as f64);
+            performance::peak(
+                if self.nested {
+                    "child_peak_rss_bytes"
+                } else {
+                    "worker_peak_rss_bytes"
+                },
+                bytes as f64,
+            );
         }
         reply
     }
 }
 impl Drop for Process {
     fn drop(&mut self) {
+        #[cfg(unix)]
+        if !self.nested
+            && let Ok(pid) = i32::try_from(self.child.id())
+        {
+            // SAFETY: the top-level worker owns a fresh private process group.
+            unsafe {
+                libc::kill(-pid, libc::SIGKILL);
+            }
+        }
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
@@ -433,7 +518,7 @@ impl Isolated {
             .map(drop)
     }
     pub(crate) fn restart(&mut self, program: &Path) -> Result<Option<Response>> {
-        let mut p = Process::spawn(program).map_err(fault)?;
+        let mut p = Process::spawn(program, false).map_err(fault)?;
         let replay = self
             .committed
             .as_ref()

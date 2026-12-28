@@ -291,12 +291,7 @@ impl Kernel for OcctKernel {
         } else {
             "measurement_ms"
         });
-        let d = self.data(
-            Operation::Summary,
-            &[s],
-            &[deep as u8 as f64, f64::from(performance::enabled())],
-        )?;
-        let result = unpack_summary(&d)?;
+        let result = self.check_rows(&[s], deep).pop().unwrap()?;
         if let Some(cell) = s.measurements(self) {
             let _ = cell.set(result.clone());
         }
@@ -382,10 +377,7 @@ impl Kernel for OcctKernel {
         }
         let _t = performance::span("deep_check_ms");
         performance::add("deep_checks", items.len() as f64);
-        let args = [performance::jobs() as f64];
-        self.batch(Operation::MeasureMany, items, &args, unpack_summary, |s| {
-            self.measure(s, true)
-        })
+        self.check_rows(items, true)
     }
     fn mesh_pair(&self, shape: &Shape, settings: [MeshSettings; 2]) -> Option<[MeshSample; 2]> {
         if performance::jobs() < 2 {
@@ -794,6 +786,51 @@ impl Kernel for OcctKernel {
         let (catalog, data) = self.call(Operation::ReadNode, &[], &args, Some(path), 0)?;
         reference::file(catalog, &data)
     }
+    fn step_partition(&self, path: &Path, rank: u32, readers: u32) -> Result<(Shape, Vec<u32>)> {
+        let (shape, values) = self.call(
+            Operation::StepPartition,
+            &[],
+            &[rank.into(), readers.into()],
+            Some(path),
+            0,
+        )?;
+        let [parse, plan, labels @ ..] = values.as_slice() else {
+            return Err("missing partition header".into());
+        };
+        if labels.is_empty()
+            || labels
+                .iter()
+                .any(|x| *x < 1. || *x > i32::MAX as f64 || x.fract() != 0.)
+        {
+            return Err("invalid product labels".into());
+        }
+        performance::add("parse_ms", *parse);
+        performance::add("step_plan_ms", *plan);
+        performance::add("partition_products", labels.len() as f64);
+        Ok((
+            shape.ok_or("missing partition")?,
+            labels.iter().map(|x| *x as u32).collect(),
+        ))
+    }
+    fn step_join(
+        &self,
+        main: &Shape,
+        children: &[(Shape, Vec<u32>)],
+    ) -> Result<ReferenceFile<Shape>> {
+        let mut inputs = vec![main];
+        let mut labels = vec![];
+        for (child, ids) in children {
+            inputs.push(child);
+            labels.push(ids.len() as f64);
+            labels.extend(ids.iter().copied().map(f64::from));
+        }
+        let (shape, values) = self.call(Operation::StepJoin, &inputs, &labels, None, 0)?;
+        reference::file(shape, &values)
+    }
+    fn strict_catalog(&self, aggregate: &Shape) -> Result<Option<ReferenceFile<Shape>>> {
+        let (catalog, data) = self.call(Operation::StrictCatalog, &[aggregate], &[], None, 0)?;
+        reference::file(catalog, &data).map(Some)
+    }
     fn read_reference(&self, path: &Path, format: Format) -> Result<ReferenceFile<Shape>> {
         let step = matches!(format, Format::Step);
         let (catalog, data) = self.call(
@@ -849,6 +886,19 @@ impl Kernel for OcctKernel {
             .iter()
             .map(|d| [point(d), point(&d[3..]), point(&d[6..])])
             .collect())
+    }
+    fn recovery_mesh(&self, s: &Shape, settings: MeshSettings, pass: u32) -> Result<RecoveryMesh> {
+        let values = [
+            settings.deflection,
+            settings.boundary_angle,
+            settings.interior_angle,
+            settings.triangle_limit as f64,
+            1.,
+        ];
+        let _t = performance::span("recovery_task_ms");
+        performance::add("recovery_passes", 1.);
+        let (_, data) = self.call_buffer(Operation::RecoveryMesh, &[s], &values, None, pass)?;
+        mesh::recovery(data.as_slice(), settings)
     }
     fn mesh_sample(&self, s: &Shape, settings: MeshSettings) -> Result<MeshSample> {
         let args = [
@@ -974,6 +1024,107 @@ fn unpack_summary(d: &[f64]) -> Result<(ShapeSummary, MeasurementReport)> {
 }
 
 impl OcctKernel {
+    /// Only at isolated-worker startup, before other OCCT work starts.
+    pub fn configure_worker_pool(&self) -> Result<()> {
+        self.call(
+            Operation::WorkerPool,
+            &[],
+            &[performance::jobs() as f64],
+            None,
+            0,
+        )?;
+        Ok(())
+    }
+    fn check_rows(
+        &self,
+        items: &[&Shape],
+        deep: bool,
+    ) -> Vec<Result<(ShapeSummary, MeasurementReport)>> {
+        let args = [performance::jobs() as f64];
+        let tag = u32::from(performance::enabled()) | (u32::from(deep) << 1);
+        let decode = |row: &[f64]| {
+            let [status, len, rest @ ..] = row else {
+                return Err("invalid check row".into());
+            };
+            let (trace, payload) = rest
+                .split_at_checked(*len as usize)
+                .ok_or("invalid trace length")?;
+            if *len != trace.len() as f64
+                || trace.len() != if tag & 1 == 1 { 20 } else { 0 }
+                || trace.iter().any(|v| *v < 0.)
+            {
+                return Err("invalid check trace".into());
+            }
+            if !trace.is_empty() {
+                for (key, &value) in [
+                    "topology_walk_ms",
+                    "manifold_ms",
+                    "closure_ms",
+                    "brep_validation_ms",
+                    "self_intersection_ms",
+                    "bounds_ms",
+                    "integration_ms",
+                    "inner_parallel_checks",
+                    "self_intersections",
+                    "check_aborts",
+                    "fault_compounds",
+                    "fault_compsolids",
+                    "fault_solids",
+                    "fault_shells",
+                    "fault_faces",
+                    "fault_wires",
+                    "fault_edges",
+                    "fault_vertices",
+                    "fault_shapes",
+                    "early_vertex_rejections",
+                ]
+                .into_iter()
+                .zip(trace)
+                {
+                    performance::add(key, value)
+                }
+                performance::add("topology_validation_ms", trace[..4].iter().sum());
+                performance::add("check_task_ms", trace[..7].iter().sum());
+            }
+            if *status == 0. {
+                if payload.len() != 17 {
+                    return Err("invalid check payload".into());
+                }
+                return unpack_summary(payload);
+            }
+            if payload.len() > 1023 || payload.iter().any(|&x| x != f64::from(x as u8)) {
+                return Err("invalid check diagnostic".into());
+            }
+            performance::add("check_failures", 1.);
+            let kind = match *status {
+                1. => KernelErrorKind::Backend,
+                2. => KernelErrorKind::Measurement,
+                3. => KernelErrorKind::Topology,
+                6. => KernelErrorKind::Budget,
+                _ => KernelErrorKind::Indeterminate,
+            };
+            let msg =
+                String::from_utf8_lossy(&payload.iter().map(|x| *x as u8).collect::<Vec<_>>())
+                    .into_owned();
+            Err(KernelError::new(kind, format!("{msg} (summary)")))
+        };
+        let result = self.call_buffer(Operation::CheckMany, items, &args, None, tag);
+        let data = match result {
+            Ok((None, data)) => data,
+            _ => {
+                return vec![
+                    Err(KernelError::new(
+                        KernelErrorKind::Indeterminate,
+                        "geometry check failed"
+                    ));
+                    items.len()
+                ];
+            }
+        };
+        Self::batch_rows(items, data.as_slice(), decode, |_| {
+            Err("empty check response".into())
+        })
+    }
     fn batch<T>(
         &self,
         op: Operation,
@@ -987,7 +1138,14 @@ impl OcctKernel {
         else {
             return items.iter().map(|s| fallback(s)).collect();
         };
-        let mut rest = data.as_slice();
+        Self::batch_rows(items, data.as_slice(), decode, fallback)
+    }
+    fn batch_rows<T>(
+        items: &[&Shape],
+        mut rest: &[f64],
+        decode: impl Fn(&[f64]) -> Result<T>,
+        fallback: impl Fn(&Shape) -> Result<T>,
+    ) -> Vec<Result<T>> {
         let mut rows = Vec::with_capacity(items.len());
         for shape in items {
             let Some((&len, tail)) = rest.split_first() else {

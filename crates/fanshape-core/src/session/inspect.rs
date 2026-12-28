@@ -9,6 +9,7 @@ pub(super) struct Inspect {
     file: Option<PathBuf>,
     sha256: Option<String>,
     member: Option<u32>,
+    member_timeout_ms: Option<u64>,
     #[serde(default, deserialize_with = "parse_query")]
     query: Option<Query>,
     #[serde(default)]
@@ -22,6 +23,19 @@ fn parse_query<'de, D: serde::Deserializer<'de>>(
         .transpose()
         .map_err(|e| serde::de::Error::custom(e.reason))
 }
+fn verifies_member(q: &Query) -> bool {
+    match q {
+        Query::Reference(r)
+        | Query::Node {
+            reference: Some(r), ..
+        } => r.verify.unwrap_or(true),
+        Query::Batch { queries } => queries.iter().any(|v| {
+            matches!(v["kind"].as_str(), Some("node" | "reference"))
+                && Query::parse(v.clone()).is_ok_and(|q| verifies_member(&q))
+        }),
+        _ => false,
+    }
+}
 impl<B: Backend> Session<B> {
     pub(super) fn inspect(&mut self, args: Inspect) -> Result<Json> {
         let Inspect {
@@ -30,9 +44,21 @@ impl<B: Backend> Session<B> {
             file,
             sha256,
             member,
+            member_timeout_ms,
             query,
             lint,
         } = args;
+        if let Some(ms) = member_timeout_ms
+            && (ms == 0
+                || ms > ResourceBudget::current().timeout_ms
+                || file.is_none()
+                || member.is_some()
+                || !query.as_ref().is_some_and(verifies_member))
+        {
+            return Err(invalid(
+                "member_timeout_ms needs a verifying reference, node or batch query and a positive limit within the global timeout",
+            ));
+        }
         let scope = query.as_ref().map(|q| q.spec().scope);
         if let Some(names) = &selection
             && (part.is_some()
@@ -88,6 +114,7 @@ impl<B: Backend> Session<B> {
             let mut report = self
                 .backend
                 .request(Request::External {
+                    member_timeout_ms,
                     path: path.clone(),
                     sha256,
                     member,

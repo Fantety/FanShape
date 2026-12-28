@@ -656,3 +656,493 @@ fn rotated_circular_bounds_are_exact_and_shared_by_basis_not_translation() {
         assert!((p["volume"].as_f64().unwrap() - 13.75 * std::f64::consts::PI).abs() < 1e-9);
     }
 }
+
+#[test]
+fn isolated_member_limits_are_read_only_and_do_not_poison_later_queries() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    run(
+        root,
+        &[
+            "eval",
+            "--code",
+            "part a=box(3,4,5); part b=cyl(3,5,at=(20,0,0))",
+            "--out",
+            "pair.brep",
+        ],
+        true,
+    );
+    let batch = r#"{"kind":"batch","queries":[{"kind":"reference","member":1,"detail":{"kind":"faces"}},{"kind":"reference","member":2,"verify":false}]}"#;
+    let check = |q: &str, ms: &str, ok| {
+        run(
+            root,
+            &[
+                "inspect",
+                "pair.brep",
+                "--query",
+                q,
+                "--member-timeout-ms",
+                ms,
+                "--cad-cache",
+                "cache",
+            ],
+            ok,
+        )
+    };
+    let expired = check(batch, "1", true);
+    let row = &expired["results"][0]["members"][0];
+    assert_eq!(row["status"], "indeterminate", "{expired}");
+    assert_eq!(row["error"]["code"], "E_CHECK_TIMEOUT");
+    for key in ["summary", "validation", "forge_script", "detail"] {
+        assert!(row.get(key).is_none());
+    }
+    assert_eq!(expired["results"][1]["members"][0]["status"], "unchecked");
+    let timed = check(batch, "30000", true);
+    let normal = run(
+        root,
+        &[
+            "inspect",
+            "pair.brep",
+            "--cad-cache",
+            "cache",
+            "--query",
+            batch,
+        ],
+        true,
+    );
+    assert_eq!(normal["results"], timed["results"]);
+    assert_eq!(timed["profile"]["phases"]["isolated_checks"], 1.);
+    assert_eq!(normal["profile"]["phases"]["deep_checks"], 1.);
+    for invalid in [
+        r#"{"kind":"export"}"#,
+        r#"{"kind":"tree"}"#,
+        r#"{"kind":"reference","verify":false}"#,
+    ] {
+        assert!(check(invalid, "100", false)["error"].is_object());
+    }
+    run(
+        root,
+        &[
+            "preview",
+            "pair.brep",
+            "--quick",
+            "--show-partial",
+            "--out",
+            "none.png",
+        ],
+        false,
+    );
+    assert!(!root.join("none.png").exists());
+    let display = run(
+        root,
+        &[
+            "preview",
+            "pair.brep",
+            "--show-partial",
+            "--out",
+            "both.png",
+        ],
+        true,
+    );
+    assert_eq!(display["meshed"], 2);
+    assert_eq!(display["complete"], true);
+    assert_eq!(display["quality"]["recovery_attempts"], 0);
+    assert_eq!(display["partial"], 0);
+    assert_eq!(display["verified"], false);
+}
+
+fn pad_step(file: &Path) {
+    // Cross the size threshold without checking in any customer's geometry.
+    let mut bytes = fs::read(file).unwrap();
+    // Pad inside the exchange file, not after the delivery terminator.
+    let end = b"END-ISO-10303-21;";
+    let offset = bytes.trim_ascii_end().strip_suffix(end).unwrap().len();
+    bytes.truncate(offset);
+    bytes.resize(16 * 1024 * 1024, b' ');
+    bytes.extend(end);
+    fs::write(file, bytes).unwrap();
+}
+
+#[test]
+fn partitioned_step_retains_serial_identity_and_cannot_answer_delivery_checks() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let code = "part a=box(4,4,4);part b=box(2,3,2);instance left=place_array(a,grid(3,1,40,0),fixed=true);instance right=place_array(b,grid(3,1,40,0),frame=datum((2,10,0),y,(-1,0,0)),fixed=true)";
+    run(
+        root,
+        &["eval", "--code", code, "--out", "assembly.step"],
+        true,
+    );
+    pad_step(&root.join("assembly.step"));
+    let read = |jobs| {
+        run(
+            root,
+            &[
+                "inspect",
+                "assembly.step",
+                "--cad-cache",
+                "cache",
+                "--jobs",
+                jobs,
+                "--query",
+                r#"{"kind":"reference","limit":6}"#,
+            ],
+            true,
+        )
+    };
+    let serial = read("1");
+    let parallel = read("2");
+    assert_eq!(serial["total"], 6);
+    assert_eq!(serial["members"], parallel["members"]);
+    if parallel["profile"]["jobs"] == 2 {
+        assert_eq!(
+            parallel["profile"]["phases"]["step_parallel_joins"], 1.,
+            "{parallel}"
+        );
+        // The STEP writer may emit distinct products for equal solids.
+        // Never infer identity from repeated dimensions or labels.
+        assert_eq!(
+            parallel["profile"]["phases"]["definitions"],
+            serial["profile"]["phases"]["definitions"]
+        );
+        assert_eq!(
+            parallel["profile"]["phases"]["deep_checks"],
+            serial["profile"]["phases"]["deep_checks"]
+        );
+        let hot = read("2");
+        assert!(hot["profile"]["phases"]["conversions"].is_null());
+        assert_eq!(hot["members"], parallel["members"]);
+    }
+    let delivery = run(
+        root,
+        &[
+            "inspect",
+            "assembly.step",
+            "--cad-cache",
+            "cache",
+            "--query",
+            r#"{"kind":"export","limit":6}"#,
+        ],
+        true,
+    );
+    assert!(delivery["profile"]["phases"]["step_readers"].is_null());
+    assert_eq!(delivery["verified"], true);
+}
+
+#[test]
+fn partial_faces_are_opt_in_and_never_certify_a_damaged_solid() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let kernel = OcctKernel::new().unwrap();
+    let solid = kernel.make(&Op::Box([3., 4., 5.]), &[], 0).unwrap();
+    let source = root.join("damaged.brep");
+    kernel.write(&solid, &source, Format::Brep).unwrap();
+    // Collapse the last planar wire to one edge traversed in both directions.
+    // This produces a genuine zero-area trim without shipping model data.
+    let text = fs::read_to_string(&source).unwrap().replace("\r\n", "\n");
+    let (head, tail) = text.rsplit_once("\nWi\n").unwrap();
+    let (wire, rest) = tail.split_once("\nFa\n").unwrap();
+    let (flags, edges) = wire.rsplit_once('\n').unwrap();
+    let edge = edges
+        .split_ascii_whitespace()
+        .next()
+        .unwrap()
+        .trim_start_matches(['-', '+']);
+    let damaged = format!("{head}\nWi\n{flags}\n-{edge} 0 +{edge} 0 *\nFa\n{rest}");
+    fs::write(&source, &damaged).unwrap();
+    let output = root.join("diagnostic.png");
+    fs::write(&output, b"previous").unwrap();
+    let preview = |partial: bool| {
+        let mut args = vec![
+            "preview",
+            "damaged.brep",
+            "--out",
+            "diagnostic.png",
+            "--size",
+            "192",
+            "--view",
+            "iso",
+            "--cad-cache",
+            "blocks",
+            "--redraw",
+        ];
+        if partial {
+            args.push("--show-partial");
+        }
+        run(root, &args, partial)
+    };
+    let hidden = preview(false);
+    assert_eq!(hidden["error"]["code"], "E_EXPORT", "{hidden}");
+    assert_eq!(hidden["profile"]["phases"]["recovery_passes"], 2.);
+    assert_eq!(fs::read(&output).unwrap(), b"previous");
+    let shown = preview(true);
+    assert_eq!(shown["profile"]["phases"]["recovery_hits"], 1.);
+    assert_eq!(shown["meshed"], 0);
+    assert_eq!(shown["partial"], 1);
+    assert_eq!(shown["undrawable"], 0);
+    assert_eq!(shown["complete"], false);
+    assert_eq!(shown["verified"], false);
+    assert_eq!(shown["quality"]["met_target"], false);
+    assert_eq!(shown["failures"][0]["missing_faces"], 1);
+    assert_eq!(
+        shown["mesh_diagnostics"][0]["recovery"]["missing"][0]["surface"],
+        "plane"
+    );
+    let pixels = fs::read(&output).unwrap();
+    assert!(pixels.starts_with(b"\x89PNG"));
+    let path = block(&root.join("blocks"), "index");
+    let recovery = fs::read_dir(path.parent().unwrap())
+        .unwrap()
+        .flatten()
+        .find(|e| e.file_name().to_string_lossy().starts_with("recovery-"))
+        .unwrap();
+    fs::write(recovery.path(), b"truncated").unwrap();
+    let rebuilt = preview(true);
+    assert_eq!(rebuilt["profile"]["phases"]["recovery_passes"], 2.);
+    assert_eq!(rebuilt["mesh_diagnostics"], shown["mesh_diagnostics"]);
+    assert_eq!(fs::read(&output).unwrap(), pixels);
+    let strict = run(
+        root,
+        &[
+            "inspect",
+            "damaged.brep",
+            "--cad-cache",
+            "blocks",
+            "--query",
+            r#"{"kind":"reference","member":1}"#,
+        ],
+        true,
+    );
+    assert_eq!(strict["members"][0]["status"], "unavailable");
+    assert!(strict["members"][0].get("validation").is_none());
+    assert_eq!(fs::read_to_string(source).unwrap(), damaged);
+}
+
+#[test]
+fn one_large_product_falls_back_once_without_publishing_a_partition() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    run(
+        root,
+        &["eval", "--code", "part pin=cyl(3,12)", "--out", "pin.step"],
+        true,
+    );
+    pad_step(&root.join("pin.step"));
+    let read = |jobs| {
+        run(
+            root,
+            &[
+                "inspect",
+                "pin.step",
+                "--query",
+                r#"{"kind":"reference","member":1}"#,
+                "--cad-cache",
+                "cache",
+                "--jobs",
+                jobs,
+            ],
+            true,
+        )
+    };
+    let serial = read("1");
+    let fallback = read("2");
+    assert_eq!(fallback["members"], serial["members"]);
+    assert_eq!(fallback["members"][0]["status"], "verified");
+    let phases = &fallback["profile"]["phases"];
+    assert!(phases["step_parallel_joins"].is_null());
+    if phases["step_readers"] == 2. {
+        assert_eq!(phases["step_serial_fallbacks"], 1.);
+        assert_eq!(phases["conversions"], 2.);
+        let restored = read("2");
+        assert!(restored["profile"]["phases"]["conversions"].is_null());
+        assert_eq!(restored["members"], serial["members"]);
+    }
+}
+
+#[test]
+fn nonuniform_uv_edges_recover_without_changing_the_analytic_solid() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    // A 30 x 20 x 1 plate, but even a straight 3D edge has nonuniform
+    // speed in U. Ordinary chord-based refinement misses the UV error.
+    let code = "let p(u,v)=(10*u+20*u^3,20*v,0);part test=surface(p,u=(0,1),v=(0,1),thickness=1)";
+    run(root, &["eval", "--code", code, "--out", "plate.brep"], true);
+    let source = fs::read(root.join("plate.brep")).unwrap();
+    let render = |jobs, cache| {
+        run(
+            root,
+            &[
+                "preview",
+                "plate.brep",
+                "--out",
+                "plate.png",
+                "--cad-cache",
+                cache,
+                "--redraw",
+                "--jobs",
+                jobs,
+            ],
+            true,
+        )
+    };
+    let serial = render("1", "serial");
+    let png = fs::read(root.join("plate.png")).unwrap();
+    assert_eq!(serial["meshed"], 1);
+    assert_eq!(serial["improved"], 1, "{serial}");
+    assert_eq!(serial["quality"]["attempts"], 3);
+    assert_eq!(serial["quality"]["met_target"], true);
+    assert!(serial["quality"]["estimated_mm"].as_f64().unwrap() <= 0.05);
+    assert_eq!(serial["verified"], false);
+    let evidence = &serial["mesh_diagnostics"][0]["recovery"];
+    assert!(evidence["edge_samples"].as_u64().unwrap() > 0);
+    assert_eq!(evidence["missing"], json!([]));
+    for cold in [true, false] {
+        let other = render("4", "auto");
+        assert_eq!(other["quality"], serial["quality"]);
+        assert_eq!(other["mesh_diagnostics"], serial["mesh_diagnostics"]);
+        assert_eq!(fs::read(root.join("plate.png")).unwrap(), png);
+        let phases = &other["profile"]["phases"];
+        if cold {
+            assert_eq!(phases["mesh_passes"], 3.);
+            assert!(matches!(phases["recovery_passes"].as_f64(), Some(1. | 2.)));
+        } else {
+            assert_eq!(phases["recovery_hits"], 1.);
+            assert!(phases["recovery_passes"].is_null());
+        }
+    }
+    let checked = run(
+        root,
+        &[
+            "inspect",
+            "plate.brep",
+            "--cad-cache",
+            "auto",
+            "--query",
+            r#"{"kind":"reference","member":1}"#,
+        ],
+        true,
+    );
+    let member = &checked["members"][0];
+    assert_eq!(member["status"], "verified");
+    assert_eq!(member["validation"]["self_intersection_checked"], true);
+    assert!((member["summary"]["volume"].as_f64().unwrap() - 600.).abs() < 1e-8);
+    assert_eq!(fs::read(root.join("plate.brep")).unwrap(), source);
+}
+
+#[test]
+fn strict_solid_order_shares_topology_but_not_lookalikes_or_verdicts() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let k = OcctKernel::new().unwrap();
+    let create = || k.make(&Op::Box([3., 5., 7.]), &[], 0).unwrap();
+    let (part, other) = (create(), create());
+    let turn = Frame::new([12., 3., 0.], [0., 1., 0.], [-1., 0., 0.]).unwrap();
+    let rotated = k.occurrence(&part, turn).unwrap();
+    let move_other = Frame::new([36., 0., 0.], [1., 0., 0.], [0., 1., 0.]).unwrap();
+    let independent = k.occurrence(&other, move_other).unwrap();
+    let compound = k
+        .make(&Op::Compound, &[&part, &independent, &rotated], 0)
+        .unwrap();
+    let path = root.join("three.brep");
+    k.write(&compound, &path, Format::Brep).unwrap();
+    let read = |jobs| {
+        run(
+            root,
+            &[
+                "inspect",
+                "three.brep",
+                "--jobs",
+                jobs,
+                "--cad-cache",
+                "cache",
+            ],
+            true,
+        )
+    };
+    let first = read("1");
+    let second = read("4");
+    assert_eq!(first["members"], second["members"]);
+    assert_eq!(second["profile"]["phases"]["aggregate_restores"], 1.);
+    for report in [&first, &second] {
+        assert_eq!(report["asset"]["solids"], 3);
+        assert_eq!(report["profile"]["phases"]["deep_checks"], 2.);
+        assert_eq!(report["profile"]["phases"]["validation_reuses"], 1.);
+    }
+    for (idx, item) in first["members"].as_array().unwrap().iter().enumerate() {
+        let single = run(
+            root,
+            &["inspect", "three.brep", "--member", &(idx + 1).to_string()],
+            true,
+        );
+        let world = &single["members"][0];
+        assert_eq!(world["member"], item["member"]);
+        assert_eq!(item["validation"]["self_intersection_checked"], true);
+        for field in ["bbox", "size", "solids", "edges", "faces"] {
+            assert_eq!(item["summary"][field], world["summary"][field]);
+        }
+        for axis in 0..3 {
+            let position = |row: &Json| row["summary"]["centroid"][axis].as_f64().unwrap();
+            assert!((position(item) - position(world)).abs() < 1e-9);
+        }
+        for field in ["area", "volume"] {
+            assert!(
+                (item["summary"][field].as_f64().unwrap()
+                    - world["summary"][field].as_f64().unwrap())
+                .abs()
+                    < 1e-9
+            );
+        }
+    }
+    // A repeated, unlocated reference must still fail the aggregate gate.
+    let repeated = k.make(&Op::Compound, &[&part, &part], 0).unwrap();
+    k.write(&repeated, &path, Format::Brep).unwrap();
+    let rejected = run(
+        root,
+        &["inspect", "three.brep", "--cad-cache", "cache"],
+        false,
+    );
+    assert!(rejected["profile"]["phases"]["deep_checks"].is_null());
+    assert!(
+        rejected["error"]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("repeated solid reference")
+    );
+}
+
+#[test]
+fn large_aggregate_keeps_the_serial_gate_and_member_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let k = OcctKernel::new().unwrap();
+    let a = k.make(&Op::Box([3., 5., 7.]), &[], 0).unwrap();
+    let b = k.make(&Op::Cylinder(2., 6.), &[], 0).unwrap();
+    let mut parts = (0..48)
+        .map(|i| {
+            let frame = Frame::new([i as f64 * 10., 0., 0.], [0., 1., 0.], [0., 0., 1.]).unwrap();
+            k.occurrence(if i % 2 == 0 { &a } else { &b }, frame)
+                .unwrap()
+        })
+        .collect::<Vec<_>>();
+    let write = |parts: &[_]| {
+        let body = k
+            .make(&Op::Compound, &parts.iter().collect::<Vec<_>>(), 0)
+            .unwrap();
+        k.write(&body, &root.join("group.brep"), Format::Brep)
+            .unwrap();
+    };
+    let check = |jobs, ok| run(root, &["inspect", "group.brep", "--jobs", jobs], ok);
+    write(&parts);
+    let serial = check("1", true);
+    let parallel = check("4", true);
+    assert_eq!(serial["asset"]["solids"], 48);
+    assert_eq!(serial["members"], parallel["members"]);
+    assert_eq!(serial["profile"]["phases"]["inner_parallel_checks"], 0.);
+    assert_eq!(parallel["profile"]["phases"]["inner_parallel_checks"], 1.);
+    assert_eq!(parallel["profile"]["phases"]["deep_checks"], 2.);
+    parts.push(parts[0].clone());
+    write(&parts);
+    let rejected = check("4", false);
+    assert_eq!(rejected["error"], check("1", false)["error"]);
+    assert!(rejected["profile"]["phases"]["deep_checks"].is_null());
+}

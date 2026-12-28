@@ -8,8 +8,11 @@ mod export;
 mod history;
 mod input;
 mod inspect;
+mod tasks;
 mod trial;
 pub use input::parse_json;
+pub(crate) use tasks::task_runner;
+pub use tasks::{IsolatedTask, install_task_runner};
 #[cfg(test)]
 mod tests;
 pub mod text;
@@ -173,6 +176,8 @@ pub struct CadPreview {
     #[serde(default)]
     pub(crate) quick: bool,
     #[serde(default)]
+    pub(crate) show_partial: bool,
+    #[serde(default)]
     pub(crate) node: Vec<u32>,
     pub(crate) file: PathBuf,
     pub(crate) out: PathBuf,
@@ -187,6 +192,10 @@ pub struct CadPreview {
 }
 impl<B: Backend> Session<B> {
     fn preview_cad(&mut self, mut args: CadPreview) -> Result<Json> {
+        if args.show_partial && args.quick {
+            return Err(invalid("partial diagnostics require a fine preview"));
+        }
+        let allow_partial = args.show_partial;
         if ext(&args.out) != "png" || !matches!(ext(&args.file).as_str(), "step" | "stp" | "brep") {
             return Err(invalid(
                 "preview requires STEP/STP/BREP input and PNG output",
@@ -224,7 +233,11 @@ impl<B: Backend> Session<B> {
             .backend
             .request(Request::Preview(Box::new(args)))?
             .report()?;
-        if report["verified"] != false || report["meshed"].as_u64().is_none_or(|n| n == 0) {
+        if report["verified"] != false
+            || report["meshed"].as_u64().is_none_or(|n| {
+                n == 0 && !(allow_partial && report["partial"].as_u64().is_some_and(|n| n > 0))
+            })
+        {
             return Err(Response::mismatch());
         }
         publish_file(tmp, &out, no_overwrite).map_err(failed)?;

@@ -1,16 +1,20 @@
 #include "internal.hxx"
 #include <BRepBuilderAPI_Copy.hxx>
+#include <BRepAdaptor_Surface.hxx>
 #include <BRepLib.hxx>
 #include <BRepLib_ToolTriangulatedShape.hxx>
 #include <BRepMesh_IncrementalMesh.hxx>
 #include <OSD_Parallel.hxx>
 #include <OSD_ThreadPool.hxx>
 #include <Standard_Failure.hxx>
+#include "mesh_band.hxx"
+#include "mesh_edges.hxx"
+#include <map>
 
 // A single candidate. Never reuse a triangulation (or attach one to the
 // authoritative shape), even when retrying with a smaller deflection.
-Data meshSample(const TopoDS_Shape &src, const Data &args,
-                std::atomic<size_t> *remaining, bool indexed) {
+Data meshSample(const TopoDS_Shape &src, const Data &args, std::atomic<size_t> *remaining,
+                bool indexed, unsigned recovery) {
   check((args.size() == 5 || args.size() == 6) && std::isfinite(args[0]) && args[0] > 0 &&
             args[1] > 0 && args[1] <= 180 && args[2] > 0 && args[2] <= 180 &&
             args[3] >= 1 && args[3] <= 4294967295. && std::floor(args[3]) == args[3] &&
@@ -36,17 +40,60 @@ Data meshSample(const TopoDS_Shape &src, const Data &args,
   params.Angle = args[1] * radians;
   params.AngleInterior = args[2] * radians;
   params.EnableControlSurfaceDeflectionAllSurfaces = true;
+  if (recovery) {
+    params.MeshAlgo =
+        recovery == 1 ? IMeshTools_MeshAlgoType_Delabella : IMeshTools_MeshAlgoType_Watson;
+    params.AdjustMinSize = true;
+    params.ForceFaceDeflection = true;
+    params.ControlSurfaceDeflection = true;
+    params.DeflectionInterior = args[0] * 0.5;
+    params.MinSize = args[0] * 0.01;
+  }
   auto copy = BRepBuilderAPI_Copy(src, true, false).Shape();
-  BRepMesh_IncrementalMesh build(copy, params);
+  BRepMesh_IncrementalMesh build;
+  build.SetShape(copy);
+  build.ChangeParameters() = params;
+  size_t edgeSamples = 0;
+  if (recovery) {
+    occ::handle<RecoveryContext> context = new RecoveryContext(params.MeshAlgo);
+    build.Perform(context);
+    edgeSamples = context->inserted();
+  } else {
+    build.Perform();
+  }
   check(build.IsDone(), "mesh failed");
 
+  std::map<int, double> bands;
+  if (recovery) {
+    int ordinal = 0;
+    size_t room = limit;
+    for (TopExp_Explorer it(copy, TopAbs_FACE); it.More(); it.Next()) {
+      ++ordinal;
+      const auto &face = TopoDS::Face(it.Current());
+      TopLoc_Location loc;
+      auto tri = BRep_Tool::Triangulation(face, loc);
+      if (!tri.IsNull() && tri->NbTriangles() > 0)
+        continue;
+      try {
+        const double bound = meshPeriodicBand(face, room, 0.05);
+        if (bound >= 0) {
+          bands[ordinal] = bound;
+          room -= BRep_Tool::Triangulation(face, loc)->NbTriangles();
+        }
+      } catch (const Standard_Failure &) { /* retain unresolved face */
+      }
+    }
+  }
   size_t count = 0;
   bool measured = true;
   for (TopExp_Explorer it(copy, TopAbs_FACE); it.More(); it.Next()) {
     const auto &face = TopoDS::Face(it.Current());
     TopLoc_Location loc;
     const auto &tri = BRep_Tool::Triangulation(face, loc);
-    check(!tri.IsNull() && tri->NbTriangles() > 0, "unmeshed face");
+    if (tri.IsNull() || tri->NbTriangles() == 0) {
+      check(recovery != 0, "unmeshed face");
+      continue;
+    }
     count += tri->NbTriangles();
     check(count <= limit, Status::Budget, "mesh triangle budget exceeded");
     measured &= tri->HasUVNodes() && BRep_Tool::IsGeometric(face);
@@ -71,6 +118,10 @@ Data meshSample(const TopoDS_Shape &src, const Data &args,
   const size_t stride = shading ? 6 : 3;
   Data out(indexed ? 4 : 3, 0.);
   out.reserve(out.size() + count * stride * (indexed ? 1 : 3));
+  // Recovery is a display-only ABI. Every face gets a row, including failed
+  // and all-degenerate ones. Never splice different triangulations or change
+  // the copied shape's tolerances, seams, edges or trims.
+  Data faces;
   std::vector<size_t> slots, corners;
   if (indexed)
     corners.reserve(count * 3);
@@ -78,8 +129,29 @@ Data meshSample(const TopoDS_Shape &src, const Data &args,
     const auto &face = TopoDS::Face(it.Current());
     TopLoc_Location loc;
     const auto &tri = BRep_Tool::Triangulation(face, loc);
+    size_t row = faces.size();
+    if (recovery) {
+      int type = GeomAbs_OtherSurface;
+      try {
+        if (BRep_Tool::IsGeometric(face))
+          type = BRepAdaptor_Surface(face).GetType();
+      } catch (const Standard_Failure &) { /* type metadata only */
+      }
+      faces.insert(faces.end(), {double(type), double(face.Orientation()),
+                                 double(face.NbChildren()), 0., 0., 0., 0., -1.});
+      if (tri.IsNull() || tri->NbTriangles() == 0)
+        continue;
+      faces[row + 3] = tri->HasUVNodes() ? 1. : 0.;
+      faces[row + 4] = double(tri->NbTriangles());
+    }
+    const auto fallbackStart = out[1];
     const auto &tr = loc.Transformation();
-    const double d = tri->Deflection();
+    double d = tri->Deflection();
+    if (recovery) {
+      const auto found = bands.find(int(row / 8 + 1));
+      if (found != bands.end())
+        d = std::max(d, found->second);
+    }
     measured &= std::isfinite(d) && d >= 0;
     out[0] = std::max(out[0], d);
     const bool reversed = face.Orientation() == TopAbs_REVERSED;
@@ -101,8 +173,10 @@ Data meshSample(const TopoDS_Shape &src, const Data &args,
       if (reversed != tr.IsNegative())
         std::swap(ids[1], ids[2]);
       gp_Pnt points[3];
-      for (int k = 0; k < 3; ++k)
+      for (int k = 0; k < 3; ++k) {
+        check(ids[k] >= 1 && ids[k] <= tri->NbNodes(), "invalid mesh node index");
         points[k] = tri->Node(ids[k]).Transformed(tr);
+      }
       gp_Vec flat = gp_Vec(points[0], points[1]).Crossed(gp_Vec(points[0], points[2]));
       // Parametric poles may be represented by two coincident UV boundary nodes.
       if (flat.SquareMagnitude() == 0.)
@@ -146,7 +220,14 @@ Data meshSample(const TopoDS_Shape &src, const Data &args,
       }
       ++out[2];
     }
-    check(out[2] > start, "degenerate mesh face");
+    if (recovery) {
+      faces[row + 5] = out[2] - start;
+      faces[row + 6] = out[1] - fallbackStart;
+      if (std::isfinite(d) && d >= 0 && tri->HasUVNodes())
+        faces[row + 7] = d;
+    } else {
+      check(out[2] > start, "degenerate mesh face");
+    }
   }
   if (indexed) {
     out[3] = double((out.size() - 4) / stride);
@@ -156,5 +237,12 @@ Data meshSample(const TopoDS_Shape &src, const Data &args,
   }
   if (!measured)
     out[0] = -1.;
+  if (recovery) {
+    out.insert(out.end(), faces.begin(), faces.end());
+    out.push_back(double(edgeSamples));
+    out.push_back(double(bands.size()));
+    out.push_back(double(build.GetStatusFlags()));
+    out.push_back(double(faces.size() / 8));
+  }
   return out;
 }

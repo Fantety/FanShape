@@ -173,6 +173,13 @@ try {
     $rough=Invoke-ForgeCheck @('preview','demo-library/pin.step','--view','iso','--quick','--out','pin-quick.png','--cad-cache','cad-cache','--profile','--jobs','1')
     $display=Invoke-ForgeCheck @('preview','demo-library/pin.step','--view','iso','--out','pin-display.png','--cad-cache','cad-cache','--profile','--jobs','1')
     $batch=Invoke-ForgeCheck @('inspect','demo-library/pin.step','--query',$batchQuery,'--cad-cache','cad-cache','--profile')
+    $limited=Invoke-ForgeCheck @('inspect','demo-library/pin.step','--query',$batchQuery,'--cad-cache','cad-cache','--member-timeout-ms','30000','--profile')
+    $diagnostic=Invoke-ForgeCheck @('preview','demo-library/pin.step','--view','iso','--show-partial','--out','pin-diagnostic.png','--cad-cache','cad-cache','--profile','--jobs','1')
+    if ($limited.profile.phases.isolated_checks -ne 2 -or $limited.results[0].members[0].status -ne 'verified' -or
+        $diagnostic.partial -ne 0 -or $diagnostic.meshed -ne 1 -or $diagnostic.verified -or !$diagnostic.complete -or
+        (Get-FileHash -LiteralPath 'pin-display.png').Hash -ne (Get-FileHash -LiteralPath 'pin-diagnostic.png').Hash) {
+        throw 'Isolated checks or diagnostic preview changed an intact part'
+    }
     if ($rough.quality.target_mm -ne 0.5 -or $rough.verified -or $display.quality.target_mm -ne 0.05 -or !$display.profile.phases.mesh_passes -or
         !$tree.total -or $tree.geometry_loaded -or !$display.complete -or $display.verified -or $display.unverified -ne 1 -or
         $display.profile.jobs -ne 1 -or !$display.quality.triangles -or !(Test-Path -LiteralPath 'pin-display.png') -or
