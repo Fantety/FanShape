@@ -24,6 +24,8 @@ Write-Host "Report directory: $work"
 $report=@(); $hashes=@{}; $checks=@{}
 $png=Join-Path $work 'view.png'
 $script:cache=$null
+$phaseKeys=@('step_index_ms','step_index_hits','step_parsed_entities','step_partition_imbalance','step_subset_joins','step_subset_fallbacks','step_subset_rejections',
+    'parse_ms','child_parse_ms','worker_cpu_ms','child_worker_cpu_ms','mesh_local_attempts','mesh_faces_rebuilt','mesh_faces_reused','mesh_local_fallbacks','mesh_quality_rejections','mesh_faces_short_circuited','mesh_error_analysis_ms','mesh_local_hits')
 function Invoke-Sample([string[]]$Command,[string]$CaseName) {
     $options=@('--json','--profile','--no-update-check')
     if ($j) { $options+=@('--jobs',"$j") }
@@ -44,6 +46,7 @@ function Invoke-Sample([string[]]$Command,[string]$CaseName) {
         occluded_blocks=$m.occluded_blocks;edge_samples=$m.recovery_edge_samples;primary_partition_ms=$m.primary_partition_ms;longest_child_partition_ms=$m.longest_child_partition_ms;tree_cores=$m.process_tree_average_cores;child_peak_bytes=$m.child_peak_rss_bytes;step_readers=$m.step_readers;step_join_ms=$m.step_join_ms;step_fallbacks=$m.step_serial_fallbacks;
         self_intersection_ms=$m.self_intersection_ms;deep_check_ms=$m.deep_check_ms;member_timeouts=$m.member_timeouts;recovery_ms=$m.recovery_ms;recovery_passes=$m.recovery_passes;recovery_hits=$m.recovery_hits;
         jobs=$p.jobs;mesh_ms=$m.mesh_ms;mesh_pipeline_ms=$m.mesh_pipeline_ms;mesh_queue_ms=$m.mesh_queue_ms;root_transfer_ms=$m.root_transfer_ms;avg_cores=$m.worker_average_cores;raster_ms=$m.raster_ms;restore_ms=$m.mesh_restore_ms;mesh_hits=$m.mesh_hits;raster_hits=$m.raster_hits;deep_checks=$m.deep_checks;validation_reuses=$m.validation_reuses;mesh_passes=$m.mesh_passes;conversions=$m.conversions;cache_hits=$m.cache_hits;phases=$m}
+    foreach ($key in $phaseKeys) { $row[$key]=$m[$key] }
     if ($CaseName -like 'strict-*') {
         if (!$r.asset.solids -or $r.members.Count -ne $r.asset.solids -or $m.step_readers) {throw 'strict map missing or using a browse partition'}
         for ($i=0;$i -lt $r.members.Count;$i++) {
@@ -64,6 +67,20 @@ function Invoke-Sample([string[]]$Command,[string]$CaseName) {
         if (!$row.quality -or $row.quality.target_mm -ne 0.05) { throw 'missing quality or unexpected mesh target' }
         if ($r.mode -eq 'preview') {
             $row.improved=$r.improved; $row.recovery_attempts=$r.quality.recovery_attempts; $row.diagnostics=$r.mesh_diagnostics
+            foreach ($diag in $r.mesh_diagnostics) {
+                # Older releases do not provide final candidate provenance.
+                if (!$diag.Contains('final_mesh')) { continue }
+                $final=$diag.final_mesh
+                if ($final.source -notin 'ordinary','ordinary_local','recovery','none' -or
+                    ($diag.selected -ne ($final.source -eq 'recovery')) -or
+                    ($final.source -eq 'none' -and ($final.evidence -or $null -ne $final.estimated_mm))) {throw 'inconsistent final mesh source'}
+                foreach ($face in $final.evidence.rebuilt) {
+                    $a=$face.analysis
+                    if ($face.triangles -le 0 -or $a.local_rounds -notin 1,2 -or $a.before_mm -le $face.estimated_mm -or
+                        $null -eq $a.spatial_sample_mm -or $null -eq $a.uv_interpolation_mm -or $null -eq $face.estimated_mm -or
+                        $face.estimated_mm -gt 0.05 -or $a.spatial_sample_mm -gt 0.05 -or $a.uv_interpolation_mm -gt 0.05) {throw 'unproven local mesh change'}
+                }
+            }
             $row.recovered=$r.recovered; $row.partial=$r.partial; $row.undrawable=$r.undrawable; $row.unmet=@($r.quality.unmet_members).Count
             $row.verified=$r.verified; $row.complete=$r.complete; $row.meshed=$r.meshed; $row.failed_members=@($r.failures | ForEach-Object {$_.member})
             $row.source_sha256=$r.asset.sha256; $row.selected=$r.selected; $row.total=$r.total
@@ -115,7 +132,7 @@ function Measure-Case([string]$Name,[string[]]$Command,[switch]$Cold,[switch]$Pr
         $r
     }
     $row=[ordered]@{case=$Name;jobs=if($j){$j}else{'auto'};samples=$Samples}
-    foreach ($key in 'wall_ms','build_ms','peak_bytes','child_peak_bytes','tree_cores','occluded_blocks','edge_samples','primary_partition_ms','longest_child_partition_ms','step_join_ms','step_readers','step_fallbacks','recovery_ms','recovery_passes','recovery_hits','self_intersection_ms','deep_check_ms','member_timeouts','recovered','improved','recovery_attempts','partial','undrawable','unmet','deep_checks','validation_reuses','mesh_passes','cache_hits','conversions','avg_cores','mesh_ms','mesh_pipeline_ms','mesh_queue_ms','root_transfer_ms','raster_ms','restore_ms','mesh_hits','raster_hits') {
+    foreach ($key in $phaseKeys + @('wall_ms','build_ms','peak_bytes','child_peak_bytes','tree_cores','occluded_blocks','edge_samples','primary_partition_ms','longest_child_partition_ms','step_join_ms','step_readers','step_fallbacks','recovery_ms','recovery_passes','recovery_hits','self_intersection_ms','deep_check_ms','member_timeouts','recovered','improved','recovery_attempts','partial','undrawable','unmet','deep_checks','validation_reuses','mesh_passes','cache_hits','conversions','avg_cores','mesh_ms','mesh_pipeline_ms','mesh_queue_ms','root_transfer_ms','raster_ms','restore_ms','mesh_hits','raster_hits')) {
         $v=@($runs|ForEach-Object {$_[$key]}|Where-Object {$null -ne $_}|Sort-Object)
         if (!$v.Count) { continue }
         $mid=[int][Math]::Floor(($v.Count-1)/2)

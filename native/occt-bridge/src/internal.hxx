@@ -41,9 +41,9 @@ Data exactBounds(const TopoDS_Shape &, const Policy &);
 Data productTree(const char *);
 Data readNode(Shape &, const char *, const Data &);
 Data strictCatalog(Shape &, const Shape &);
-Data stepPartition(Shape &, const char *, int, int);
+Data stepPartition(Shape &, const char *, int, int, const Data * = nullptr);
 Data stepJoin(Shape &, const Shape *const *, size_t, const Data &);
-Data readReference(Shape &, const char *, bool, bool profile);
+Data readReference(Shape &, const char *, bool step, bool profile, bool entities);
 Data referenceMember(const Shape &, double, Shape &, bool local = false, bool definition = true);
 
 // The numeric values are part of forge_v2. Diagnostics never control dispatch.

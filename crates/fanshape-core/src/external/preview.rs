@@ -88,6 +88,8 @@ struct Pending {
     prefetched: Option<recovery::Outcome>,
     errors: Vec<String>,
     evidence: Option<recovery::Evidence>,
+    rejected: Option<recovery::Evidence>,
+    ordinary: Option<recovery::Evidence>,
     partial: bool,
     recovered: bool,
     improved: bool,
@@ -238,12 +240,17 @@ fn warm_missing<K: Kernel>(
                                 None
                             };
                             let mut exhausted = false;
+                            let mut ordinary: Option<(usize, f64)> = None;
+                            let mut hint = 0;
                             for level in 0..policy.target.pass_count() {
                                 let key = format!("mesh-{id}-{level}");
                                 let settings = policy.target.pass(level, limit);
                                 let sample = cached(store, id, level, 24 + limit * 108);
                                 let hit = sample.is_some();
                                 let result = sample.unwrap_or_else(|| match &live {
+                                    Some(view) if matches!(policy.target, MeshTarget::Png) => {
+                                        view.sample_ordered(id, settings, &mut hint)
+                                    }
                                     Some(view) => view.sample(id, settings),
                                     None => worker.mesh_sample(shape.as_ref().unwrap(), settings),
                                 });
@@ -251,6 +258,11 @@ fn warm_missing<K: Kernel>(
                                     Ok(m) if m.normals.len() == m.triangles.len() => {
                                         if !hit {
                                             store.store(&key, &encode(&m, level + 1))?;
+                                        }
+                                        if let Some(d) = m.estimated_mm
+                                            && ordinary.is_none_or(|(_, e)| d < e)
+                                        {
+                                            ordinary = Some((level, d));
                                         }
                                         let met = policy.target.accepts(&m);
                                         if level == 0 {
@@ -283,7 +295,8 @@ fn warm_missing<K: Kernel>(
                             }
                             if exhausted
                                 && let Some(view) = &live
-                                && let Some(mut outcome) = recovery::warm(view.as_ref(), store, id)?
+                                && let Some(mut outcome) =
+                                    recovery::warm(view.as_ref(), store, id, ordinary)?
                             {
                                 let mut state = handoff.lock().unwrap();
                                 let bytes =
@@ -450,7 +463,7 @@ pub(crate) fn preview<K: Kernel>(k: &K, args: CadPreview) -> Result<Json> {
     };
     let store = &policy.store;
     let camera_key = format!(
-        "raster-v5-{:x}",
+        "raster-v9-{:x}",
         Sha256::digest(
             serde_json::to_vec(&(
                 &args.view,
@@ -696,8 +709,25 @@ pub(crate) fn preview<K: Kernel>(k: &K, args: CadPreview) -> Result<Json> {
     for (&id, task) in &mut work {
         if task.evidence.is_some() || !task.errors.is_empty() {
             // If both passes threw there is deliberately no face evidence.
-            recovery_attempts += task.evidence.as_ref().map_or(2, |e| e.attempts);
-            let mut row = json!({"definition":id,"selected":task.improved||task.partial||task.recovered,"recovery":task.evidence});
+            let recovery = task.rejected.as_ref().or(task.evidence.as_ref());
+            recovery_attempts += recovery.map_or(2, |e| e.attempts);
+            let selected = task.improved || task.partial || task.recovered;
+            let chosen = if selected {
+                task.evidence.as_ref()
+            } else {
+                task.ordinary.as_ref()
+            };
+            let source = if task.candidate.best.is_none() {
+                "none"
+            } else if selected && task.rejected.is_some() {
+                "ordinary_local"
+            } else if selected {
+                "recovery"
+            } else {
+                "ordinary"
+            };
+            let mut row = json!({"definition":id,"selected":selected && task.rejected.is_none(),"recovery":recovery,
+               "final_mesh":{"source":source,"estimated_mm":task.candidate.best.as_ref().and_then(|m|m.estimated_mm),"evidence":chosen}});
             if !task.errors.is_empty() {
                 row["errors"] = json!(task.errors);
             }

@@ -1,5 +1,6 @@
 //! Only reference browsing and display may use partitioned transfer. A corrupt
 //! handoff or unsupported graph is discarded before a single serial retry.
+mod part21;
 use super::*;
 use fanshape_lang::ResourceBudget;
 
@@ -31,7 +32,31 @@ pub(super) fn handoff(path: &Path, budget: ResourceBudget) -> Result<(String, u6
     Ok((format!("{:x}", hash.finalize()), count))
 }
 
-pub(super) fn read<K: Kernel>(k: &K, path: &Path, readers: u32) -> Result<ReferenceFile<K::Shape>> {
+pub(super) fn read<K: Kernel>(
+    k: &K,
+    path: &Path,
+    readers: u32,
+    store: &cache::Cache,
+) -> Result<ReferenceFile<K::Shape>> {
+    let temp = tempfile::tempdir().map_err(asset_error)?;
+    if let Some(plan) = part21::prepare(path, temp.path(), readers, store) {
+        match transfer(k, path, readers, Some(plan)) {
+            Ok(file) => {
+                performance::add("step_subset_joins", 1.);
+                return Ok(file);
+            }
+            Err(_) => performance::add("step_subset_rejections", 1.),
+        }
+    }
+    performance::add("step_subset_fallbacks", 1.);
+    transfer(k, path, readers, None)
+}
+fn transfer<K: Kernel>(
+    k: &K,
+    path: &Path,
+    readers: u32,
+    plan: Option<part21::Plan>,
+) -> Result<ReferenceFile<K::Shape>> {
     let run = task_runner().ok_or_else(|| asset_error("no reader isolation"))?;
     let mut budget = ResourceBudget::current();
     budget.memory_mb = (budget.memory_mb - 768) / readers as usize;
@@ -42,29 +67,52 @@ pub(super) fn read<K: Kernel>(k: &K, path: &Path, readers: u32) -> Result<Refere
         let mut tasks = vec![];
         for rank in 1..readers {
             let output = temp.path().join(format!("part-{rank}.bin"));
+            let file = plan.as_ref().map(|p| &p.files[rank as usize - 1]);
             let task = IsolatedTask::StepPartition {
-                source: path.to_owned(),
+                source: file.map_or_else(|| path.to_owned(), |f| f.0.clone()),
+                subset: plan
+                    .as_ref()
+                    .zip(file)
+                    .map(|(p, f)| (f.1.clone(), f.2, p.batches[rank as usize].clone())),
                 output: output.clone(),
                 rank,
                 readers,
             };
-            tasks.push((
-                output,
-                scope.spawn(move || {
-                    let result = run(task, budget);
-                    (result, performance::take())
-                }),
-            ));
+            // Verify private handoffs as workers finish, concurrently with the
+            // primary transfer. Native handles stay on the owning thread.
+            tasks.push(scope.spawn(move || {
+                let result = run(task, budget).and_then(|mut reply| {
+                    let labels: Vec<u32> =
+                        serde_json::from_value(reply["labels"].take()).map_err(asset_error)?;
+                    let (hash, bytes) = handoff(&output, budget)?;
+                    if reply["sha256"] != hash || reply["bytes"] != bytes {
+                        return Err(asset_error("corrupted STEP handoff"));
+                    }
+                    performance::add("partition_bytes", bytes as f64);
+                    Ok((output, labels))
+                });
+                (result, performance::take())
+            }));
         }
+        let before = performance::value("step_partition_transfer_ms");
         let primary = {
             let _timer = performance::span("primary_partition_ms");
-            k.step_partition(path, 0, readers).map_err(asset_error)
+            if let Some(plan) = &plan {
+                k.planned_step(path, 0, readers, plan.entities, &plan.batches)
+            } else {
+                k.step_partition(path, 0, readers)
+            }
+            .map_err(asset_error)
         };
         let mut children = Vec::new();
-        for (output, task) in tasks {
+        let mut transfers = vec![performance::value("step_partition_transfer_ms") - before];
+        for task in tasks {
             let (reply, metrics) = task
                 .join()
                 .map_err(|_| asset_error("partition worker failed"))?;
+            if let Some(&ms) = metrics.get("step_partition_transfer_ms") {
+                transfers.push(ms);
+            }
             if let Some(&ms) = metrics.get("child_worker_ms") {
                 performance::peak("longest_child_partition_ms", ms);
             }
@@ -75,19 +123,19 @@ pub(super) fn read<K: Kernel>(k: &K, path: &Path, readers: u32) -> Result<Refere
                     performance::add(&key, value);
                 }
             }
-            let mut reply = reply?;
-            let labels: Vec<u32> =
-                serde_json::from_value(reply["labels"].take()).map_err(asset_error)?;
-            let (hash, bytes) = handoff(&output, budget)?;
-            if reply["sha256"] != hash || reply["bytes"] != bytes {
-                return Err(asset_error("corrupted STEP handoff"));
-            }
-            performance::add("partition_bytes", bytes as f64);
+            let (output, labels) = reply?;
             children.push((k.read_binary(&output).map_err(asset_error)?, labels));
         }
         let (session, _) = primary?;
         let _t = performance::span("step_join_ms");
         let file = k.step_join(&session, &children).map_err(asset_error)?;
+        let sum = transfers.iter().sum::<f64>();
+        if sum > 0. && transfers.len() == readers as usize {
+            performance::peak(
+                "step_partition_imbalance",
+                transfers.into_iter().fold(0., f64::max) * readers as f64 / sum,
+            );
+        }
         performance::add("step_parallel_joins", 1.);
         Ok(file)
     })

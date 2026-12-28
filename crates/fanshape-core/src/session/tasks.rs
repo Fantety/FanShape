@@ -10,6 +10,7 @@ pub enum IsolatedTask {
         output: PathBuf,
         rank: u32,
         readers: u32,
+        subset: Option<(String, u32, Vec<u32>)>,
     },
     CheckMember {
         source: PathBuf,

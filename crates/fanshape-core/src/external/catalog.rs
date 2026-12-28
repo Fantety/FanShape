@@ -59,6 +59,7 @@ fn convert<K: Kernel>(
     format: Format,
     node: &[u32],
     readers: u32,
+    digest: &str,
 ) -> Result<ReferenceFile<K::Shape>> {
     let _t = performance::span("conversion_ms");
     performance::add("conversions", 1.);
@@ -66,7 +67,7 @@ fn convert<K: Kernel>(
         return k.read_node(path, node).map_err(asset_error);
     }
     if readers > 1 {
-        match parallel::read(k, path, readers) {
+        match parallel::read(k, path, readers, &cache::Cache::new(digest, "step")) {
             Ok(file) => return Ok(file),
             Err(_err) => {
                 performance::add("step_serial_fallbacks", 1.);
@@ -233,7 +234,7 @@ impl<S: Clone> Catalog<S> {
         let (file, live) = if let Some(index) = file {
             (index, None)
         } else {
-            let file = convert(k, path, format, node, readers)?;
+            let file = convert(k, path, format, node, readers, &digest)?;
             let mut index = Index {
                 members: file.members,
                 roots: file.roots,
@@ -337,7 +338,14 @@ impl<S: Clone> Catalog<S> {
             if let Some(shape) = read() {
                 return Ok(shape);
             }
-            let file = convert(k, &self.source, self.format, &self.node, self.readers)?;
+            let file = convert(
+                k,
+                &self.source,
+                self.format,
+                &self.node,
+                self.readers,
+                &self.digest,
+            )?;
             if file.members != self.file.members
                 || file.roots != self.file.roots
                 || file.transferred != self.file.transferred
@@ -382,6 +390,7 @@ impl<S: Clone> Catalog<S> {
                 self.format,
                 &self.node,
                 self.readers,
+                &self.digest,
             )?);
             return self.get(k, i);
         }

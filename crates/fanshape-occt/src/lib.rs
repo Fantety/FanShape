@@ -787,14 +787,23 @@ impl Kernel for OcctKernel {
         reference::file(catalog, &data)
     }
     fn step_partition(&self, path: &Path, rank: u32, readers: u32) -> Result<(Shape, Vec<u32>)> {
-        let (shape, values) = self.call(
-            Operation::StepPartition,
-            &[],
-            &[rank.into(), readers.into()],
-            Some(path),
-            0,
-        )?;
-        let [parse, plan, labels @ ..] = values.as_slice() else {
+        self.planned_step(path, rank, readers, 0, &[])
+    }
+    fn planned_step(
+        &self,
+        path: &Path,
+        rank: u32,
+        readers: u32,
+        entities: u32,
+        batches: &[Vec<u32>],
+    ) -> Result<(Shape, Vec<u32>)> {
+        let mut args = vec![rank.into(), readers.into(), entities.into()];
+        for batch in batches {
+            args.push(batch.len() as f64);
+            args.extend(batch.iter().copied().map(f64::from));
+        }
+        let (shape, values) = self.call(Operation::PlannedStep, &[], &args, Some(path), 0)?;
+        let [parse, plan, parsed, transfer, labels @ ..] = values.as_slice() else {
             return Err("missing partition header".into());
         };
         if labels.is_empty()
@@ -805,6 +814,8 @@ impl Kernel for OcctKernel {
             return Err("invalid product labels".into());
         }
         performance::add("parse_ms", *parse);
+        performance::add("step_parsed_entities", *parsed);
+        performance::add("step_partition_transfer_ms", *transfer);
         performance::add("step_plan_ms", *plan);
         performance::add("partition_products", labels.len() as f64);
         Ok((
@@ -836,7 +847,7 @@ impl Kernel for OcctKernel {
         let (catalog, data) = self.call(
             Operation::ReadReference,
             &[],
-            &[f64::from(step), f64::from(performance::enabled())],
+            &[f64::from(step), f64::from(performance::enabled()), 1.],
             Some(path),
             0,
         )?;
@@ -897,8 +908,8 @@ impl Kernel for OcctKernel {
         ];
         let _t = performance::span("recovery_task_ms");
         performance::add("recovery_passes", 1.);
-        let (_, data) = self.call_buffer(Operation::RecoveryMesh, &[s], &values, None, pass)?;
-        mesh::recovery(data.as_slice(), settings)
+        let (_, data) = self.call_buffer(Operation::RecoveryMesh, &[s], &values, None, pass + 3)?;
+        mesh::detailed(data.as_slice(), settings)
     }
     fn mesh_sample(&self, s: &Shape, settings: MeshSettings) -> Result<MeshSample> {
         let args = [

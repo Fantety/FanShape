@@ -441,3 +441,158 @@ fn planar_support_can_cross_an_internal_partition_but_not_a_step() -> Result<()>
     }
     Ok(())
 }
+
+#[test]
+fn independent_spline_refinement_preserves_closed_edges_and_brep() -> Result<()> {
+    use std::collections::BTreeMap;
+    let k = OcctKernel::new()?;
+    let mut refined = 0;
+    for (scale, rise, warp) in [(1., 1., 0.), (1.7, 2., 0.1), (0.8, 4., -0.12)] {
+        // Cubic patches with a planar rim, unequal U/V scales and a family of
+        // nonlinear parametrisations. Add a disconnected component whose six
+        // planar faces must never be retriangulated by the local modifier.
+        let grid = [0., 1. / 12., 0.25, 0.5, 0.75, 11. / 12., 1.];
+        let mut poles = vec![];
+        for v in grid {
+            for u in grid {
+                let z = 16. * rise * u * (1. - u) * v * (1. - v);
+                poles.push([scale * 20. * (u + warp * z), 15. * v, z]);
+            }
+        }
+        let patch = k.make(
+            &Op::Surface {
+                spline: Box::new(Spline {
+                    poles,
+                    fit: FitReport {
+                        function: "patch".into(),
+                        kind: "surface".into(),
+                        tol: 0.001,
+                        max_sample_error: 0.,
+                        samples: 49,
+                        intervals: vec![4, 4],
+                        periodic: vec![false, false],
+                        closed: false,
+                    },
+                }),
+                cap: true,
+                thickness: None,
+            },
+            &[],
+            0,
+        )?;
+        let cube = k.make(&Op::Box([2.; 3]), &[], 0)?;
+        let other = k.make(&Op::Move([-10., 0., 0.]), &[&cube], 0)?;
+        let body = k.make(&Op::Compound, &[&patch, &other], 0)?;
+        let before = k.analyze(&patch, false)?;
+        for deflection in [0.05, 0.09, 0.14] {
+            let settings = MeshSettings {
+                deflection,
+                boundary_angle: 24.,
+                interior_angle: 32.,
+                triangle_limit: 100000,
+                shading: true,
+            };
+            let ordinary = k.mesh_sample(&body, settings)?;
+            let recovery = k.recovery_mesh(&body, settings, 3)?;
+            let candidate = recovery.sample.unwrap();
+            let changes: Vec<_> = recovery
+                .faces
+                .iter()
+                .filter(|f| f.analysis.as_ref().is_some_and(|a| a.local_rounds > 0))
+                .collect();
+            if changes.is_empty() {
+                assert_eq!(ordinary.triangles, candidate.triangles);
+                assert_eq!(ordinary.normals, candidate.normals);
+                continue;
+            }
+            refined += 1;
+            assert_eq!(changes.len(), 1);
+            let face = changes[0];
+            assert_eq!(face.surface, "bspline");
+            let info = face.analysis.as_ref().unwrap();
+            assert!(info.spatial_sample_mm.is_some_and(|d| d <= 0.05));
+            assert!(info.uv_interpolation_mm.is_some_and(|d| d <= 0.05));
+            assert!(candidate.estimated_mm.unwrap() < ordinary.estimated_mm.unwrap());
+            assert!(candidate.fallback_corners <= ordinary.fallback_corners);
+            let a = info.triangle_offset as usize;
+            let b = a + face.triangles as usize;
+            let old_end = b - info.added_triangles as usize;
+            assert_eq!(ordinary.triangles[..a], candidate.triangles[..a]);
+            assert_eq!(ordinary.triangles[old_end..], candidate.triangles[b..]);
+            assert_eq!(ordinary.normals[old_end..], candidate.normals[b..]);
+            // Interior edges cancel in pairs. The directed boundary segments
+            // must be identical down to the last bit, including subdivisions.
+            let rim = |triangles: &[Triangle]| {
+                let mut edges = BTreeMap::new();
+                for t in triangles {
+                    for i in 0..3 {
+                        let x = t[i].map(f64::to_bits);
+                        let y = t[(i + 1) % 3].map(f64::to_bits);
+                        *edges.entry((x.min(y), x.max(y))).or_insert(0i32) +=
+                            if x < y { 1 } else { -1 };
+                    }
+                }
+                edges.retain(|_, n| *n != 0);
+                edges
+            };
+            assert_eq!(
+                rim(&ordinary.triangles[a..old_end]),
+                rim(&candidate.triangles[a..b])
+            );
+            let tight = k.recovery_mesh(
+                &body,
+                MeshSettings {
+                    triangle_limit: ordinary.triangles.len() as u32,
+                    ..settings
+                },
+                3,
+            )?;
+            assert_eq!(tight.sample.unwrap().triangles, ordinary.triangles);
+        }
+        assert_eq!(before, k.analyze(&patch, false)?);
+    }
+    assert!(refined > 0);
+    Ok(())
+}
+
+#[test]
+fn wrong_step_partition_identity_is_not_accepted() -> Result<()> {
+    let k = OcctKernel::new()?;
+    let a = k.make(&Op::Box([3., 4., 5.]), &[], 0)?;
+    let b = k.make(&Op::Cylinder(2., 3.), &[], 0)?;
+    let path = std::env::temp_dir().join(format!("fanshape-partition-{}.step", std::process::id()));
+    k.write_step_scene(
+        &[
+            StyledShape {
+                name: "first",
+                shape: &a,
+                rgb: [20, 30, 40],
+            },
+            StyledShape {
+                name: "second",
+                shape: &b,
+                rgb: [10, 90, 50],
+            },
+        ],
+        &path,
+    )?;
+    let entities = std::fs::read_to_string(&path)
+        .unwrap()
+        .lines()
+        .filter(|s| s.trim_start().starts_with('#') && s.contains(" = "))
+        .count() as u32;
+    let (main, first) = k.step_partition(&path, 0, 2)?;
+    let (child, mut second) = k.step_partition(&path, 1, 2)?;
+    let plan = [first.clone(), second.clone()];
+    assert!(k.planned_step(&path, 0, 2, entities, &plan).is_ok());
+    assert!(k.planned_step(&path, 0, 2, entities + 1, &plan).is_err());
+    assert!(
+        k.planned_step(&path, 0, 2, entities, &[first.clone(), first.clone()])
+            .is_err()
+    );
+    second[0] = first[0];
+    assert!(k.step_join(&main, &[(child, second)]).is_err());
+    assert_eq!(k.read_reference(&path, Format::Step)?.members, 2);
+    std::fs::remove_file(path).unwrap();
+    Ok(())
+}

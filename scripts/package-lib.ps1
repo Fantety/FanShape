@@ -21,6 +21,7 @@ function Get-SkillTemplate($Directory) {
 function Get-ProjectFiles($Root, $Assets, $Template) {
     $Assets
     $Template
+    Get-Item -LiteralPath "$Root/scripts/check-preview.py"
     Get-Item -LiteralPath "$Root/assets/fanshape.svg", "$Root/assets/fanshape.png", "$Root/assets/fanshape.ico"
     Get-Item -Force -LiteralPath "$Root/.gitattributes", "$Root/.gitignore", "$Root/AGENTS.md", "$Root/Cargo.toml", "$Root/Cargo.lock"
     Get-ChildItem -LiteralPath "$Root/scripts", "$Root/tests", "$Root/.github/workflows" -File | Where-Object Name -Match '\.(ps1|sh|cmake|json|mjs|cjs|yml|md)$'

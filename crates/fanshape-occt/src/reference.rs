@@ -8,7 +8,13 @@ fn integer(x: f64, max: u32) -> Result<u32> {
 }
 
 pub(super) fn file(shape: Option<Shape>, data: &[f64]) -> Result<ReferenceFile<Shape>> {
-    let data = if data.len() == 7 {
+    if data.len() == 8 {
+        performance::add(
+            "step_parsed_entities",
+            integer(data[7], i32::MAX as u32)?.into(),
+        );
+    }
+    let data = if data.len() == 7 || data.len() == 8 {
         for (name, &value) in ["parse_ms", "root_transfer_ms", "collect_ms", "definitions"]
             .into_iter()
             .zip(&data[3..])

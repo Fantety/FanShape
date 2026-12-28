@@ -9,6 +9,8 @@
 #include <Standard_Failure.hxx>
 #include "mesh_band.hxx"
 #include "mesh_edges.hxx"
+#include "mesh_local.hxx"
+#include "mesh_order.hxx"
 #include <map>
 
 // A single candidate. Never reuse a triangulation (or attach one to the
@@ -16,9 +18,16 @@
 Data meshSample(const TopoDS_Shape &src, const Data &args, std::atomic<size_t> *remaining,
                 bool indexed, unsigned recovery) {
   check((args.size() == 5 || args.size() == 6) && std::isfinite(args[0]) && args[0] > 0 &&
-            args[1] > 0 && args[1] <= 180 && args[2] > 0 && args[2] <= 180 &&
-            args[3] >= 1 && args[3] <= 4294967295. && std::floor(args[3]) == args[3] &&
-            (args[4] == 0 || args[4] == 1), "invalid mesh settings");
+            args[1] > 0 && args[1] <= 180 && args[2] > 0 && args[2] <= 180 && args[3] >= 1 &&
+            args[3] <= 4294967295. && std::floor(args[3]) == args[3] &&
+            (args[4] == 0 || args[4] == 1),
+        "invalid mesh settings");
+  const bool ordered = recovery >= 7;
+  const auto hint = ordered ? recovery - 7 : 0;
+  if (ordered)
+    recovery = 0;
+  const bool detailed = recovery >= 4;
+  const bool retry = recovery != 0 && recovery != 6;
   const bool shading = args[4] != 0;
   const auto limit = size_t(args[3]);
   constexpr double radians = 3.14159265358979323846 / 180.;
@@ -40,9 +49,9 @@ Data meshSample(const TopoDS_Shape &src, const Data &args, std::atomic<size_t> *
   params.Angle = args[1] * radians;
   params.AngleInterior = args[2] * radians;
   params.EnableControlSurfaceDeflectionAllSurfaces = true;
-  if (recovery) {
-    params.MeshAlgo =
-        recovery == 1 ? IMeshTools_MeshAlgoType_Delabella : IMeshTools_MeshAlgoType_Watson;
+  if (retry) {
+    params.MeshAlgo = (recovery == 1 || recovery == 4) ? IMeshTools_MeshAlgoType_Delabella
+                                                       : IMeshTools_MeshAlgoType_Watson;
     params.AdjustMinSize = true;
     params.ForceFaceDeflection = true;
     params.ControlSurfaceDeflection = true;
@@ -54,17 +63,23 @@ Data meshSample(const TopoDS_Shape &src, const Data &args, std::atomic<size_t> *
   build.SetShape(copy);
   build.ChangeParameters() = params;
   size_t edgeSamples = 0;
-  if (recovery) {
+  if (retry) {
     occ::handle<RecoveryContext> context = new RecoveryContext(params.MeshAlgo);
     build.Perform(context);
     edgeSamples = context->inserted();
+  } else if (ordered) {
+    occ::handle<OrderedContext> context = new OrderedContext(params.MeshAlgo, hint);
+    build.Perform(context);
+    if (build.IsDone() && context->missing && context->missing <= 50000 &&
+        !(build.GetStatusFlags() & IMeshData_UserBreak))
+      return {-7., double(context->missing), double(context->skipped)};
   } else {
     build.Perform();
   }
   check(build.IsDone(), "mesh failed");
 
   std::map<int, double> bands;
-  if (recovery) {
+  if (retry) {
     int ordinal = 0;
     size_t room = limit;
     for (TopExp_Explorer it(copy, TopAbs_FACE); it.More(); it.Next()) {
@@ -84,18 +99,23 @@ Data meshSample(const TopoDS_Shape &src, const Data &args, std::atomic<size_t> *
       }
     }
   }
-  size_t count = 0;
+  size_t count = 0, faceCount = 0, affected = 0;
+  bool complete = true;
   bool measured = true;
+  bool postprocessed = (ordered || detailed) && bands.empty();
   for (TopExp_Explorer it(copy, TopAbs_FACE); it.More(); it.Next()) {
     const auto &face = TopoDS::Face(it.Current());
     TopLoc_Location loc;
+    ++faceCount;
     const auto &tri = BRep_Tool::Triangulation(face, loc);
     if (tri.IsNull() || tri->NbTriangles() == 0) {
+      complete = false;
       check(recovery != 0, "unmeshed face");
       continue;
     }
     count += tri->NbTriangles();
     check(count <= limit, Status::Budget, "mesh triangle budget exceeded");
+    postprocessed &= !tri->Parameters().IsNull();
     measured &= tri->HasUVNodes() && BRep_Tool::IsGeometric(face);
   }
   // A few large parts can consume the unused slots of small neighbours.
@@ -107,11 +127,24 @@ Data meshSample(const TopoDS_Shape &src, const Data &args, std::atomic<size_t> *
     } while (!remaining->compare_exchange_weak(available, available - count));
   }
   try {
-    BRepLib::UpdateDeflection(copy);
+    // On these fresh copies OCCT's postprocessor sets Parameters only
+    // AFTER calling this same estimator. Never reuse an imported estimate.
+    if (!postprocessed)
+      BRepLib::UpdateDeflection(copy);
   } catch (const Standard_Failure &) {
     measured = false;
   }
 
+  if (detailed && measured && complete) {
+    for (TopExp_Explorer it(copy, TopAbs_FACE); it.More(); it.Next()) {
+      TopLoc_Location loc;
+      const auto &tri = BRep_Tool::Triangulation(TopoDS::Face(it.Current()), loc);
+      if (tri->Deflection() > .05)
+        ++affected;
+    }
+  }
+  Data details;
+  double analysisMs = 0;
   // Legacy: three corner records per triangle. Indexed: one XYZ[+normal]
   // record per face-local node and a trailing array of zero-based indices.
   // Never weld across faces or share a flat fallback across corners.
@@ -128,7 +161,43 @@ Data meshSample(const TopoDS_Shape &src, const Data &args, std::atomic<size_t> *
   for (TopExp_Explorer it(copy, TopAbs_FACE); it.More(); it.Next()) {
     const auto &face = TopoDS::Face(it.Current());
     TopLoc_Location loc;
-    const auto &tri = BRep_Tool::Triangulation(face, loc);
+    auto tri = BRep_Tool::Triangulation(face, loc);
+    Evidence evidence;
+    if (detailed && (tri.IsNull() || tri->NbTriangles() == 0 || tri->Deflection() > .05)) {
+      using Clock = std::chrono::steady_clock;
+      auto start = Clock::now();
+      if (tri.IsNull() || tri->NbTriangles() == 0) {
+        evidence.kind = missingReason(face);
+      } else {
+        try {
+          if (!analyze(face, loc, tri, evidence)) {
+            evidence.kind = 9;
+            evidence.fallback = 1;
+          } else if (!complete || !measured || affected * 100 > faceCount * 35)
+            evidence.fallback = 2;
+          else if (evidence.residual > .05 || bands.count(int(faces.size() / 8 + 1)))
+            evidence.fallback = 3;
+          else if (count + 2 > limit)
+            evidence.fallback = 4;
+          else {
+            auto next = evidence;
+            const auto improved = refineInterior(face, loc, tri, limit - count, .05, next);
+            if (next.rounds && next.parametric <= .05 && next.spatial <= .05 &&
+                improved->Deflection() <= .05 && improved->Deflection() < tri->Deflection()) {
+              count += improved->NbTriangles() - tri->NbTriangles();
+              tri = improved;
+              evidence = next;
+            } else
+              evidence.fallback = 5;
+          }
+        } catch (const Standard_Failure &) {
+          evidence.fallback = 6;
+        }
+      }
+      analysisMs += std::chrono::duration<double, std::milli>(Clock::now() - start).count();
+    }
+    if (detailed)
+      evidence.write(details);
     size_t row = faces.size();
     if (recovery) {
       int type = GeomAbs_OtherSurface;
@@ -222,6 +291,7 @@ Data meshSample(const TopoDS_Shape &src, const Data &args, std::atomic<size_t> *
     }
     if (recovery) {
       faces[row + 5] = out[2] - start;
+      if (detailed && out[2] == start) details[details.size()-4] = missingReason(face);
       faces[row + 6] = out[1] - fallbackStart;
       if (std::isfinite(d) && d >= 0 && tri->HasUVNodes())
         faces[row + 7] = d;
@@ -243,6 +313,10 @@ Data meshSample(const TopoDS_Shape &src, const Data &args, std::atomic<size_t> *
     out.push_back(double(bands.size()));
     out.push_back(double(build.GetStatusFlags()));
     out.push_back(double(faces.size() / 8));
+  }
+  if (detailed) {
+    out.insert(out.end(), details.begin(), details.end());
+    out.insert(out.end(), {analysisMs, double(faceCount), -4.});
   }
   return out;
 }

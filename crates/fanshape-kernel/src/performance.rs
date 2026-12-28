@@ -41,6 +41,9 @@ pub fn add(name: &str, n: f64) {
         });
     }
 }
+pub fn value(key: &str) -> f64 {
+    METRICS.with_borrow(|m| m.get(key).copied().unwrap_or_default())
+}
 pub fn take() -> Metrics {
     METRICS.take()
 }

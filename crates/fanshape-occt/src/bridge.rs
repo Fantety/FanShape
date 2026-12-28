@@ -297,11 +297,30 @@ impl CatalogView for FrozenCatalog<'_> {
         let data = self.display_data(id, s, 0)?;
         super::mesh::indexed(data.as_slice(), s)
     }
+    fn sample_ordered(&self, id: u32, s: MeshSettings, hint: &mut u32) -> Result<MeshSample> {
+        let _t = performance::span("mesh_ms");
+        performance::add("mesh_passes", 1.);
+        let data = self.display_data(id, s, 7 + (*hint).min(50000))?;
+        if let &[-7., face, skipped] = data.as_slice() {
+            if !(1.0..=50000.).contains(&face)
+                || face.fract() != 0.
+                || skipped < 0.
+                || skipped.fract() != 0.
+            {
+                return Err("invalid missing face hint".into());
+            }
+            *hint = face as u32;
+            performance::add("mesh_faces_short_circuited", skipped);
+            return Err("unmeshed face (mesh_sample)".into());
+        }
+        *hint = 0;
+        super::mesh::indexed(data.as_slice(), s)
+    }
     fn recovery(&self, id: u32, s: MeshSettings, pass: u32) -> Result<RecoveryMesh> {
         let _t = performance::span("recovery_task_ms");
         performance::add("recovery_passes", 1.);
-        let data = self.display_data(id, s, pass)?;
-        super::mesh::recovery(data.as_slice(), s)
+        let data = self.display_data(id, s, pass + 3)?;
+        super::mesh::detailed(data.as_slice(), s)
     }
 }
 impl FrozenCatalog<'_> {

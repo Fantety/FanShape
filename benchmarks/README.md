@@ -89,3 +89,16 @@ $env:FANSHAPE_MEMORY_MB=8192
 ```
 
 `deep` 逐项比较串行与并发的摘要、状态及失败码。`limited` 单独记录超时，超时不是通过凭据。`partial` 强制重绘诊断图。冷启动每轮使用全新目录，分区浏览不预热串行和工程缓存。对比实际执行次数和质量回执，不将最终图片命中与重绘混合统计。主进程与最大子进程的 RSS 是分开的峰值，并非同一时刻的进程树内存；如需总量，另行采样整个进程树。源文件、派生几何、缓存和原始报告只保留在本地。
+
+脚本单列 `step_index_ms`、`step_parsed_entities`、`step_partition_imbalance`、子集命中/回退、`mesh_faces_short_circuited`、局部尝试、改动面、复用面、拒绝和误差分析耗时的中位数与 P95。未执行的阶段可缺失。`parse_ms` 与 `child_parse_ms` 是主进程与子进程累计时间，不要将它们相加作为总延迟。图像命中和重绘要核对相同的最终网格回执；脚本还校验 `final_mesh` 的来源以及 `rebuilt` 的独立测量证据。旧版本没有这些字段时仅用于建立对照。比较不同版本的异常场景时，不要更新黄金图来消除差异，应单独审查固定相机与自动取景的变化。
+
+### 检查局部网格对画面的影响（开发验收）
+
+在同一台机器上，用两个 Release 和各自空的缓存目录分别运行一次默认四视图和一次固定相机 `preview`。每次都保留默认精细策略、相同尺寸和完整可见性，不用 `--show-partial` 或 `--quick`。固定相机通过 `--preview $camera` 指定同一组 `direction`、`center`、`span` 和可选的 `up`。将四视图 `--json` 回执保存为 UTF-8。示例中的文件路径均为调用者自选的本地测试输出。
+
+```powershell
+python scripts/check-preview.py --caches old-cache new-cache --receipts old.json new.json `
+  --quad old.png new.png --fixed old-fixed.png new-fixed.png --camera $camera
+```
+
+开发脚本需要 NumPy 和 Pillow；不属于 Skill 或 CLI 运行依赖。它按定义验证缓存校验和、装配索引、精确几何和普通网格，核对最终三角形总数、改变面的有向边界、其他面的坐标与逐角法线。比较解码后的 RGB 像素，仅允许变化三角形的投影包围矩形及一像素轮廓邻域内存在差异。没有几何变化时必须逐像素相同。这是保守的差分检查，不证明矩形内每一处变化都正确。新增恢复件、取景变化、多个缓存代次或候选身份不明确时应另行复核，不能直接更新基准图。

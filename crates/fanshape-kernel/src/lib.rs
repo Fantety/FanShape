@@ -37,6 +37,21 @@ pub struct MeshSample {
     pub estimated_mm: Option<f64>,
     pub fallback_corners: usize,
 }
+/// Display-only independent samples. Missing values are unknown, not zero.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct FaceAnalysis {
+    pub classification: String,
+    pub before_mm: Option<f64>,
+    pub uv_interpolation_mm: Option<f64>,
+    pub spatial_sample_mm: Option<f64>,
+    pub worst_uv: Option<[f64; 2]>,
+    pub node_residual_mm: Option<f64>,
+    pub local_rounds: u32,
+    /// Zero-based offset in this candidate, after excluding degenerate triangles.
+    pub triangle_offset: u32,
+    pub added_triangles: u32,
+    pub fallback: Option<String>,
+}
 /// One face in an independent, display-only recovery pass. Indices start at 1.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct MeshFace {
@@ -49,6 +64,8 @@ pub struct MeshFace {
     pub degenerate: u32,
     pub fallback_corners: u32,
     pub estimated_mm: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub analysis: Option<FaceAnalysis>,
 }
 pub struct RecoveryMesh {
     pub edge_samples: u32,
@@ -409,6 +426,16 @@ pub type ProbeResult = std::result::Result<WallSample, ProbeFailure>;
 /// Only read-only, definition-local operations may borrow a frozen catalog.
 pub trait CatalogView: Sync {
     fn sample(&self, id: u32, settings: MeshSettings) -> Result<MeshSample>;
+    /// A previous missing face can only influence traversal order. It is
+    /// never evidence of a failure at a different resolution.
+    fn sample_ordered(
+        &self,
+        id: u32,
+        settings: MeshSettings,
+        _hint: &mut u32,
+    ) -> Result<MeshSample> {
+        self.sample(id, settings)
+    }
     fn recovery(&self, _id: u32, _settings: MeshSettings, _pass: u32) -> Result<RecoveryMesh> {
         Err("catalog recovery unavailable".into())
     }
@@ -613,6 +640,21 @@ pub trait Kernel {
         _readers: u32,
     ) -> Result<(Self::Shape, Vec<u32>)> {
         Err("partitioned STEP transfer unavailable".into())
+    }
+    /// An empty plan requests the legacy full-model partition. A planned
+    /// primary must independently verify the complete set of transfer targets.
+    fn planned_step(
+        &self,
+        path: &Path,
+        rank: u32,
+        readers: u32,
+        _entities: u32,
+        batches: &[Vec<u32>],
+    ) -> Result<(Self::Shape, Vec<u32>)> {
+        if !batches.is_empty() {
+            return Err("planned transfer unavailable".into());
+        }
+        self.step_partition(path, rank, readers)
     }
     fn step_join(
         &self,

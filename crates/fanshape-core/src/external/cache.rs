@@ -28,9 +28,16 @@ impl Cache {
         if readers > 1
             && let Some(dir) = &mut self.0
         {
-            let mut name = dir.file_name().unwrap().to_os_string();
-            name.push(format!("-browse-v3-{readers}"));
-            dir.set_file_name(name);
+            // Never combine shapes from different partition generations.
+            // A completed legacy catalog remains independently readable.
+            let base = dir.file_name().unwrap().to_string_lossy();
+            let legacy = dir.with_file_name(format!("{base}-browse-v3-{readers}"));
+            let current = dir.with_file_name(format!("{base}-browse-v4-{readers}"));
+            *dir = if !current.join("index").is_file() && legacy.join("index").is_file() {
+                legacy
+            } else {
+                current
+            };
         }
         self
     }

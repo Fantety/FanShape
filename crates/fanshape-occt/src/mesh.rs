@@ -53,6 +53,131 @@ pub(super) fn indexed(data: &[f64], settings: MeshSettings) -> Result<MeshSample
     })
 }
 
+pub(super) fn detailed(data: &[f64], settings: MeshSettings) -> Result<RecoveryMesh> {
+    let [payload @ .., time, n, -4.] = data else {
+        return Err("missing local mesh diagnostics".into());
+    };
+    if !time.is_finite() || *time < 0. || !(1.0..=50000.).contains(n) || n.fract() != 0. {
+        return Err("invalid analysis header".into());
+    }
+    let count = *n as usize;
+    let (mesh, rows) = payload.split_at(
+        payload
+            .len()
+            .checked_sub(count * 10)
+            .ok_or("truncated local mesh")?,
+    );
+    let mut result = recovery(mesh, settings)?;
+    if result.faces.len() != count || rows.iter().any(|v| !v.is_finite()) {
+        return Err("invalid analysis rows".into());
+    }
+    let mut changed = 0;
+    let mut attempts = 0;
+    let mut rejected = 0;
+    let mut offset = 0;
+    for (
+        face,
+        &[
+            before,
+            param,
+            spatial,
+            u,
+            v,
+            residual,
+            kind,
+            rounds,
+            reason,
+            added,
+        ],
+    ) in result.faces.iter_mut().zip(rows.as_chunks::<10>().0)
+    {
+        let triangle_offset = offset;
+        offset += face.triangles;
+        if ![kind, rounds, reason, added]
+            .iter()
+            .all(|v| v.fract() == 0. && *v >= 0.)
+            || rounds > 2.
+            || (rounds == 0.) != (added == 0.)
+            || (added > 0. && (added >= f64::from(face.triangles) || added % 2. != 0.))
+            || [before, param, spatial, residual]
+                .iter()
+                .any(|&x| x < 0. && x != -1.)
+        {
+            return Err("invalid analysis metadata".into());
+        }
+        if kind == 0. && reason == 0. && rounds == 0. {
+            continue;
+        }
+        let classification = [
+            "unknown",
+            "uv_interpolation",
+            "spatial_chord",
+            "surface_node_mismatch",
+            "zero_area",
+            "zero_area_reversed_boundary",
+            "collapsed_uv",
+            "meshing_failed",
+            "invalid_uv",
+            "unknown",
+        ]
+        .get(kind as usize)
+        .ok_or("invalid mesh issue")?;
+        let fallback = [
+            "",
+            "unknown_error",
+            "incomplete_or_region_limit",
+            "boundary_or_seam",
+            "budget",
+            "no_safe_improvement",
+            "analysis_failed",
+        ]
+        .get(reason as usize)
+        .ok_or("invalid mesh fallback")?;
+        if rounds > 0. {
+            if reason != 0.
+                || before <= 0.05
+                || !face.estimated_mm.is_some_and(|d| d <= 0.05)
+                || !(0.0..=0.05).contains(&param)
+                || !(0.0..=0.05).contains(&spatial)
+                || face.triangles == 0
+            {
+                return Err("invalid local refinement".into());
+            }
+            changed += 1;
+            attempts += 1;
+        } else if reason != 0. {
+            rejected += 1;
+            attempts += 1;
+        }
+        face.analysis = Some(FaceAnalysis {
+            classification: classification.to_string(),
+            before_mm: (before >= 0.).then_some(before),
+            uv_interpolation_mm: (param >= 0.).then_some(param),
+            spatial_sample_mm: (spatial >= 0.).then_some(spatial),
+            worst_uv: (param >= 0.).then_some([u, v]),
+            node_residual_mm: (residual >= 0.).then_some(residual),
+            local_rounds: rounds as u32,
+            triangle_offset,
+            added_triangles: added as u32,
+            fallback: (reason != 0.).then(|| fallback.to_string()),
+        });
+    }
+    performance::add("mesh_error_analysis_ms", *time);
+    performance::add("mesh_local_attempts", attempts as f64);
+    performance::add("mesh_faces_rebuilt", changed as f64);
+    performance::add(
+        "mesh_faces_reused",
+        if changed > 0 {
+            (count - changed) as f64
+        } else {
+            0.
+        },
+    );
+    performance::add("mesh_local_fallbacks", rejected as f64);
+    performance::add("mesh_quality_rejections", rejected as f64);
+    Ok(result)
+}
+
 pub(super) fn recovery(data: &[f64], settings: MeshSettings) -> Result<RecoveryMesh> {
     let [payload @ .., samples, bands, flags, count] = data else {
         return Err("missing recovery diagnostics".into());
@@ -121,6 +246,7 @@ pub(super) fn recovery(data: &[f64], settings: MeshSettings) -> Result<RecoveryM
             degenerate,
             fallback_corners: flat as u32,
             estimated_mm: (error >= 0.).then_some(error),
+            analysis: None,
         });
     }
     if total as f64 != mesh[2]
@@ -171,6 +297,33 @@ mod tests {
         assert_eq!(r.periodic_bands, 1);
         assert_eq!(r.faces[1].triangles, 0);
         assert_eq!(r.faces[1].face, 2);
+        let mut analyzed = packed.clone();
+        analyzed.extend([
+            0.1, 0.02, 0.01, 0.2, 0.3, 0., 1., 0., 5., 0., -1., -1., -1., 0., 0., -1., 5., 0., 0.,
+            0., 1., 2., -4.,
+        ]);
+        let result = detailed(&analyzed, settings).unwrap();
+        let row = result.faces[1].analysis.as_ref().unwrap();
+        assert_eq!(row.classification, "zero_area_reversed_boundary");
+        assert_eq!(row.spatial_sample_mm, None);
+        assert_eq!(
+            result.faces[0].analysis.as_ref().unwrap().worst_uv,
+            Some([0.2, 0.3])
+        );
+        for (k, v) in [
+            (1, -0.2),
+            (2, -2.),
+            (3, f64::NAN),
+            (6, 30.),
+            (7, 3.),
+            (8, 8.),
+            (9, 1.),
+            (21, 1.),
+        ] {
+            let mut bad = analyzed.clone();
+            bad[packed.len() + k] = v;
+            assert!(detailed(&bad, settings).is_err());
+        }
         packed[valid.len() + 5] = 0.;
         assert!(recovery(&packed, settings).is_err());
         assert!(indexed(&valid[..20], settings).is_err());

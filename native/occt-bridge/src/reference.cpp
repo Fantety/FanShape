@@ -141,15 +141,16 @@ static void products(STEPControl_Reader &reader, Catalog &catalog) {
   }
 }
 
-Data readReference(Shape &result, const char *path, bool step, bool profile) {
+Data readReference(Shape &result, const char *path, bool step, bool profile, bool entities) {
   using Clock=std::chrono::steady_clock;
   auto start=Clock::now(),parsed=start,converted=start;
   auto catalog = std::make_shared<Catalog>();
-  int roots = 1, transferred = 1;
+  int roots = 1, transferred = 1, parsedEntities = 0;
   if (step) {
     STEPControl_Reader reader;
     check(reader.ReadFile(path) == IFSelect_RetDone, "STEP read failed");
     parsed=Clock::now();
+    parsedEntities=reader.StepModel()->NbEntities();
     roots = reader.NbRootsForTransfer();
     transferred = reader.TransferRoots();
     check(transferred > 0, "STEP transfer failed");
@@ -172,6 +173,7 @@ Data readReference(Shape &result, const char *path, bool step, bool profile) {
     counts.insert(counts.end(), {Ms(parsed-start).count(),Ms(converted-parsed).count(),
       Ms(Clock::now()-converted).count(),double(catalog->definitions.size())});
   }
+  if (profile && entities && step) counts.push_back(parsedEntities);
   return counts;
 }
 
@@ -339,7 +341,52 @@ static void partitionProducts(StepSession &session, int readers) {
     *slot += size_t(-cost);
   }
 }
-Data stepPartition(Shape &result, const char *path, int rank, int readers) {
+// Only the full primary model can authorize target identities. The subset
+// worker merely resolves the exact, ordered transfer list in its own session.
+static void applyPlan(StepSession &session, int rank, int readers, const Data &plan) {
+  using Entity = occ::handle<Standard_Transient>;
+  auto model = session.reader.StepModel();
+  check(plan.at(2) == model->NbEntities(), "STEP index/entity mismatch");
+  std::map<int, Entity> allowed;
+  if (!rank) {
+    partitionProducts(session, readers);
+    const auto &primary = session.batches.front();
+    check(plan.at(3) == primary.size(), "primary STEP partition size");
+    for (size_t i = 0; i < primary.size(); ++i)
+      check(plan.at(4 + i) == model->IdentLabel(primary[i]), "primary STEP partition mismatch");
+    for (const auto &batch : session.batches)
+      for (const auto &target : batch)
+        check(allowed.emplace(model->IdentLabel(target), target).second, "ambiguous STEP target");
+  } else {
+    for (int i = 1; i <= model->NbEntities(); ++i) {
+      auto entity = model->Value(i);
+      check(!entity.IsNull(), "missing subset entity");
+      if (entity->IsKind(STANDARD_TYPE(StepBasic_ProductDefinition)) ||
+          entity->IsKind(STANDARD_TYPE(StepShape_AdvancedBrepShapeRepresentation)) ||
+          entity->IsKind(STANDARD_TYPE(StepShape_ManifoldSurfaceShapeRepresentation)))
+        check(allowed.emplace(model->IdentLabel(entity), entity).second, "ambiguous subset label");
+    }
+  }
+  session.batches.clear();
+  session.batches.resize(readers);
+  size_t pos = 3;
+  for (int slot = 0; slot < readers; ++slot) {
+    if (rank && slot != rank) continue;
+    const auto count = plan.at(pos++);
+    check(count > 0 && count <= 65536 && count == std::floor(count) && pos + count <= plan.size(),
+          "invalid STEP batch size");
+    for (int i = 0; i < int(count); ++i) {
+      const auto label = plan.at(pos++);
+      check(label >= 1 && label <= 2147483647 && label == std::floor(label), "invalid STEP label");
+      auto entry = allowed.find(int(label));
+      check(entry != allowed.end(), "unknown or repeated STEP target");
+      session.batches[slot].push_back(entry->second);
+      allowed.erase(entry);
+    }
+  }
+  check(pos == plan.size() && (rank || allowed.empty()), "incomplete STEP plan");
+}
+Data stepPartition(Shape &result, const char *path, int rank, int readers, const Data *plan) {
   using Clock = std::chrono::steady_clock;
   using Ms = std::chrono::duration<double, std::milli>;
   auto session = std::make_shared<StepSession>();
@@ -347,7 +394,10 @@ Data stepPartition(Shape &result, const char *path, int rank, int readers) {
   auto start = Clock::now();
   check(reader.ReadFile(path) == IFSelect_RetDone, "STEP read failed");
   session->started = Clock::now();
-  partitionProducts(*session, readers);
+  if (plan && plan->size() > 3)
+    applyPlan(*session, rank, readers, *plan);
+  else
+    partitionProducts(*session, readers);
   Data data{Ms(session->started - start).count(), Ms(Clock::now() - session->started).count()};
   auto model = reader.StepModel();
   const auto rootTransform = model->InternalParameters.ReadRootTransformation;
@@ -362,7 +412,12 @@ Data stepPartition(Shape &result, const char *path, int rank, int readers) {
   const auto &batch = session->batches.at(rank);
   for (const auto &pd : batch)
     list->Append(pd);
+  const auto transferStart = Clock::now();
   check(reader.TransferList(list) == list->Length(), "partial STEP partition");
+  if (plan) {
+    data.push_back(model->NbEntities());
+    data.push_back(Ms(Clock::now() - transferStart).count());
+  }
   for (const auto &pd : batch) {
     auto shape = TransferBRep::ShapeResult(reader.WS()->MapReader(), pd);
     check(!shape.IsNull(), "empty product transfer");

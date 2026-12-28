@@ -14,6 +14,7 @@ pub(super) struct Evidence {
     pub periodic_bands: u32,
     pub missing: Vec<MeshFace>,
     pub over_target: Vec<MeshFace>,
+    pub rebuilt: Vec<MeshFace>,
 }
 pub(super) struct Trial {
     evidence: Evidence,
@@ -24,11 +25,14 @@ impl Trial {
         let faces = value.faces.len();
         let mut missing = Vec::new();
         let mut over_target = Vec::new();
+        let mut rebuilt = Vec::new();
         for face in value.faces {
             if face.triangles == 0 {
                 missing.push(face);
             } else if face.estimated_mm.is_none_or(|d| d > crate::MESH_TOL) {
                 over_target.push(face);
+            } else if face.analysis.as_ref().is_some_and(|a| a.local_rounds > 0) {
+                rebuilt.push(face);
             }
         }
         Self {
@@ -41,6 +45,7 @@ impl Trial {
                 periodic_bands: value.periodic_bands,
                 missing,
                 over_target,
+                rebuilt,
             },
             mesh: value.sample,
         }
@@ -48,15 +53,66 @@ impl Trial {
     fn complete(&self) -> bool {
         self.mesh.is_some() && self.evidence.missing.is_empty()
     }
+    // Rank by the same whole-candidate policy as before local refinement.
+    // A local change must never replace unrelated faces from another pass.
+    fn original_error(&self) -> Option<f64> {
+        let error = self.mesh.as_ref()?.estimated_mm?;
+        Some(
+            self.evidence
+                .rebuilt
+                .iter()
+                .filter_map(|f| f.analysis.as_ref()?.before_mm)
+                .fold(error, f64::max),
+        )
+    }
     fn better(&self, old: &Self) -> bool {
         let missing = self.evidence.missing.len();
         let previous = old.evidence.missing.len();
+        if missing == 0 && previous == 0 && self.complete() && old.complete() {
+            return self
+                .original_error()
+                .is_some_and(|e| old.original_error().is_none_or(|p| e < p));
+        }
         missing < previous
             || (missing == previous && improves(self.mesh.as_ref(), old.mesh.as_ref()))
     }
+    fn matches_ordinary(&self, old: &MeshSample) -> bool {
+        let Some(mesh) = &self.mesh else {
+            return false;
+        };
+        if self.original_error() != old.estimated_mm || mesh.fallback_corners > old.fallback_corners
+        {
+            return false;
+        }
+        let (mut a, mut b) = (0, 0);
+        for face in &self.evidence.rebuilt {
+            let Some(info) = &face.analysis else {
+                return false;
+            };
+            let start = info.triangle_offset as usize;
+            if start < b || info.added_triangles >= face.triangles {
+                return false;
+            }
+            let end = a + (start - b);
+            if old.triangles.get(a..end) != mesh.triangles.get(b..start)
+                || old.normals.get(a..end) != mesh.normals.get(b..start)
+            {
+                return false;
+            }
+            a = end + (face.triangles - info.added_triangles) as usize;
+            b = start + face.triangles as usize;
+            if a > old.triangles.len() || b > mesh.triangles.len() {
+                return false;
+            }
+        }
+        old.triangles[a..] == mesh.triangles[b..] && old.normals[a..] == mesh.normals[b..]
+    }
     pub(super) fn bytes(&self) -> usize {
         self.mesh.as_ref().map_or(0, |m| m.triangles.len() * 108)
-            + (self.evidence.missing.len() + self.evidence.over_target.len()) * 128
+            + (self.evidence.missing.len()
+                + self.evidence.over_target.len()
+                + self.evidence.rebuilt.len())
+                * 384
     }
     fn encode(&self) -> Result<Vec<u8>> {
         let header = serde_json::to_vec(&self.evidence).map_err(asset_error)?;
@@ -77,7 +133,28 @@ impl Trial {
             || !(1..=50000).contains(&e.faces)
             || e.edge_samples > 32768
             || e.periodic_bands as usize > e.faces
-            || e.missing.len() + e.over_target.len() > e.faces
+            || e.missing.len() + e.over_target.len() + e.rebuilt.len() > e.faces
+            || e.rebuilt.len() * 100 > e.faces * 35
+            || e.rebuilt.iter().any(|f| {
+                f.triangles == 0
+                    || f.estimated_mm
+                        .is_none_or(|x| !(0.0..=crate::MESH_TOL).contains(&x))
+                    || f.analysis.as_ref().is_none_or(|a| {
+                        !(1..=2).contains(&a.local_rounds)
+                            || a.fallback.is_some()
+                            || a.before_mm.is_none_or(|v| v <= crate::MESH_TOL)
+                            || [
+                                a.uv_interpolation_mm,
+                                a.spatial_sample_mm,
+                                a.node_residual_mm,
+                            ]
+                            .iter()
+                            .any(|v| v.is_none_or(|d| !(0.0..=crate::MESH_TOL).contains(&d)))
+                            || a.added_triangles == 0
+                            || a.added_triangles >= f.triangles
+                            || !a.added_triangles.is_multiple_of(2)
+                    })
+            })
             || e.missing.iter().any(|f| f.triangles != 0)
             || e.over_target
                 .iter()
@@ -85,6 +162,7 @@ impl Trial {
             || e.missing
                 .iter()
                 .chain(&e.over_target)
+                .chain(&e.rebuilt)
                 .any(|f| f.face == 0 || f.face as usize > e.faces || f.orientation > 3)
         {
             return None;
@@ -93,6 +171,17 @@ impl Trial {
             None
         } else {
             let (sample, pass) = decode(body, limit)?;
+            let mut end = 0;
+            for f in &e.rebuilt {
+                let start = f.analysis.as_ref()?.triangle_offset as usize;
+                if start < end {
+                    return None;
+                }
+                end = start.checked_add(f.triangles as usize)?;
+                if end > sample.triangles.len() {
+                    return None;
+                }
+            }
             if pass != e.pass as usize || e.missing.len() == e.faces {
                 return None;
             }
@@ -150,17 +239,20 @@ fn attempt(
             }
         };
         let trial = Trial::new(value, pass);
-        if best.as_ref().is_none_or(|old| trial.better(old)) {
+        // A pre-existing successful whole pass takes precedence over any
+        // local experiment, even one with a smaller sampled deviation.
+        let original_met = trial.complete()
+            && trial.evidence.rebuilt.is_empty()
+            && trial
+                .mesh
+                .as_ref()
+                .is_some_and(|m| MeshTarget::Png.accepts(m));
+        if original_met || best.as_ref().is_none_or(|old| trial.better(old)) {
             best = Some(trial);
         }
         let winner = best.as_mut().unwrap();
         winner.evidence.attempts = pass as usize;
-        if winner.complete()
-            && winner
-                .mesh
-                .as_ref()
-                .is_some_and(|m| MeshTarget::Png.accepts(m))
-        {
+        if original_met {
             break;
         }
     }
@@ -171,7 +263,7 @@ fn attempt(
 }
 
 pub(super) fn block(id: u32) -> String {
-    format!("recovery-v3-{id}")
+    format!("recovery-v7-{id}")
 }
 
 /// Precompute only after all ordinary passes were actually tried and missed.
@@ -181,6 +273,7 @@ pub(super) fn warm(
     view: &dyn fanshape_kernel::CatalogView,
     store: &cache::Cache,
     id: u32,
+    ordinary: Option<(usize, f64)>,
 ) -> Result<Option<Outcome>> {
     if store.payload_bytes(&block(id)).is_some() {
         return Ok(None);
@@ -191,11 +284,60 @@ pub(super) fn warm(
         && let Some(result) = &outcome.trial
     {
         store.store(&block(id), &result.encode()?)?;
+        if let Some((level, error)) = ordinary
+            && (!result.complete() || result.original_error().is_none_or(|d| d >= error))
+        {
+            drop(outcome);
+            // A complete ordinary pass might be the only usable candidate.
+            // Recover its UVs while this lane still owns the live definition.
+            let key = format!("local-v3-{id}-{level}");
+            if store.payload_bytes(&key).is_none()
+                && let Ok(value) = view.recovery(id, MeshTarget::Png.pass(level, limit), 3)
+            {
+                let local = Trial::new(value, 1);
+                if local.complete()
+                    && let Ok(bytes) = local.encode()
+                {
+                    let _ = store.store(&key, &bytes);
+                }
+            }
+        }
         return Ok(None);
     }
     // Do not retry a transient failed pass or persist it as a geometric fact.
     Ok(Some(outcome))
 }
+// Sometimes the only complete pass is an ordinary, coarser one. Rebuild
+// that exact policy on a detached copy; never graft a face from the failed
+// recovery onto the chosen mesh. The original remains resident on all errors.
+fn ordinary<K: Kernel>(
+    k: &K,
+    cat: &mut Catalog<K::Shape>,
+    id: u32,
+    level: usize,
+    limit: usize,
+) -> Result<Trial> {
+    let key = format!("local-v3-{id}-{level}");
+    if let Some(trial) = cat
+        .store
+        .load(&key, limit * 108 + (1 << 20))
+        .and_then(|data| Trial::decode(&data, limit))
+    {
+        performance::add("mesh_local_hits", 1.);
+        return Ok(trial);
+    }
+    let settings = MeshTarget::Png.pass(level, limit);
+    let shape = cat.local(k, id)?;
+    let trial = Trial::new(
+        k.recovery_mesh(&shape, settings, 3).map_err(asset_error)?,
+        1,
+    );
+    if trial.complete() && cat.store.enabled() {
+        cat.store.store(&key, &trial.encode()?)?;
+    }
+    Ok(trial)
+}
+
 /// Restrict each concurrent worker to an immutable restored definition. No
 /// cached validation or native handles cross a thread or process boundary.
 pub(super) fn recover<K: Kernel>(
@@ -313,16 +455,44 @@ pub(super) fn recover<K: Kernel>(
             task.errors = outcome.errors;
             let ok = task.errors.is_empty();
             stable &= ok;
-            let Some(trial) = outcome.trial else {
+            let Some(mut trial) = outcome.trial else {
                 continue;
             };
             if !hit && ok && cat.store.enabled() {
                 cat.store.store(&block(id), &trial.encode()?)?;
             }
             let previous = task.candidate.best.as_ref();
+            let ordinary_won = previous.is_some_and(|old| {
+                !trial.complete()
+                    || trial
+                        .original_error()
+                        .is_none_or(|e| old.estimated_mm.is_some_and(|x| e >= x))
+            });
+            if let Some(old) = previous
+                && old.triangles.len() <= limit
+                && ordinary_won
+            {
+                match ordinary(k, cat, id, task.candidate.chosen_level, limit) {
+                    Ok(local) if local.complete() => {
+                        let matched = local.matches_ordinary(old);
+                        if matched && improves(local.mesh.as_ref(), previous) {
+                            task.rejected = Some(trial.evidence);
+                            trial = local;
+                        } else if matched && local.evidence.rebuilt.is_empty() {
+                            task.ordinary = Some(local.evidence);
+                        }
+                    }
+                    Err(e) => {
+                        task.errors.push(e.reason.into());
+                        stable = false;
+                    }
+                    _ => (),
+                }
+            }
             let complete = trial.complete();
             let choose = if complete {
-                improves(trial.mesh.as_ref(), previous)
+                (!ordinary_won || task.rejected.is_some())
+                    && improves(trial.mesh.as_ref(), previous)
             } else {
                 previous.is_none() && show_partial && trial.mesh.is_some()
             };
@@ -365,6 +535,7 @@ mod tests {
             degenerate: 0,
             fallback_corners: 0,
             estimated_mm: Some(error),
+            analysis: None,
         };
         let mut faces = vec![face(1, 1)];
         if !complete {
@@ -385,6 +556,54 @@ mod tests {
             },
             1,
         )
+    }
+    #[test]
+    fn local_change_is_scoped_and_cannot_replace_the_winning_policy() {
+        let mut candidate = trial(true, 0.04);
+        let mut base = trial(true, 0.09).mesh.unwrap();
+        let mesh = candidate.mesh.as_mut().unwrap();
+        base.triangles.resize(3, base.triangles[0]);
+        base.normals.resize(3, base.normals[0]);
+        mesh.triangles.resize(5, mesh.triangles[0]);
+        mesh.normals.resize(5, mesh.normals[0]);
+        candidate.evidence.faces = 3;
+        candidate.evidence.rebuilt.push(MeshFace {
+            face: 2,
+            surface: "bspline".into(),
+            orientation: 0,
+            wires: 1,
+            uv: true,
+            triangles: 3,
+            degenerate: 0,
+            fallback_corners: 0,
+            estimated_mm: Some(0.04),
+            analysis: Some(fanshape_kernel::FaceAnalysis {
+                classification: "uv_interpolation".into(),
+                before_mm: Some(0.09),
+                uv_interpolation_mm: Some(0.04),
+                spatial_sample_mm: Some(0.01),
+                worst_uv: Some([0.1, 0.2]),
+                node_residual_mm: Some(0.),
+                local_rounds: 1,
+                triangle_offset: 1,
+                added_triangles: 2,
+                fallback: None,
+            }),
+        });
+        assert!(!candidate.better(&trial(true, 0.08)));
+        assert!(candidate.matches_ordinary(&base));
+        assert!(Trial::decode(&candidate.encode().unwrap(), 5).is_some());
+        base.normals[2][0][0] = 1.;
+        assert!(!candidate.matches_ordinary(&base));
+        base.normals[2][0][0] = 0.;
+        base.triangles[0][2][0] += 0.0001;
+        assert!(!candidate.matches_ordinary(&base));
+        candidate.evidence.rebuilt[0]
+            .analysis
+            .as_mut()
+            .unwrap()
+            .triangle_offset = 4;
+        assert!(Trial::decode(&candidate.encode().unwrap(), 5).is_none());
     }
     #[test]
     fn failed_pass_is_neither_retried_nor_a_cacheable_geometric_fact() {

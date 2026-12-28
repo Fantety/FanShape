@@ -181,6 +181,7 @@ fn checked(mesh: MeshSample, settings: MeshSettings) -> fanshape_kernel::Result<
 
 #[derive(Default)]
 pub(crate) struct Candidate {
+    pub chosen_level: usize,
     pub best: Option<MeshSample>,
     pub attempts: usize,
 }
@@ -236,6 +237,7 @@ impl Candidate {
                             .estimated_mm
                             .is_some_and(|d| previous.is_none_or(|old| d < old))
                     {
+                        self.chosen_level = self.attempts - 1;
                         self.best = Some(next);
                     }
                     if initial {

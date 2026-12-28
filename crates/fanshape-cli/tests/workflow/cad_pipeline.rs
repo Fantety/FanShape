@@ -792,12 +792,30 @@ fn partitioned_step_retains_serial_identity_and_cannot_answer_delivery_checks() 
     };
     let serial = read("1");
     let parallel = read("2");
+    assert!(
+        serial["profile"]["phases"]["step_parsed_entities"]
+            .as_f64()
+            .is_some_and(|n| n > 0.)
+    );
     assert_eq!(serial["total"], 6);
     assert_eq!(serial["members"], parallel["members"]);
     if parallel["profile"]["jobs"] == 2 {
         assert_eq!(
             parallel["profile"]["phases"]["step_parallel_joins"], 1.,
             "{parallel}"
+        );
+        let phases = &parallel["profile"]["phases"];
+        assert_eq!(phases["step_subset_joins"], 1., "{phases}");
+        assert!(
+            phases["step_parsed_entities"].as_f64().unwrap()
+                < 2. * serial["profile"]["phases"]["step_parsed_entities"]
+                    .as_f64()
+                    .unwrap()
+        );
+        assert!(
+            phases["step_partition_imbalance"]
+                .as_f64()
+                .is_some_and(|x| (1.0..=2.0).contains(&x))
         );
         // The STEP writer may emit distinct products for equal solids.
         // Never infer identity from repeated dimensions or labels.
@@ -812,6 +830,58 @@ fn partitioned_step_retains_serial_identity_and_cannot_answer_delivery_checks() 
         let hot = read("2");
         assert!(hot["profile"]["phases"]["conversions"].is_null());
         assert_eq!(hot["members"], parallel["members"]);
+        // Keep the catalog generation separate from the thread-independent
+        // graph. Damage to either block must remain a recoverable cache miss.
+        let graph = block(&root.join("cache"), "p21-graph-v3");
+        let index = fs::read_dir(graph.parent().unwrap().parent().unwrap())
+            .unwrap()
+            .filter_map(|entry| entry.ok().map(|e| e.path()))
+            .find(|p| {
+                p.file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .ends_with("-browse-v4-2")
+            })
+            .unwrap()
+            .join("index");
+        fs::write(&index, b"interrupted").unwrap();
+        let repaired = read("2");
+        assert_eq!(repaired["profile"]["phases"]["step_index_hits"], 1.);
+        assert_eq!(repaired["members"], serial["members"]);
+        fs::write(&index, b"interrupted").unwrap();
+        fs::write(&graph, b"broken").unwrap();
+        let repaired = read("2");
+        assert!(repaired["profile"]["phases"]["step_index_hits"].is_null());
+        assert_eq!(repaired["profile"]["phases"]["step_subset_joins"], 1.);
+        assert_eq!(repaired["members"], serial["members"]);
+        for camera in [
+            "{}",
+            r#"{"direction":[1,-1,1],"center":[0,0,0],"span":120}"#,
+        ] {
+            let draw = |j| {
+                run(
+                    root,
+                    &[
+                        "preview",
+                        "assembly.step",
+                        "--cad-cache",
+                        "cache",
+                        "--jobs",
+                        j,
+                        "--preview",
+                        camera,
+                        "--redraw",
+                        "--size",
+                        "256",
+                        "--out",
+                        "test.png",
+                    ],
+                    true,
+                );
+                fs::read(root.join("test.png")).unwrap()
+            };
+            assert_eq!(draw("1"), draw("2"));
+        }
     }
     let delivery = run(
         root,
@@ -888,6 +958,18 @@ fn partial_faces_are_opt_in_and_never_certify_a_damaged_solid() {
         shown["mesh_diagnostics"][0]["recovery"]["missing"][0]["surface"],
         "plane"
     );
+    let diag = &shown["mesh_diagnostics"][0];
+    assert_eq!(diag["final_mesh"]["source"], "recovery");
+    assert_eq!(diag["final_mesh"]["evidence"], diag["recovery"]);
+    let missing = &diag["recovery"]["missing"][0]["analysis"];
+    assert!(
+        matches!(
+            missing["classification"].as_str(),
+            Some("zero_area" | "zero_area_reversed_boundary" | "collapsed_uv")
+        ),
+        "{missing}"
+    );
+    assert!(missing["spatial_sample_mm"].is_null());
     let pixels = fs::read(&output).unwrap();
     assert!(pixels.starts_with(b"\x89PNG"));
     let path = block(&root.join("blocks"), "index");

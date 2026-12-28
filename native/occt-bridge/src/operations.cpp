@@ -415,7 +415,7 @@ void dispatch(Reply *res, Operation op, const Shape *const *input, size_t n,
     BRepBuilderAPI_Transform tr(shape(0).body, t, true);
     result = history(tr, shape(0), 0);
   } else if (op == Operation::recovery_mesh) {
-    check(n == 1 && count == 5 && (tag == 1 || tag == 2), "invalid recovery pass");
+    check(n == 1 && count == 5 && (tag == 1 || tag == 2 || (tag >= 4 && tag <= 6)), "invalid recovery pass");
     data = meshSample(shape(0).body, args, nullptr, true, tag);
   } else if (op == Operation::mesh_local) {
     // Only const catalog access is permitted by the scoped Rust view. The
@@ -424,7 +424,7 @@ void dispatch(Reply *res, Operation op, const Shape *const *input, size_t n,
     Shape local;
     const auto metadata = referenceMember(shape(0), v(0), local, true);
     check(metadata.at(13) == 1., Status::Budget, "member exceeds topology budget");
-    check(tag <= 2, "invalid display pass");
+    check(tag <= 2 || (tag >= 4 && tag <= 50007), "invalid display pass");
     data = meshSample(local.body, Data(args.begin() + 1, args.end()), nullptr, true, tag);
   } else if (op == Operation::mesh_pair) {
     // A single spline patch has no face-level parallelism. The two independent
@@ -649,6 +649,10 @@ void dispatch(Reply *res, Operation op, const Shape *const *input, size_t n,
               v(0) == std::floor(v(0)) && v(1) == std::floor(v(1)),
           "invalid partition");
     data = stepPartition(result, path, int(v(0)), int(v(1)));
+  } else if (op == Operation::planned_step) {
+    check(path && count >= 3 && v(0) >= 0 && v(0) < v(1) && v(1) >= 2 && v(1) <= 3 &&
+              v(0) == std::floor(v(0)) && v(1) == std::floor(v(1)), "invalid planned partition");
+    data = stepPartition(result, path, int(v(0)), int(v(1)), &args);
   } else if (op == Operation::step_join) {
     check(input && n >= 2 && n <= 3, "invalid STEP join");
     for (size_t i = 0; i < n; ++i)
@@ -659,7 +663,7 @@ void dispatch(Reply *res, Operation op, const Shape *const *input, size_t n,
     data = readNode(result,path,args);
   } else if (op == Operation::read_reference) {
     check(path && (v(0) == 0 || v(0) == 1), "invalid reference file");
-    data = readReference(result, path, v(0) == 1, count==2 && v(1)==1);
+    data = readReference(result, path, v(0) == 1, count>=2 && v(1)==1, count==3 && v(2)==1);
   } else if (op == Operation::reference_member) {
     // Keep the original response layout for one-argument ABI callers.
     data = referenceMember(shape(0), v(0), result, false, count == 2 && v(1) == 1);

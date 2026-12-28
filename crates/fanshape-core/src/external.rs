@@ -717,10 +717,18 @@ pub(crate) fn isolated<K: Kernel>(k: &K, task: IsolatedTask) -> Result<Json> {
             output,
             rank,
             readers,
+            subset,
         } => {
-            let (shape, labels) = k
-                .step_partition(&source, rank, readers)
-                .map_err(asset_error)?;
+            let (shape, labels) = if let Some((digest, count, ids)) = subset {
+                if parallel::handoff(&source, fanshape_lang::ResourceBudget::current())?.0 != digest
+                {
+                    return Err(asset_error("corrupted STEP subset"));
+                }
+                k.planned_step(&source, rank, readers, count, &[ids])
+            } else {
+                k.step_partition(&source, rank, readers)
+            }
+            .map_err(asset_error)?;
             k.write_binary(&shape, &output).map_err(asset_error)?;
             let budget = fanshape_lang::ResourceBudget::current();
             let (hash, bytes) = parallel::handoff(&output, budget)?;
